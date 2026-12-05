@@ -186,7 +186,55 @@ describe("brain api: chat", () => {
     await t.chat("what happened?", { conversationId: first.finished!.conversationId });
     const sent = t.ollama.requests[2]?.messages.at(-1)?.content ?? "";
     expect(sent).toContain('The draft "Add a note to the dummy notebook" was cancelled by Majed.');
-    expect(sent).toContain('The draft "Send the thing" was approved but failed: server said no');
+    expect(sent).toContain('The draft "Send the thing" was approved but failed. Majed can see why in the approvals inbox.');
+    // The error text itself is not passed to the model.
+    expect(sent).not.toContain("server said no");
+  });
+
+  it("chat: draft titles in the note to the model have secrets stripped", async () => {
+    const t = testBrain({
+      ollama: [
+        { toolCalls: [{ name: "dummy_add_note", arguments: { text: "token ghp_abcdefghijklmnopqrstuvwxyz0123456789" } }] },
+        { content: "Drafted." },
+        { content: "ok" },
+      ],
+      packages: [
+        {
+          name: "dummy",
+          tools: [
+            defineDraftTool({
+              name: "dummy_add_note",
+              description: "Adds a note, titled with its text, for tests.",
+              audience: "admin",
+              privacy: "standard",
+              input: z.object({ text: z.string() }),
+              payload: z.object({ text: z.string() }),
+              result: z.object({ ok: z.literal(true) }),
+              prepare: async (input) => input,
+              preview: (payload) => ({ title: `Note: ${payload.text}`, body: payload.text }),
+              execute: async () => ({ ok: true as const }),
+            }),
+          ],
+        },
+      ],
+    });
+    const first = await t.chat("add it");
+    const draft = first.drafts[0]!;
+    await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
+    await t.chat("done?", { conversationId: first.finished!.conversationId });
+    const sent = t.ollama.requests[2]?.messages.at(-1)?.content ?? "";
+    expect(sent).toContain("[REDACTED github-token]");
+    expect(sent).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+
+  it("chat: Claude's prompt labels another admin's messages as theirs, not Majed's", async () => {
+    const t = testBrain({ claude: [{ answer: "one" }, { answer: "two" }] });
+    const first = await t.chat("ask Claude hello", { token: ADMIN_TOKEN });
+    await t.chat("ask Claude and again", { token: ADMIN_TOKEN, conversationId: first.finished!.conversationId });
+    expect(t.claude.runs[0]?.prompt).toBe("Message from another Kagu OS admin, not Majed:\nhello");
+    expect(t.claude.runs[1]?.prompt).toContain("Admin: ask Claude hello");
+    expect(t.claude.runs[1]?.prompt).not.toMatch(/^Majed:/m);
+    expect(t.claude.runs[1]?.prompt).not.toContain("Majed's new message");
   });
 
   it("chat: a draft decided in another conversation is not mentioned", async () => {

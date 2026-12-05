@@ -24,6 +24,12 @@ export interface ClaudeRunInput {
   maxBudgetUsd: number;
   signal: AbortSignal;
   onDelta: (text: string) => void;
+  /**
+   * Called when Claude uses a built-in Claude Code tool such as WebSearch.
+   * Those tools do not go through the gateway, so their results are never
+   * wrapped; the brain marks the turn as having read outside text instead.
+   */
+  onBuiltinTool: (name: string) => void;
 }
 
 export interface ClaudeRunResult {
@@ -52,7 +58,7 @@ export interface ClaudeCodeOptions {
 const AssistantLine = z.object({
   type: z.literal("assistant"),
   message: z.object({
-    content: z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
+    content: z.array(z.looseObject({ type: z.string(), text: z.string().optional(), name: z.string().optional() })),
   }),
 });
 
@@ -151,6 +157,8 @@ function runProcess(
       if (assistant.success) {
         for (const block of assistant.data.message.content) {
           if (block.type === "text" && block.text) input.onDelta(block.text);
+          // Claude Code prints the tool_use before it runs the tool, so this arrives before any later draft.
+          if (block.type === "tool_use" && block.name && !block.name.startsWith("mcp__")) input.onBuiltinTool(block.name);
         }
         return;
       }
@@ -200,9 +208,17 @@ function describeFailure(subtype: string): string {
   return `Claude could not finish this request (${subtype}).`;
 }
 
-/** The prompt for one turn: the conversation so far, then the new message. */
-export function claudePrompt(history: Array<{ request: string; answer: string }>, message: string): string {
-  if (history.length === 0) return message;
-  const earlier = history.map((t) => `Majed: ${t.request}\n\nAssistant: ${t.answer}`).join("\n\n");
-  return `<conversation_so_far>\n${earlier}\n</conversation_so_far>\n\nMajed's new message:\n${message}`;
+/** The prompt for one turn: the conversation so far, then the new message, labelled with who wrote it. */
+export function claudePrompt(
+  history: Array<{ request: string; answer: string }>,
+  message: string,
+  role: "owner" | "admin" = "owner",
+): string {
+  const speaker = role === "owner" ? "Majed" : "Admin";
+  if (history.length === 0) {
+    return role === "owner" ? message : `Message from another Kagu OS admin, not Majed:\n${message}`;
+  }
+  const earlier = history.map((t) => `${speaker}: ${t.request}\n\nAssistant: ${t.answer}`).join("\n\n");
+  const label = role === "owner" ? "Majed's new message:" : "New message from another Kagu OS admin, not Majed:";
+  return `<conversation_so_far>\n${earlier}\n</conversation_so_far>\n\n${label}\n${message}`;
 }

@@ -10,20 +10,13 @@ import { REPO_ROOT, loadConfig } from "./config.js";
 import { loadEnvFile } from "./env.js";
 import { keychain, kaguosSession } from "./host.js";
 import { SignInError, signInWithPassword } from "./login.js";
+import { readHidden } from "./prompt-input.js";
 
-function ask(question: string, hidden = false): Promise<string> {
+function ask(question: string): Promise<string> {
   return new Promise((resolve) => {
     const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    if (hidden) {
-      // Echo nothing while the password is typed.
-      const write = (rl as unknown as { _writeToOutput: (s: string) => void })._writeToOutput.bind(rl);
-      (rl as unknown as { _writeToOutput: (s: string) => void })._writeToOutput = (s: string) => {
-        if (s.startsWith(question)) write(s);
-      };
-    }
     rl.question(question, (answer) => {
       rl.close();
-      if (hidden) process.stdout.write("\n");
       resolve(answer);
     });
   });
@@ -41,7 +34,13 @@ if (!process.stdin.isTTY) {
 }
 
 const email = await ask("Kagu OS email: ");
-const password = await ask("Kagu OS password: ", true);
+let password: string;
+try {
+  password = await readHidden(process.stdin, process.stdout, "Kagu OS password (not shown): ");
+} catch {
+  console.error("Cancelled.");
+  process.exit(1);
+}
 
 try {
   const { userId } = await signInWithPassword({ supabase: config.supabase, email, password, secrets: keychain });

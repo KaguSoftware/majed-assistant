@@ -85,18 +85,19 @@ describe("local store", () => {
 
   it("conversations: belong to the user who started them", () => {
     const store = new LocalStore(":memory:");
-    expect(store.openConversation("c1", "u1", NOW)).toEqual({ private: false });
-    expect(store.openConversation("c1", "u1", NOW)).toEqual({ private: false });
+    expect(store.openConversation("c1", "u1", NOW)).toEqual({ private: false, taintedBy: [] });
+    expect(store.openConversation("c1", "u1", NOW)).toEqual({ private: false, taintedBy: [] });
     expect(() => store.openConversation("c1", "u2", NOW)).toThrow(ConversationOwnerError);
     expect(store.conversationOwner("c1")).toBe("u1");
     expect(store.conversationOwner("nope")).toBeUndefined();
   });
 
-  it("conversations: once marked private they stay private", () => {
+  it("conversations: once marked private they stay private, and outside sources accumulate", () => {
     const store = new LocalStore(":memory:");
     store.openConversation("c1", "u1", NOW);
-    store.markConversationPrivate("c1");
-    expect(store.openConversation("c1", "u1", NOW)).toEqual({ private: true });
+    store.updateConversation("c1", { private: true, taintedBy: ["gmail"] });
+    store.updateConversation("c1", { private: false, taintedBy: ["web", "gmail"] });
+    expect(store.openConversation("c1", "u1", NOW)).toEqual({ private: true, taintedBy: ["gmail", "web"] });
   });
 
   it("turns: only finished turns come back, oldest first, newest kept when limited", () => {

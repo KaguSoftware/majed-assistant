@@ -212,6 +212,38 @@ describe("gateway: drafts", () => {
     await expect(gateway.edit(result.draft.id, OWNER, { to: "" })).rejects.toMatchObject({ code: "invalid_payload" });
   });
 
+  it("edit: a payload whose preview is too long is refused as invalid_payload, not a crash", async () => {
+    const { gateway } = setup();
+    const result = await gateway.call("mail_send", { to: "p@example.com", text: "first" }, fakeContext());
+    if (!result.ok || result.kind !== "draft") throw new Error("expected a draft");
+    await expect(gateway.edit(result.draft.id, OWNER, { to: "p@example.com", text: "x".repeat(20_001) })).rejects.toMatchObject({
+      code: "invalid_payload",
+    });
+    expect((await gateway.getDraft(result.draft.id))?.preview.body).toBe("first");
+  });
+
+  it("listDrafts: asks the store for only the status it needs", async () => {
+    const store = new InMemoryDraftStore();
+    const asked: unknown[] = [];
+    const list = store.list.bind(store);
+    store.list = async (filter) => {
+      asked.push(filter);
+      return list(filter);
+    };
+    const { pkg } = createMailFixture();
+    const gateway = new ToolGateway({ packages: [pkg], store });
+    await gateway.listDrafts({ status: "pending" });
+    expect(asked).toEqual([{ status: "pending" }]);
+  });
+
+  it("render: a draft title has secrets stripped", async () => {
+    const { gateway } = setup();
+    const text = gateway.render(
+      await gateway.call("mail_send", { to: "ghp_abcdefghijklmnopqrstuvwxyz0123456789", text: "hi" }, fakeContext()),
+    );
+    expect(text).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+
   it("listDrafts: filters by status", async () => {
     const { gateway } = setup();
     const a = await gateway.call("mail_send", { to: "a@example.com", text: "a" }, fakeContext());

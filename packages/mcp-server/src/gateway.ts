@@ -220,9 +220,9 @@ export class ToolGateway {
   render(result: ToolCallResult): string {
     if (!result.ok) return `Tool error (${result.error.code}): ${redactSecrets(result.error.message)}`;
     if (result.kind === "draft") {
-      return (
+      return redactSecrets(
         `Draft ${result.draft.id} is waiting for Majed's approval: "${result.draft.preview.title}". ` +
-        "Nothing has been sent or changed. Say that it is in the approvals inbox; do not say it is done."
+          "Nothing has been sent or changed. Say that it is in the approvals inbox; do not say it is done.",
       );
     }
     let text = redactSecrets(JSON.stringify(result.output));
@@ -256,9 +256,15 @@ export class ToolGateway {
   }
 
   async listDrafts(filter?: { status?: DraftStatus }): Promise<Draft[]> {
-    const drafts = await this.store.list();
+    const status = filter?.status;
+    // Expired drafts are still stored as pending until someone looks, so "expired" also reads pending ones.
+    const drafts = !status
+      ? await this.store.list()
+      : status === "expired"
+        ? [...(await this.store.list({ status: "expired" })), ...(await this.store.list({ status: "pending" }))]
+        : await this.store.list({ status });
     const current = await Promise.all(drafts.map((d) => this.expireIfDue(d)));
-    return current.filter((d) => !filter?.status || d.status === filter.status);
+    return current.filter((d) => !status || d.status === status);
   }
 
   /** Runs an approved draft. `payloadHash` must be the hash Majed was shown. */
@@ -307,13 +313,24 @@ export class ToolGateway {
     const { draft, tool } = await this.pendingDraft(id, by);
     const payload = tool.payload.safeParse(newPayload);
     if (!payload.success) throw new ApprovalError("invalid_payload", z.prettifyError(payload.error));
+    let preview: z.infer<typeof DraftPreviewSchema>;
+    try {
+      const parsed = DraftPreviewSchema.safeParse(tool.preview(payload.data));
+      if (!parsed.success) {
+        throw new ApprovalError("invalid_payload", `The edited draft cannot be shown: ${z.prettifyError(parsed.error)}`);
+      }
+      preview = parsed.data;
+    } catch (error) {
+      if (error instanceof ApprovalError) throw error;
+      throw new ApprovalError("invalid_payload", "The edited draft cannot be shown. Change it and try again.");
+    }
     const edited = await this.store.transition(
       id,
       { status: "pending", payloadHash: draft.payloadHash },
       {
         payload: payload.data,
         payloadHash: hashPayload(payload.data),
-        preview: DraftPreviewSchema.parse(tool.preview(payload.data)),
+        preview,
         originalPayload: draft.originalPayload ?? draft.payload,
       },
     );

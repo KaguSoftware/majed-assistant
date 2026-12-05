@@ -22,7 +22,9 @@ create table if not exists conversations (
   id text primary key,
   user_id text not null,
   created_at text not null,
-  private integer not null default 0
+  private integer not null default 0,
+  -- JSON array of outside sources read anywhere in this conversation.
+  tainted_by text not null default '[]'
 );
 create table if not exists turns (
   id text primary key,
@@ -65,8 +67,10 @@ create table if not exists draft_events (
   type text not null,
   at text not null,
   by_user text,
+  conversation_id text,
   data text not null
 );
+create index if not exists draft_events_by_conversation on draft_events(conversation_id, at);
 create table if not exists feedback (
   id integer primary key autoincrement,
   turn_id text not null,
@@ -90,7 +94,13 @@ create table if not exists cloud_outbox (
 );
 `;
 
-const ConversationRow = z.object({ id: z.string(), user_id: z.string(), private: z.number() });
+const ConversationRow = z.object({
+  id: z.string(),
+  user_id: z.string(),
+  private: z.number(),
+  tainted_by: z.string().transform((s) => z.array(z.string()).catch([]).parse(JSON.parse(s))),
+});
+const CONVERSATION_SELECT = "select id, user_id, private, tainted_by from conversations where id = ?";
 
 const TurnRow = z.object({
   id: z.string(),
@@ -143,18 +153,37 @@ export class LocalStore {
   // ── Conversations and turns ───────────────────────────────────────────────
 
   /** Creates the conversation if new. Refuses one that belongs to another user. */
-  openConversation(id: string, userId: string, now: string): { private: boolean } {
+  openConversation(id: string, userId: string, now: string): { private: boolean; taintedBy: string[] } {
     this.db
       .prepare("insert or ignore into conversations (id, user_id, created_at) values (?, ?, ?)")
       .run(id, userId, now);
-    const row = ConversationRow.parse(this.db.prepare("select id, user_id, private from conversations where id = ?").get(id));
+    const row = ConversationRow.parse(this.db.prepare(CONVERSATION_SELECT).get(id));
     if (row.user_id !== userId) throw new ConversationOwnerError();
-    return { private: row.private === 1 };
+    return { private: row.private === 1, taintedBy: row.tainted_by };
   }
 
-  /** Once a conversation has touched private text, it stays private. */
-  markConversationPrivate(id: string): void {
-    this.db.prepare("update conversations set private = 1 where id = ?").run(id);
+  /**
+   * Once a conversation has touched private text, it stays private; once it
+   * has read an outside source, every later draft in it names that source.
+   */
+  updateConversation(id: string, change: { private: boolean; taintedBy: string[] }): void {
+    this.db
+      .prepare("update conversations set private = max(private, ?), tainted_by = ? where id = ?")
+      .run(change.private ? 1 : 0, JSON.stringify([...new Set(change.taintedBy)].sort()), id);
+  }
+
+  /** Drafts of a conversation that reached a final decision after `since`. */
+  decidedDrafts(conversationId: string, since: string): Draft[] {
+    return z
+      .array(z.object({ data: z.string() }))
+      .parse(
+        this.db
+          .prepare(
+            "select data from draft_events where conversation_id = ? and at > ? and type in ('draft_executed', 'draft_failed', 'draft_cancelled') order by id",
+          )
+          .all(conversationId, since),
+      )
+      .map((row) => DraftSchema.parse(JSON.parse(row.data)));
   }
 
   startTurn(turn: {
@@ -214,7 +243,7 @@ export class LocalStore {
   }
 
   conversationOwner(id: string): string | undefined {
-    const row = this.db.prepare("select id, user_id, private from conversations where id = ?").get(id);
+    const row = this.db.prepare(CONVERSATION_SELECT).get(id);
     return row ? ConversationRow.parse(row).user_id : undefined;
   }
 
@@ -251,8 +280,15 @@ export class LocalStore {
   /** Edits, approvals and rejections, with the full draft. Later: training pairs. */
   recordDraftEvent(event: { draftId: string; type: string; at: string; byUser: string | undefined; draft: Draft }): void {
     this.db
-      .prepare("insert into draft_events (draft_id, type, at, by_user, data) values (?, ?, ?, ?, ?)")
-      .run(event.draftId, event.type, event.at, event.byUser ?? null, JSON.stringify(event.draft));
+      .prepare("insert into draft_events (draft_id, type, at, by_user, conversation_id, data) values (?, ?, ?, ?, ?, ?)")
+      .run(
+        event.draftId,
+        event.type,
+        event.at,
+        event.byUser ?? null,
+        event.draft.createdBy.conversationId,
+        JSON.stringify(event.draft),
+      );
   }
 
   addFeedback(feedback: { turnId: string; userId: string; rating: "up" | "down"; note: string | undefined; at: string }): void {
@@ -263,10 +299,16 @@ export class LocalStore {
 
   // ── Claude usage ──────────────────────────────────────────────────────────
 
-  recordClaudeRun(run: { day: string; at: string; turnId: string; costUsd: number }): void {
-    this.db
+  /** Returns the run's row id, for `setClaudeRunCost` when it ends. */
+  recordClaudeRun(run: { day: string; at: string; turnId: string; costUsd: number }): number {
+    const result = this.db
       .prepare("insert into claude_usage (day, at, turn_id, cost_usd) values (?, ?, ?, ?)")
       .run(run.day, run.at, run.turnId, run.costUsd);
+    return Number(result.lastInsertRowid);
+  }
+
+  setClaudeRunCost(id: number, costUsd: number): void {
+    this.db.prepare("update claude_usage set cost_usd = ? where id = ?").run(costUsd, id);
   }
 
   claudeUsage(day: string): { runs: number; costUsd: number } {

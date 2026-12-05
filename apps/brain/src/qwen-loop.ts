@@ -2,8 +2,8 @@
 import type { ToolContext, ToolGateway } from "@assistant/mcp-server";
 import type { OllamaClient, OllamaMessage, OllamaTool } from "./ollama.js";
 
-/** At most this many rounds of tool calls per message. In code, not in the prompt. */
-export const MAX_TOOL_ROUNDS = 8;
+/** At most this many tool calls per message, for Qwen and Claude alike. In code, not in the prompt. */
+export const MAX_TOOL_CALLS = 8;
 
 export interface QwenTurnInput {
   ollama: OllamaClient;
@@ -51,17 +51,37 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
       onDelta: input.onDelta,
     });
 
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+  // The cap counts tool calls, not rounds, so it means the same for Qwen and for Claude.
+  let calls = 0;
+  let rounds = 0;
+  while (calls < MAX_TOOL_CALLS) {
     const reply = await chat(true);
     if (reply.toolCalls.length === 0) {
-      return { answer: clean(reply.content), toolRounds: round, stopReason: "answered" };
+      return { answer: clean(reply.content), toolRounds: rounds, stopReason: "answered" };
     }
+    rounds += 1;
     messages.push({
       role: "assistant",
       content: reply.content,
       tool_calls: reply.toolCalls.map((call) => ({ function: call })),
     });
     for (const call of reply.toolCalls) {
+      if (calls >= MAX_TOOL_CALLS) {
+        messages.push({
+          role: "tool",
+          tool_name: call.name,
+          content: input.gateway.render({
+            ok: false,
+            tool: call.name,
+            error: {
+              code: "step_cap",
+              message: `The limit of ${MAX_TOOL_CALLS} tool calls for one message is used up. Answer with what you have.`,
+            },
+          }),
+        });
+        continue;
+      }
+      calls += 1;
       const result = await input.gateway.call(call.name, call.arguments, input.ctx);
       messages.push({ role: "tool", tool_name: call.name, content: input.gateway.render(result) });
     }
@@ -73,7 +93,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
     content: "You have used all your tool calls for this message. Answer now with what you have, and say what is missing.",
   });
   const final = await chat(false);
-  return { answer: clean(final.content), toolRounds: MAX_TOOL_ROUNDS, stopReason: "step_cap" };
+  return { answer: clean(final.content), toolRounds: rounds, stopReason: "step_cap" };
 }
 
 function clean(content: string): string {

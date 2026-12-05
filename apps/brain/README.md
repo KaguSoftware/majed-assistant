@@ -59,14 +59,20 @@ The brain speaks its own small event format, not the Vercel AI SDK's wire format
 
 ## Limits, in code
 
-- **Step cap:** 8 tool rounds per message for Qwen (`src/qwen-loop.ts`), and 8 tool calls per message for Claude, enforced at the MCP endpoint because Claude Code has no flag for it.
-- **Daily Claude limit:** `CLAUDE_DAILY_MAX_RUNS` and `CLAUDE_DAILY_MAX_USD` (`src/usage.ts`). When either is reached Claude is not started, and the answer says so. Each run is also capped at what is left of the day's budget. The cost is Claude Code's own estimate; on a subscription it is not a bill.
+- **Step cap:** 8 tool calls per message, for both models. Qwen's loop counts them (`src/qwen-loop.ts`); for Claude the MCP endpoint refuses the ninth, because Claude Code has no flag for it.
+- **Daily Claude limit:** `CLAUDE_DAILY_MAX_RUNS` (50) and `CLAUDE_DAILY_MAX_USD` ($5) (`src/usage.ts`). When either is reached Claude is not started, and the answer says so. A run counts the moment it starts, and each run is capped at `CLAUDE_PER_RUN_MAX_USD` ($2) or what is left of the day, set aside until it ends, so two runs at once cannot pass either limit. The cost is Claude Code's own estimate; on a subscription it is not a bill.
 
 ## How Claude runs
 
 `src/claude-code.ts` starts `claude -p` in an empty temporary folder with: only the assistant's MCP server (`--strict-mcp-config`), no user, project or local settings (`--setting-sources ""`), no slash commands, no session saved, permission prompts answered "no", and only the built-in tools named in `CLAUDE_BUILTIN_TOOLS` (default: `WebSearch`). So none of the MCP servers, plugins or permissions from Majed's own Claude Code sessions reach the assistant. The MCP endpoint is on its own loopback port (`BRAIN_MCP_PORT`), which the tunnel must never map, and accepts only a token minted for one run and revoked when it ends.
 
 `WebFetch` is off by default on purpose: a run that can read private mail and also fetch any URL could be talked into leaking the mail through the URL.
+
+Built-in tools such as `WebSearch` do not go through the gateway, so their results reach Claude without the untrusted wrapper. To make up for it, the brain watches Claude Code's output, and as soon as Claude uses one, it marks the conversation as having read outside text: every draft made after that shows "web" on its approval card. Set `CLAUDE_BUILTIN_TOOLS=` (empty) to give Claude only the assistant's own tools.
+
+## Privacy and taint follow the conversation
+
+Once any turn in a conversation reads a private tool (mail, WhatsApp, Teams), the whole conversation is private: later turns and every draft made in them send no text to Supabase, because the model still sees the earlier turns. In the same way, an outside source read in any turn (an email, a web page) is named on the approval card of every later draft in that conversation. Both are stored with the conversation in the local SQLite file, so they survive a restart.
 
 ## Logs and privacy
 

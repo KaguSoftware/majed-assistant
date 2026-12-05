@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  redactSecrets,
   ToolGateway,
   type Caller,
   type Draft,
@@ -19,7 +20,7 @@ import type { NamedResult } from "./doctor.js";
 import type { LocalStore } from "./local-store.js";
 import type { McpRuns } from "./mcp-http.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
-import { MAX_TOOL_ROUNDS, runQwenTurn } from "./qwen-loop.js";
+import { MAX_TOOL_CALLS, runQwenTurn } from "./qwen-loop.js";
 import { route, shouldThink } from "./router.js";
 import type { ClaudeBudget } from "./usage.js";
 
@@ -76,11 +77,18 @@ export class Brain {
     const routed = route(request.message);
     const turnId = randomUUID();
     const ctx: ToolContext = { caller, conversationId, turnId, model: routed.model, signal };
-    const wasPrivate = store.openConversation(conversationId, caller.userId, createdAt).private;
+    const conversation = store.openConversation(conversationId, caller.userId, createdAt);
+    const wasPrivate = conversation.private;
+    // Privacy and taint belong to the conversation, not the turn: the model still sees what earlier
+    // turns read, so a draft made now may quote it.
+    const state = this.gateway.turnState(turnId);
+    state.privateRead = wasPrivate;
+    for (const source of conversation.taintedBy) state.untrustedSources.add(source);
+
     const earlier = store.turns(conversationId, HISTORY_TURNS);
     const history = earlier.map((t) => ({ request: t.request, answer: t.answer ?? "" }));
     // What the model gets. The stored request stays exactly what the caller wrote.
-    const news = await this.draftNews(conversationId, earlier.at(-1)?.createdAt);
+    const news = this.draftNews(conversationId, earlier.at(-1)?.createdAt);
     const message = news ? `${news}\n\n${routed.text}` : routed.text;
     const systemPrompt = `${this.deps.systemPrompt}\n\n${
       caller.role === "owner"
@@ -111,9 +119,8 @@ export class Brain {
       outcome = { answer: explain(error, signal), stopReason: "error" };
     }
 
-    const state = this.gateway.turnState(turnId);
     const isPrivate = wasPrivate || state.privateRead;
-    if (isPrivate) store.markConversationPrivate(conversationId);
+    store.updateConversation(conversationId, { private: isPrivate, taintedBy: [...state.untrustedSources] });
     const durationMs = Date.now() - started;
     const finishedAt = this.now().toISOString();
 
@@ -159,17 +166,16 @@ export class Brain {
    * it the model only has its own earlier "it is waiting for approval" and
    * repeats that after Majed has already approved.
    */
-  private async draftNews(conversationId: string, since: string | undefined): Promise<string | undefined> {
+  private draftNews(conversationId: string, since: string | undefined): string | undefined {
     if (!since) return undefined;
-    const lines = (await this.gateway.listDrafts())
-      .filter((d) => d.createdBy.conversationId === conversationId && d.decidedAt !== undefined && d.decidedAt > since)
-      .map((d) => {
-        const what = `The draft "${d.preview.title}"`;
-        if (d.status === "executed") return `- ${what} was approved and has run.`;
-        if (d.status === "failed") return `- ${what} was approved but failed: ${d.error ?? "unknown error"}`;
-        if (d.status === "cancelled") return `- ${what} was cancelled by Majed.`;
-        return `- ${what} was approved and is running.`;
-      });
+    const lines = this.deps.store.decidedDrafts(conversationId, since).map((d) => {
+      // Titles can carry text from a payload, so secrets are stripped. Error text is left out entirely:
+      // it can echo tokens or outside text, and Majed sees it in the approvals inbox anyway.
+      const what = `The draft "${redactSecrets(d.preview.title)}"`;
+      if (d.status === "executed") return `- ${what} was approved and has run.`;
+      if (d.status === "failed") return `- ${what} was approved but failed. Majed can see why in the approvals inbox.`;
+      return `- ${what} was cancelled by Majed.`;
+    });
     if (lines.length === 0) return undefined;
     return [
       "[Note from the assistant's own records, not written by the user. Since the last message:",
@@ -208,23 +214,25 @@ export class Brain {
     history: Array<{ request: string; answer: string }>,
     emit: Emit,
   ): Promise<{ answer: string; stopReason: StopReason; costUsd?: number; claudeTurns?: number }> {
-    const budget = this.deps.budget.status();
-    if (!budget.allowed) {
-      return { answer: budget.message ?? "Today's Claude limit is reached.", stopReason: "claude_limit" };
-    }
+    // The run counts from here, finished or not, so runs at the same time cannot pass the limit.
+    const ticket = this.deps.budget.begin(ctx.turnId);
+    if (!ticket.allowed) return { answer: ticket.message, stopReason: "claude_limit" };
     const { signal: _signal, ...context } = ctx;
-    const run = this.deps.mcpRuns.open(context, MAX_TOOL_ROUNDS);
+    const run = this.deps.mcpRuns.open(context, MAX_TOOL_CALLS);
+    let costUsd = 0;
     try {
       const result = await this.deps.claude.run({
-        prompt: claudePrompt(history, message),
+        prompt: claudePrompt(history, message, ctx.caller.role),
         systemPrompt,
         mcp: { url: this.deps.mcpUrl, token: run.token },
-        maxBudgetUsd: Math.max(0.01, this.deps.budget.remainingUsd()),
+        maxBudgetUsd: ticket.maxBudgetUsd,
         signal: ctx.signal,
         onDelta: (text) => emit({ type: "text.delta", text }),
+        // Built-in tools such as WebSearch bypass the gateway, so their output is never wrapped.
+        // Record it as outside text, so any draft made after it says so on the approval card.
+        onBuiltinTool: () => this.gateway.turnState(ctx.turnId).untrustedSources.add("web"),
       });
-      // Every run that started counts against today's limit, finished or not.
-      this.deps.budget.record(ctx.turnId, result.costUsd);
+      costUsd = result.costUsd;
       return {
         answer: result.answer,
         stopReason: result.ok ? "answered" : "error",
@@ -232,6 +240,7 @@ export class Brain {
         claudeTurns: result.numTurns,
       };
     } finally {
+      ticket.finish(costUsd);
       run.close();
     }
   }

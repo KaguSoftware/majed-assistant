@@ -76,6 +76,31 @@ describe("safety: private message text never reaches Supabase", () => {
     expect(everythingBoundForTheCloud(t)).not.toContain("Aurora");
   });
 
+  it("cloud log: a draft made in a later turn of a private conversation is private and sends no title", async () => {
+    const t = testBrain({
+      ollama: [
+        { toolCalls: [{ name: "mail_read_inbox", arguments: {} }] },
+        { content: SECRET_ANSWER },
+        // Turn 2 only uses a standard tool, but its draft quotes what turn 1 read.
+        { toolCalls: [{ name: "dummy_add_note", arguments: { text: `follow up on ${CANARY}` } }] },
+        { content: "Drafted." },
+      ],
+    });
+    const first = await t.chat(SECRET_REQUEST);
+    const second = await t.chat("make a note to follow up", { conversationId: first.finished!.conversationId });
+    expect(second.drafts[0]?.privacy).toBe("private");
+    expect(t.cloudRows.find((r) => r.kind === "draft_created")).toMatchObject({ private: true, text: null });
+    expect(everythingBoundForTheCloud(t)).not.toContain(CANARY);
+  });
+
+  it("cloud log: a conversation stays private after the brain restarts", async () => {
+    const t = privateTurn();
+    const first = await t.chat(SECRET_REQUEST);
+    expect(t.store.openConversation(first.finished!.conversationId, OWNER.userId, new Date().toISOString())).toMatchObject({
+      private: true,
+    });
+  });
+
   it("cloud log: approving, editing and cancelling a private draft sends no text", async () => {
     const t = privateTurn();
     const turn = await t.chat(SECRET_REQUEST);

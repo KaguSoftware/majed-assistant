@@ -20,7 +20,7 @@ import { LocalStore } from "../local-store.js";
 import { createMcpApp, McpRuns } from "../mcp-http.js";
 import type { ChatRequest, ChatResult, OllamaClient, OllamaToolCall } from "../ollama.js";
 import { createApi } from "../server.js";
-import { ClaudeBudget } from "../usage.js";
+import { ClaudeBudget, type ClaudeBudgetLimits } from "../usage.js";
 
 export const OWNER: Caller = { userId: "11111111-1111-4111-8111-111111111111", role: "owner" };
 export const OTHER_ADMIN: Caller = { userId: "22222222-2222-4222-8222-222222222222", role: "admin" };
@@ -83,6 +83,8 @@ export function ollamaHttp(handler: (path: string, body: unknown) => { status?: 
 // ── Claude Code ─────────────────────────────────────────────────────────────
 
 export interface FakeClaudeStep {
+  /** Built-in Claude Code tools (such as WebSearch) it uses before the MCP calls. */
+  builtinTools?: string[];
   /** Tool calls Claude makes over MCP before answering. */
   calls?: Array<{ name: string; arguments?: Record<string, unknown> }>;
   answer?: string;
@@ -107,6 +109,7 @@ export function fakeClaude(mcpApp: () => Hono, script: FakeClaudeStep[]) {
       if (!step) throw new Error(`fakeClaude: no scripted step for run ${next}`);
       const client = await connectMcp(mcpApp(), input.mcp.token);
       listed.push((await client.listTools()).tools.map((t) => t.name));
+      for (const name of step.builtinTools ?? []) input.onBuiltinTool(name);
       for (const call of step.calls ?? []) {
         const result = await client.callTool({ name: call.name, arguments: call.arguments ?? {} });
         toolTexts.push((result.content as Array<{ text: string }>).map((c) => c.text).join(""));
@@ -182,7 +185,7 @@ export interface TestBrainOptions {
   ollama?: ScriptedReply[];
   claude?: FakeClaudeStep[];
   packages?: ToolPackage[];
-  limits?: { maxRuns: number; maxUsd: number };
+  limits?: ClaudeBudgetLimits;
   now?: () => Date;
   /** Make the cloud sink fail, as if Supabase were down. */
   cloudDown?: boolean;

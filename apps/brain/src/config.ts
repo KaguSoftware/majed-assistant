@@ -37,6 +37,8 @@ const EnvSchema = z.object({
   /** The daily limit on Claude: runs per day, and cost per day as reported by Claude Code. */
   CLAUDE_DAILY_MAX_RUNS: z.coerce.number().int().min(0).default(50),
   CLAUDE_DAILY_MAX_USD: z.coerce.number().min(0).default(5),
+  /** The most one Claude run may cost, so runs at the same time can share the day's budget. */
+  CLAUDE_PER_RUN_MAX_USD: z.coerce.number().min(0.01).default(2),
 
   KAGUOS_SUPABASE_URL: optional(z.url()),
   KAGUOS_SUPABASE_ANON_KEY: optional(z.string().min(1)),
@@ -60,6 +62,7 @@ export interface Config {
     timeoutMs: number;
     dailyMaxRuns: number;
     dailyMaxUsd: number;
+    perRunMaxUsd: number;
   };
   supabase: { url: string; anonKey: string } | undefined;
 }
@@ -88,6 +91,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       timeoutMs: e.CLAUDE_TIMEOUT_MS,
       dailyMaxRuns: e.CLAUDE_DAILY_MAX_RUNS,
       dailyMaxUsd: e.CLAUDE_DAILY_MAX_USD,
+      perRunMaxUsd: e.CLAUDE_PER_RUN_MAX_USD,
     },
     supabase:
       e.KAGUOS_SUPABASE_URL && e.KAGUOS_SUPABASE_ANON_KEY

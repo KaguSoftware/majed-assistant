@@ -63,7 +63,11 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     cloud,
     ollama: createOllamaClient({ host: config.ollamaHost }),
     claude: createClaudeCode(config.claude),
-    budget: new ClaudeBudget(store, { maxRuns: config.claude.dailyMaxRuns, maxUsd: config.claude.dailyMaxUsd }),
+    budget: new ClaudeBudget(store, {
+      maxRuns: config.claude.dailyMaxRuns,
+      maxUsd: config.claude.dailyMaxUsd,
+      perRunUsd: config.claude.perRunMaxUsd,
+    }),
     mcpRuns,
     mcpUrl: `http://127.0.0.1:${config.mcpPort}/mcp`,
     systemPrompt: promptText,

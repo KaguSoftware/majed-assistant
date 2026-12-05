@@ -1,6 +1,6 @@
 import { createDummyPackage, InMemoryDraftStore, ToolGateway, type DummyNote, type ToolContext } from "@assistant/mcp-server";
 import { describe, expect, it } from "vitest";
-import { MAX_TOOL_ROUNDS, runQwenTurn } from "./qwen-loop.js";
+import { MAX_TOOL_CALLS, runQwenTurn } from "./qwen-loop.js";
 import { fakeOllama, OTHER_ADMIN, OWNER, mailPackage, type ScriptedReply } from "./testing/fakes.js";
 
 function setup(script: ScriptedReply[], notes: DummyNote[] = []) {
@@ -85,13 +85,13 @@ describe("qwen loop", () => {
     expect(toolMessages[1]).toBe('Tool error (unknown_tool): There is no tool called "no_such_tool".');
   });
 
-  it(`qwen loop: stops after ${MAX_TOOL_ROUNDS} tool rounds and asks for a final answer without tools`, async () => {
+  it(`qwen loop: stops after ${MAX_TOOL_CALLS} tool rounds and asks for a final answer without tools`, async () => {
     const forever: ScriptedReply = { toolCalls: [{ name: "dummy_list_notes", arguments: {} }] };
-    const { run, ollama, gateway } = setup([...Array<ScriptedReply>(MAX_TOOL_ROUNDS).fill(forever), { content: "Best I can do." }]);
+    const { run, ollama, gateway } = setup([...Array<ScriptedReply>(MAX_TOOL_CALLS).fill(forever), { content: "Best I can do." }]);
     const result = await run("loop forever");
-    expect(result).toEqual({ answer: "Best I can do.", toolRounds: MAX_TOOL_ROUNDS, stopReason: "step_cap" });
-    expect(ollama.requests).toHaveLength(MAX_TOOL_ROUNDS + 1);
-    expect(gateway.turnState("t1").calls).toBe(MAX_TOOL_ROUNDS);
+    expect(result).toEqual({ answer: "Best I can do.", toolRounds: MAX_TOOL_CALLS, stopReason: "step_cap" });
+    expect(ollama.requests).toHaveLength(MAX_TOOL_CALLS + 1);
+    expect(gateway.turnState("t1").calls).toBe(MAX_TOOL_CALLS);
     const last = ollama.requests.at(-1);
     expect(last?.tools).toBeUndefined();
     expect(last?.messages.at(-1)?.content).toContain("You have used all your tool calls");
@@ -99,11 +99,24 @@ describe("qwen loop", () => {
 
   it("qwen loop: a model that still asks for tools after the cap gets none", async () => {
     const forever: ScriptedReply = { toolCalls: [{ name: "dummy_add_note", arguments: { text: "x" } }] };
-    const { run, gateway } = setup(Array<ScriptedReply>(MAX_TOOL_ROUNDS + 1).fill(forever));
+    const { run, gateway } = setup(Array<ScriptedReply>(MAX_TOOL_CALLS + 1).fill(forever));
     const result = await run("loop forever");
     expect(result.stopReason).toBe("step_cap");
-    expect(gateway.turnState("t1").calls).toBe(MAX_TOOL_ROUNDS);
-    expect(await gateway.listDrafts()).toHaveLength(MAX_TOOL_ROUNDS);
+    expect(gateway.turnState("t1").calls).toBe(MAX_TOOL_CALLS);
+    expect(await gateway.listDrafts()).toHaveLength(MAX_TOOL_CALLS);
+  });
+
+  it(`qwen loop: many tool calls in one reply still count against the ${MAX_TOOL_CALLS}-call cap`, async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => ({ name: "dummy_add_note", arguments: { text: `note ${i}` } }));
+    const { run, ollama, gateway } = setup([{ toolCalls: twenty }, { content: "Stopped at the limit." }]);
+    const result = await run("add twenty notes");
+    expect(result).toEqual({ answer: "Stopped at the limit.", toolRounds: 1, stopReason: "step_cap" });
+    expect(gateway.turnState("t1").calls).toBe(MAX_TOOL_CALLS);
+    expect(await gateway.listDrafts()).toHaveLength(MAX_TOOL_CALLS);
+    const toolMessages = ollama.requests[1]?.messages.filter((m) => m.role === "tool") ?? [];
+    expect(toolMessages).toHaveLength(20);
+    expect(toolMessages.slice(MAX_TOOL_CALLS).every((m) => m.content.startsWith("Tool error (step_cap)"))).toBe(true);
+    expect(ollama.requests[1]?.tools).toBeUndefined();
   });
 
   it("qwen loop: passes earlier turns and the thinking switch to the model", async () => {

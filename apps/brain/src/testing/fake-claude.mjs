@@ -38,6 +38,7 @@ if (mode === "hang") {
   print({ type: "result", subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 0.5, num_turns: 3 });
 } else {
   assistant([{ type: "text", text: "Let me check." }]);
+  assistant([{ type: "tool_use", id: "tu0", name: "WebSearch", input: { query: "x" } }]);
   assistant([{ type: "tool_use", id: "tu1", name: "mcp__assistant__dummy_list_notes", input: {} }]);
   print({ type: "rate_limit_event", rate_limit_info: {} });
   process.stdout.write("this line is not json\n");

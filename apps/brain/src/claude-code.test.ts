@@ -34,6 +34,7 @@ function input(overrides: Partial<ClaudeRunInput> = {}): ClaudeRunInput & { delt
     maxBudgetUsd: 1.5,
     signal: new AbortController().signal,
     onDelta: (t) => deltas.push(t),
+    onBuiltinTool: () => {},
     deltas,
     ...overrides,
   };
@@ -50,6 +51,12 @@ describe("claude code adapter", () => {
     const result = await claude().run(run);
     expect(result).toEqual({ ok: true, answer: "You have no notes.", costUsd: 0.0123, numTurns: 2, subtype: "success" });
     expect(run.deltas).toEqual(["Let me check.", "You have no notes."]);
+  });
+
+  it("claude code: reports each built-in tool Claude uses, but not its MCP tools", async () => {
+    const used: string[] = [];
+    await claude().run(input({ onBuiltinTool: (name) => used.push(name) }));
+    expect(used).toEqual(["WebSearch"]);
   });
 
   it("claude code: sends the prompt on stdin, not on the command line", async () => {
@@ -151,6 +158,9 @@ describe("claude code adapter", () => {
     expect(claudePrompt([], "hello")).toBe("hello");
     expect(claudePrompt([{ request: "q1", answer: "a1" }], "q2")).toBe(
       "<conversation_so_far>\nMajed: q1\n\nAssistant: a1\n</conversation_so_far>\n\nMajed's new message:\nq2",
+    );
+    expect(claudePrompt([{ request: "q1", answer: "a1" }], "q2", "admin")).toBe(
+      "<conversation_so_far>\nAdmin: q1\n\nAssistant: a1\n</conversation_so_far>\n\nNew message from another Kagu OS admin, not Majed:\nq2",
     );
   });
 });
