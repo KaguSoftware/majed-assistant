@@ -15,7 +15,9 @@ open -W -a "$PWD/helpers/eventkit/.build/EventKitHelper.app" --args request-acce
 
 `build.sh` builds the binary and wraps it in `.build/EventKitHelper.app`, signed ad hoc. The second command shows the macOS calendar prompt once; choose Full Access.
 
-macOS gives the permission to the app only when it is started through LaunchServices (`open`), not when the bare binary is run from a shell, which stays "not determined". So `packages/tools-calendar` starts the app with `open -n -W`, passing input and output through a private temp folder, and the grant holds whether the caller is Terminal, launchd or Node. `pnpm doctor` shows the state on its `calendar: eventkit` line.
+macOS gives the permission to the app only when it is started through LaunchServices (`open`), not when the bare binary is run from a shell, which stays "not determined". So `packages/tools-calendar` starts the app with `open -n -W`, passing input and output through a private temp folder, and the grant holds whether the caller is Terminal, launchd or Node. `open` cannot say when a short-lived app has finished, so the helper takes `--done FILE` and creates that file as its last act; Node waits for it. `pnpm doctor` shows the state on its `calendar: eventkit` line.
+
+**After every rebuild, allow again.** `build.sh` re-signs the app, and a changed ad-hoc signature makes macOS forget the permission. Run the `request-access` command above once more.
 
 ## Commands
 

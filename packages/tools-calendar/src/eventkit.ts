@@ -1,6 +1,6 @@
 /** Talks to the Swift helper (helpers/eventkit) and checks everything it returns. */
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,19 +70,25 @@ export function defaultHelperPath(env: (name: string) => string | undefined): st
 export function appRunner(app: string): HelperRunner {
   return async (args, stdin) => {
     const dir = await mkdtemp(join(tmpdir(), "eventkit-"));
-    const [inFile, outFile, errFile] = ["in", "out", "err"].map((n) => join(dir, n)) as [string, string, string];
+    const [inFile, outFile, errFile, doneFile] = ["in", "out", "err", "done"].map((n) => join(dir, n)) as [string, string, string, string];
     try {
       await Promise.all([writeFile(inFile, stdin ?? ""), writeFile(outFile, ""), writeFile(errFile, "")]);
+      // No -W: `open` cannot reliably wait for a short-lived app. The helper writes `done` when it exits.
       await new Promise<void>((resolve, reject) => {
         execFile(
           "/usr/bin/open",
-          ["-n", "-W", "-a", app, "--stdin", inFile, "--stdout", outFile, "--stderr", errFile, "--args", ...args],
-          { timeout: 60_000 },
+          ["-n", "-a", app, "--stdin", inFile, "--stdout", outFile, "--stderr", errFile, "--args", ...args, "--done", doneFile],
+          { timeout: 15_000 },
           (error) => (error ? reject(error) : resolve()),
         );
       }).catch((error: NodeJS.ErrnoException) => {
         throw new EventKitError(`Could not start the EventKit helper app (${app}). Run helpers/eventkit/build.sh. ${error.message}`.slice(0, 300));
       });
+      const deadline = Date.now() + 60_000;
+      while (!(await exists(doneFile))) {
+        if (Date.now() > deadline) throw new EventKitError("The EventKit helper did not finish in time.");
+        await new Promise((r) => setTimeout(r, 25));
+      }
       const [stdout, stderr] = await Promise.all([readFile(outFile, "utf8"), readFile(errFile, "utf8")]);
       if (stderr.trim()) {
         const reported = z.object({ error: z.string() }).safeParse(safeJson(stderr));
@@ -94,6 +100,12 @@ export function appRunner(app: string): HelperRunner {
     }
   };
 }
+
+const exists = (path: string): Promise<boolean> =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
 
 export function createRunner(target: string): HelperRunner {
   return target.endsWith(".app") ? appRunner(target) : processRunner(target);

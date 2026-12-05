@@ -14,6 +14,16 @@ import Foundation
 
 let store = EKEventStore()
 
+// --done FILE: write the file as the very last thing, on every exit path. The
+// Node side starts this app with `open`, which cannot report when it finishes.
+var donePath: String?
+if let index = CommandLine.arguments.firstIndex(of: "--done"), index + 1 < CommandLine.arguments.count {
+    donePath = CommandLine.arguments[index + 1]
+    atexit {
+        if let path = donePath { FileManager.default.createFile(atPath: path, contents: Data()) }
+    }
+}
+
 func fail(_ message: String) -> Never {
     let data = try! JSONSerialization.data(withJSONObject: ["error": message])
     FileHandle.standardError.write(data)
