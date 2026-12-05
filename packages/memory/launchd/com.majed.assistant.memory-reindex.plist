@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Re-indexes Apple Notes, course files and repo READMEs every night at 03:00.
+  If the Mac is asleep then, launchd runs it when the Mac wakes.
+
+  Install (replace REPO_PATH and PNPM_PATH first; `which pnpm` gives the second):
+    cp packages/memory/launchd/com.majed.assistant.memory-reindex.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.majed.assistant.memory-reindex.plist
+  Run it now:
+    launchctl kickstart gui/$(id -u)/com.majed.assistant.memory-reindex
+  Stop and remove:
+    launchctl bootout gui/$(id -u)/com.majed.assistant.memory-reindex
+
+  Settings come from REPO_PATH/.env.local: MEMORY_COURSE_DIRS and MEMORY_REPO_ROOTS
+  (colon-separated folders). The first run asks macOS for permission to control Notes.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.majed.assistant.memory-reindex</string>
+  <key>WorkingDirectory</key>
+  <string>REPO_PATH</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>PNPM_PATH</string>
+    <string>--silent</string>
+    <string>--filter</string>
+    <string>@assistant/memory</string>
+    <string>run</string>
+    <string>reindex</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>REPO_PATH/data/memory-reindex.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPO_PATH/data/memory-reindex.log</string>
+</dict>
+</plist>

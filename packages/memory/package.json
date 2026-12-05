@@ -8,7 +8,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "reindex": "tsx src/reindex-cli.ts",
+    "recall": "tsx src/recall-cli.ts"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",
