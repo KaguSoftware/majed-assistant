@@ -1,5 +1,5 @@
-import { describeToolContract, fakeHost } from "@assistant/mcp-server/testing";
+import { describeToolContract } from "@assistant/mcp-server/testing";
 import { createToolPackage } from "./index.js";
+import { kaguosFixture, SAMPLES } from "./testing/fixtures.js";
 
-// Every tool in this package needs a sample input here.
-describeToolContract(() => createToolPackage(fakeHost()), { samples: {} });
+describeToolContract(() => createToolPackage(kaguosFixture().host()), { samples: SAMPLES });
