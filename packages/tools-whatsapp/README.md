@@ -7,3 +7,19 @@ Read-only over the WhatsApp desktop database (ChatStorage.sqlite), drafts with a
 **Done when:** A priority message pushes to my phone within a minute; nothing is stored.
 
 See docs/PLAN.md for the full spec.
+
+## What is built
+
+- `src/sql.ts`: every query against WhatsApp's `ChatStorage.sqlite`. A WhatsApp update that changes the layout is fixed here only; `pnpm doctor` ("whatsapp database") names the missing column.
+- `src/reader.ts`: read-only reader (opens the file read-only, fresh handle per call, zod-checked rows).
+- Tools: `whatsapp_unread`, `whatsapp_chat`, `whatsapp_search` (read, private, untrusted) and `whatsapp_draft` (draft: approving it only produces an Open in WhatsApp link; nothing is ever sent).
+- `src/watcher.ts`: checks all chats every 30 s for new incoming messages. It never selects message text. It keeps one number on disk (the last message id) and pushes only for priority senders: "New WhatsApp from <name>".
+- `src/push.ts`: reads my own device tokens from Kagu OS with my own session (row-level security, no service role) and sends through Expo.
+- `src/priority.ts`: the priority list, `whatsapp-priority.json` in the assistant data folder:
+  `{ "contacts": [ { "name": "Leyla", "phone": "+90 555 111 0002" } ] }`
+
+## Settings (read by name, from `.env.local`)
+
+`KAGUOS_SUPABASE_URL` and `KAGUOS_SUPABASE_ANON_KEY` turn the watcher on. `WHATSAPP_WATCHER=off` turns it off. `WHATSAPP_DB_PATH` overrides the database location.
+
+The watcher runs inside the brain service, so it only watches while the brain is up.
