@@ -1,4 +1,6 @@
+import { createDummyPackage, defineDraftTool } from "@assistant/mcp-server";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   ApiErrorSchema,
   ConversationResponseSchema,
@@ -109,11 +111,111 @@ describe("brain api: chat", () => {
     const first = await t.chat("what's on Thursday?");
     await t.chat("and Friday?", { conversationId: first.finished!.conversationId });
     expect(t.ollama.requests[1]?.messages.map((m) => m.content)).toEqual([
-      "You are a test assistant.",
+      "You are a test assistant.\n\nYou are talking with Majed.",
       "what's on Thursday?",
       "Nothing on Thursday.",
       "and Friday?",
     ]);
+  });
+
+  it("chat: after a draft is approved, the next turn tells the model it ran", async () => {
+    const t = testBrain({
+      ollama: [
+        { toolCalls: [{ name: "dummy_add_note", arguments: { text: "call Parsa" } }] },
+        { content: "Drafted. It is waiting for your approval." },
+        { content: "It has one note now." },
+        { content: "Nothing new." },
+      ],
+    });
+    const first = await t.chat("add a note: call Parsa");
+    const conversationId = first.finished!.conversationId;
+    const draft = first.drafts[0]!;
+    await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
+
+    await t.chat("what's in the notebook now?", { conversationId });
+    const sent = t.ollama.requests[2]?.messages.at(-1)?.content ?? "";
+    expect(sent).toContain('The draft "Add a note to the dummy notebook" was approved and has run.');
+    expect(sent.endsWith("what's in the notebook now?")).toBe(true);
+    // The note makes the prompt longer, but a short question is still a quick lookup.
+    expect(sent.length).toBeGreaterThan(280);
+    expect(t.ollama.requests[2]?.think).toBe(false);
+
+    // Told once, not on every later turn, and never stored as part of what Majed wrote.
+    await t.chat("anything else?", { conversationId });
+    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toBe("anything else?");
+    expect(t.store.turns(conversationId).map((turn) => turn.request)).toEqual([
+      "add a note: call Parsa",
+      "what's in the notebook now?",
+      "anything else?",
+    ]);
+  });
+
+  it("chat: a cancelled or failed draft is reported to the model on the next turn", async () => {
+    const failing = defineDraftTool({
+      name: "flaky_send",
+      description: "A send that always fails, for tests.",
+      audience: "admin",
+      privacy: "standard",
+      input: z.object({ text: z.string() }),
+      payload: z.object({ text: z.string() }),
+      result: z.object({ ok: z.literal(true) }),
+      prepare: async (input) => input,
+      preview: () => ({ title: "Send the thing", body: "" }),
+      execute: async () => {
+        throw new Error("server said no");
+      },
+    });
+    const t = testBrain({
+      packages: [createDummyPackage(), { name: "flaky", tools: [failing] }],
+      ollama: [
+        {
+          toolCalls: [
+            { name: "dummy_add_note", arguments: { text: "a" } },
+            { name: "flaky_send", arguments: { text: "b" } },
+          ],
+        },
+        { content: "Two drafts are waiting." },
+        { content: "ok" },
+      ],
+    });
+    const first = await t.chat("do both");
+    const [note, send] = first.drafts;
+    await t.call("POST", `/v1/drafts/${note!.id}/cancel`, { reason: "not needed" });
+    await t.call("POST", `/v1/drafts/${send!.id}/approve`, { payloadHash: send!.payloadHash });
+
+    await t.chat("what happened?", { conversationId: first.finished!.conversationId });
+    const sent = t.ollama.requests[2]?.messages.at(-1)?.content ?? "";
+    expect(sent).toContain('The draft "Add a note to the dummy notebook" was cancelled by Majed.');
+    expect(sent).toContain('The draft "Send the thing" was approved but failed: server said no');
+  });
+
+  it("chat: a draft decided in another conversation is not mentioned", async () => {
+    const t = testBrain({
+      ollama: [
+        { toolCalls: [{ name: "dummy_add_note", arguments: { text: "a" } }] },
+        { content: "Drafted." },
+        { content: "hello" },
+        { content: "hello again" },
+      ],
+    });
+    const drafting = await t.chat("add a note");
+    const other = await t.chat("hi");
+    const draft = drafting.drafts[0]!;
+    await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
+    await t.chat("hi again", { conversationId: other.finished!.conversationId });
+    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toBe("hi again");
+  });
+
+  it("chat: the model is told whether it is talking with Majed or another admin", async () => {
+    const t = testBrain({ ollama: [{ content: "hi" }, { content: "hi" }], claude: [{ answer: "hi" }] });
+    await t.chat("hello");
+    await t.chat("hello", { token: ADMIN_TOKEN });
+    await t.chat("ask Claude hello");
+    const system = (n: number) => t.ollama.requests[n]?.messages[0]?.content ?? "";
+    expect(system(0)).toContain("You are talking with Majed.");
+    expect(system(1)).toContain("You are talking with another Kagu OS admin, not Majed.");
+    expect(system(1)).not.toContain("You are talking with Majed.");
+    expect(t.claude.runs[0]?.systemPrompt).toContain("You are talking with Majed.");
   });
 
   it("chat: when Ollama is down the turn ends with a plain explanation", async () => {

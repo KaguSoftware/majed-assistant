@@ -77,9 +77,16 @@ export class Brain {
     const turnId = randomUUID();
     const ctx: ToolContext = { caller, conversationId, turnId, model: routed.model, signal };
     const wasPrivate = store.openConversation(conversationId, caller.userId, createdAt).private;
-    const history = store
-      .turns(conversationId, HISTORY_TURNS)
-      .map((t) => ({ request: t.request, answer: t.answer ?? "" }));
+    const earlier = store.turns(conversationId, HISTORY_TURNS);
+    const history = earlier.map((t) => ({ request: t.request, answer: t.answer ?? "" }));
+    // What the model gets. The stored request stays exactly what the caller wrote.
+    const news = await this.draftNews(conversationId, earlier.at(-1)?.createdAt);
+    const message = news ? `${news}\n\n${routed.text}` : routed.text;
+    const systemPrompt = `${this.deps.systemPrompt}\n\n${
+      caller.role === "owner"
+        ? "You are talking with Majed."
+        : "You are talking with another Kagu OS admin, not Majed. Drafts still wait for Majed's approval."
+    }`;
 
     store.startTurn({
       id: turnId,
@@ -97,8 +104,9 @@ export class Brain {
     try {
       outcome =
         routed.model === "qwen"
-          ? await this.askQwen(ctx, routed.text, history, request.think, emit)
-          : await this.askClaude(ctx, routed.text, history, emit);
+          ? // Thinking depends on what the caller wrote, not on the note added above.
+            await this.askQwen(ctx, systemPrompt, message, history, shouldThink(routed.text, request.think), emit)
+          : await this.askClaude(ctx, systemPrompt, message, history, emit);
     } catch (error) {
       outcome = { answer: explain(error, signal), stopReason: "error" };
     }
@@ -146,11 +154,36 @@ export class Brain {
     this.gateway.endTurn(turnId);
   }
 
+  /**
+   * What happened to this conversation's drafts since its last turn. Without
+   * it the model only has its own earlier "it is waiting for approval" and
+   * repeats that after Majed has already approved.
+   */
+  private async draftNews(conversationId: string, since: string | undefined): Promise<string | undefined> {
+    if (!since) return undefined;
+    const lines = (await this.gateway.listDrafts())
+      .filter((d) => d.createdBy.conversationId === conversationId && d.decidedAt !== undefined && d.decidedAt > since)
+      .map((d) => {
+        const what = `The draft "${d.preview.title}"`;
+        if (d.status === "executed") return `- ${what} was approved and has run.`;
+        if (d.status === "failed") return `- ${what} was approved but failed: ${d.error ?? "unknown error"}`;
+        if (d.status === "cancelled") return `- ${what} was cancelled by Majed.`;
+        return `- ${what} was approved and is running.`;
+      });
+    if (lines.length === 0) return undefined;
+    return [
+      "[Note from the assistant's own records, not written by the user. Since the last message:",
+      ...lines,
+      "Earlier answers in this conversation may now be out of date. Call a tool to check the current state.]",
+    ].join("\n");
+  }
+
   private async askQwen(
     ctx: ToolContext,
+    systemPrompt: string,
     message: string,
     history: Array<{ request: string; answer: string }>,
-    think: boolean | undefined,
+    think: boolean,
     emit: Emit,
   ): Promise<{ answer: string; stopReason: StopReason }> {
     const result = await runQwenTurn({
@@ -158,10 +191,10 @@ export class Brain {
       gateway: this.gateway,
       model: this.deps.qwenModel,
       numCtx: this.deps.qwenNumCtx,
-      systemPrompt: this.deps.systemPrompt,
+      systemPrompt,
       history,
       message,
-      think: shouldThink(message, think),
+      think,
       ctx,
       onDelta: (text) => emit({ type: "text.delta", text }),
     });
@@ -170,6 +203,7 @@ export class Brain {
 
   private async askClaude(
     ctx: ToolContext,
+    systemPrompt: string,
     message: string,
     history: Array<{ request: string; answer: string }>,
     emit: Emit,
@@ -183,7 +217,7 @@ export class Brain {
     try {
       const result = await this.deps.claude.run({
         prompt: claudePrompt(history, message),
-        systemPrompt: this.deps.systemPrompt,
+        systemPrompt,
         mcp: { url: this.deps.mcpUrl, token: run.token },
         maxBudgetUsd: Math.max(0.01, this.deps.budget.remainingUsd()),
         signal: ctx.signal,

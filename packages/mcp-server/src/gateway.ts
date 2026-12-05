@@ -222,7 +222,7 @@ export class ToolGateway {
     if (result.kind === "draft") {
       return (
         `Draft ${result.draft.id} is waiting for Majed's approval: "${result.draft.preview.title}". ` +
-        "Nothing has been sent or changed. Tell Majed it is in his approvals inbox; do not say it is done."
+        "Nothing has been sent or changed. Say that it is in the approvals inbox; do not say it is done."
       );
     }
     let text = redactSecrets(JSON.stringify(result.output));
