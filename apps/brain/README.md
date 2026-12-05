@@ -7,10 +7,13 @@ The agent loop on Qwen3 8B through Ollama, the "ask Claude" router, the headless
 ## Run it
 
 ```sh
-cp .env.example .env.local     # set ASSISTANT_OWNER_USER_ID and BRAIN_LOCAL_TOKEN
+cp .env.example .env.local     # set BRAIN_LOCAL_TOKEN and the two KAGUOS_SUPABASE_ values
+pnpm run login                 # signs in to Kagu OS as you; saves ASSISTANT_OWNER_USER_ID
 pnpm run doctor                # one line per dependency; exits 1 if any fails
 pnpm brain                     # http://127.0.0.1:8787
 ```
+
+`pnpm run login` asks for your Kagu OS email and password in the terminal. The password goes to Supabase once and is never stored; only the session's refresh token is kept, in the macOS Keychain under `majed-assistant`. Run it again whenever doctor says the session is gone.
 
 Use `pnpm run doctor`, not `pnpm doctor`: the short form is pnpm's own built-in command.
 

@@ -187,7 +187,7 @@ describe("config", () => {
       enableDummyTools: false,
       localToken: undefined,
       supabase: undefined,
-      claude: { bin: "claude", builtinTools: ["WebSearch"], dailyMaxRuns: 20, dailyMaxUsd: 5 },
+      claude: { bin: "claude", builtinTools: ["WebSearch"], dailyMaxRuns: 50, dailyMaxUsd: 5 },
     });
     expect(c.dataDir.endsWith("/data")).toBe(true);
     expect(c.systemPromptPath.endsWith("/prompts/system.md")).toBe(true);

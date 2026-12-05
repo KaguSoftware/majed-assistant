@@ -374,7 +374,7 @@ describe("brain api: status", () => {
       apiVersion: 1,
       contractVersion: 1,
       role: "owner",
-      claude: { allowed: true, runs: 1, maxRuns: 20, costUsd: 0.25, maxUsd: 5 },
+      claude: { allowed: true, runs: 1, maxRuns: 50, costUsd: 0.25, maxUsd: 5 },
       health: null,
       pendingDrafts: 0,
     });

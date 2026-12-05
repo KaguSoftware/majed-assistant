@@ -35,7 +35,7 @@ const EnvSchema = z.object({
   CLAUDE_BUILTIN_TOOLS: z.string().default("WebSearch"),
   CLAUDE_TIMEOUT_MS: z.coerce.number().int().min(10_000).default(300_000),
   /** The daily limit on Claude: runs per day, and cost per day as reported by Claude Code. */
-  CLAUDE_DAILY_MAX_RUNS: z.coerce.number().int().min(0).default(20),
+  CLAUDE_DAILY_MAX_RUNS: z.coerce.number().int().min(0).default(50),
   CLAUDE_DAILY_MAX_USD: z.coerce.number().min(0).default(5),
 
   KAGUOS_SUPABASE_URL: optional(z.url()),

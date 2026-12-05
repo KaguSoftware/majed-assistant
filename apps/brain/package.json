@@ -8,7 +8,8 @@
     "test": "vitest run",
     "test:safety": "vitest run safety",
     "start": "tsx src/main.ts",
-    "doctor": "tsx src/doctor-cli.ts"
+    "doctor": "tsx src/doctor-cli.ts",
+    "login": "tsx src/login-cli.ts"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",

@@ -215,7 +215,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     cloud,
     ollama,
     claude: claude.claude,
-    budget: new ClaudeBudget(store, options.limits ?? { maxRuns: 20, maxUsd: 5 }, now),
+    budget: new ClaudeBudget(store, options.limits ?? { maxRuns: 50, maxUsd: 5 }, now),
     mcpRuns,
     mcpUrl: "http://127.0.0.1:8788/mcp",
     systemPrompt: "You are a test assistant.",
