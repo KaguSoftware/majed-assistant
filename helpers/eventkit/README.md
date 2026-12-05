@@ -10,10 +10,12 @@ A small Swift program that reads Apple Calendar and creates events through Event
 
 ```sh
 helpers/eventkit/build.sh
-helpers/eventkit/.build/release/eventkit-helper request-access
+open -W -a helpers/eventkit/.build/EventKitHelper.app --args request-access
 ```
 
-`build.sh` builds in release mode and signs the binary ad hoc. `request-access` shows the macOS calendar prompt once; choose Full Access. macOS ties the permission to the app that launches the helper, so if the brain runs under launchd, run `request-access` once from there too. `pnpm doctor` shows the state on its `calendar: eventkit` line.
+`build.sh` builds the binary and wraps it in `.build/EventKitHelper.app`, signed ad hoc. The second command shows the macOS calendar prompt once; choose Full Access.
+
+macOS gives the permission to the app only when it is started through LaunchServices (`open`), not when the bare binary is run from a shell, which stays "not determined". So `packages/tools-calendar` starts the app with `open -n -W`, passing input and output through a private temp folder, and the grant holds whether the caller is Terminal, launchd or Node. `pnpm doctor` shows the state on its `calendar: eventkit` line.
 
 ## Commands
 
@@ -27,4 +29,6 @@ All output is JSON on stdout. Errors are `{"error": "..."}` on stderr with exit 
 | `events --from ISO --to ISO` | Events overlapping the window, sorted. Each has `busy`: false for free, declined or cancelled events. |
 | `create` | Reads one event as JSON on stdin (`title`, `start`, `end`, `allDay`, optional `calendarId`, `location`, `notes`) and saves it. |
 
-Set `EVENTKIT_HELPER_PATH` to use a binary somewhere else.
+Set `EVENTKIT_HELPER_PATH` to use a different app or binary. A path ending in `.app` is started with `open`; anything else is run directly (which only works if the caller itself has calendar access).
+
+When testing by hand, use the app: `open -W -a helpers/eventkit/.build/EventKitHelper.app --stdout /tmp/out.json --args calendars`.

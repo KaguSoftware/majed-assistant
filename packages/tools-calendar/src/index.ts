@@ -10,7 +10,7 @@ import { z } from "zod";
 import {
   createEventKitClient,
   defaultHelperPath,
-  processRunner,
+  createRunner,
   type CalendarInfo,
   type EventKitClient,
   type RawEvent,
@@ -110,7 +110,7 @@ export interface CalendarOptions {
 }
 
 export function createCalendarPackage(host: HostServices, options: CalendarOptions = {}): ToolPackage {
-  const eventkit = options.eventkit ?? createEventKitClient(processRunner(defaultHelperPath(host.env)));
+  const eventkit = options.eventkit ?? createEventKitClient(createRunner(defaultHelperPath(host.env)));
 
   const listEvents = defineReadTool({
     name: "calendar_list_events",
@@ -279,7 +279,7 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
               detail: `calendar access is ${state}`,
               fix:
                 state === "notDetermined"
-                  ? "run: helpers/eventkit/.build/release/eventkit-helper request-access"
+                  ? "run: open -W -a helpers/eventkit/.build/EventKitHelper.app --args request-access"
                   : "allow it in System Settings > Privacy & Security > Calendars",
             };
           }

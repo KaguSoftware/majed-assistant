@@ -1,5 +1,8 @@
 /** Talks to the Swift helper (helpers/eventkit) and checks everything it returns. */
 import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
@@ -54,8 +57,46 @@ export type HelperRunner = (args: string[], stdin?: string) => Promise<string>;
 export function defaultHelperPath(env: (name: string) => string | undefined): string {
   return (
     env("EVENTKIT_HELPER_PATH") ??
-    fileURLToPath(new URL("../../../helpers/eventkit/.build/release/eventkit-helper", import.meta.url))
+    fileURLToPath(new URL("../../../helpers/eventkit/.build/EventKitHelper.app", import.meta.url))
   );
+}
+
+/**
+ * macOS gives the calendar permission to the helper app only when
+ * LaunchServices starts it, whoever the caller is (Terminal, launchd, node).
+ * So the app is started with `open`, with its input and output in a private
+ * temp folder. A plain binary path is still run directly.
+ */
+export function appRunner(app: string): HelperRunner {
+  return async (args, stdin) => {
+    const dir = await mkdtemp(join(tmpdir(), "eventkit-"));
+    const [inFile, outFile, errFile] = ["in", "out", "err"].map((n) => join(dir, n)) as [string, string, string];
+    try {
+      await Promise.all([writeFile(inFile, stdin ?? ""), writeFile(outFile, ""), writeFile(errFile, "")]);
+      await new Promise<void>((resolve, reject) => {
+        execFile(
+          "/usr/bin/open",
+          ["-n", "-W", "-a", app, "--stdin", inFile, "--stdout", outFile, "--stderr", errFile, "--args", ...args],
+          { timeout: 60_000 },
+          (error) => (error ? reject(error) : resolve()),
+        );
+      }).catch((error: NodeJS.ErrnoException) => {
+        throw new EventKitError(`Could not start the EventKit helper app (${app}). Run helpers/eventkit/build.sh. ${error.message}`.slice(0, 300));
+      });
+      const [stdout, stderr] = await Promise.all([readFile(outFile, "utf8"), readFile(errFile, "utf8")]);
+      if (stderr.trim()) {
+        const reported = z.object({ error: z.string() }).safeParse(safeJson(stderr));
+        throw new EventKitError(reported.success ? reported.data.error : "The EventKit helper failed.");
+      }
+      return stdout;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+export function createRunner(target: string): HelperRunner {
+  return target.endsWith(".app") ? appRunner(target) : processRunner(target);
 }
 
 export function processRunner(binary: string): HelperRunner {
