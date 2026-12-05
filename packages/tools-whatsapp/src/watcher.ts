@@ -44,11 +44,10 @@ export function fileCursorStore(dataDir: string): CursorStore {
   };
 }
 
-/** Names come from other people: keep them to one short plain line. */
-export function safeName(name: string): string {
-  const clean = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
-  return (clean.length > 60 ? `${clean.slice(0, 59)}…` : clean) || "someone";
-}
+/** What leaves this Mac: no name, no number, no text. Just that a priority message came. */
+export const PUSH_TITLE = "WhatsApp";
+export const PUSH_BODY = "The message you were waiting for came";
+const PUSH_THREAD = "whatsapp-priority";
 
 export interface WatcherDeps {
   reader: () => WhatsAppReader;
@@ -78,18 +77,17 @@ export async function watchOnce(deps: WatcherDeps): Promise<TickResult> {
     const incoming = reader.incomingSince(cursor, BATCH);
     const priority = deps.priority();
     // One push per priority sender per tick, however many messages they sent.
-    const pending = new Map<string, { contact: string; chatJid: string; firstId: number }>();
+    const pending = new Map<string, { firstId: number }>();
     for (const message of incoming) {
-      const contact = priority.match(message.senderNumber);
-      if (!contact) continue;
+      if (!priority.match(message.senderNumber)) continue;
       const key = message.senderNumber ?? message.chatJid;
-      if (!pending.has(key)) pending.set(key, { contact, chatJid: message.chatJid, firstId: message.id });
+      if (!pending.has(key)) pending.set(key, { firstId: message.id });
     }
 
     let pushed = 0;
-    for (const { contact, chatJid, firstId } of pending.values()) {
+    for (const { firstId } of pending.values()) {
       try {
-        await deps.push.send({ title: "WhatsApp", body: `New WhatsApp from ${safeName(contact)}`, threadId: chatJid });
+        await deps.push.send({ title: PUSH_TITLE, body: PUSH_BODY, threadId: PUSH_THREAD });
       } catch (error) {
         // Resume from just before this sender's first message, so nothing is missed.
         // A sender pushed earlier in this pass may be pushed again; that beats a missed message.

@@ -21,15 +21,15 @@ function host(rows: unknown, options: { expoOk?: boolean; tickets?: string[] } =
 describe("kagu os push sender", () => {
   it("reads tokens with my own session and the anon key, never a service role key", async () => {
     const { host: h, calls } = host([{ token: TOKEN, user_id: "me" }]);
-    await kaguosPushSender(h)?.send({ title: "WhatsApp", body: "New WhatsApp from Leyla" });
+    await kaguosPushSender(h)?.send({ title: "WhatsApp", body: "The message you were waiting for came" });
     expect(calls[0]?.headers).toMatchObject({ authorization: "Bearer fake-kaguos-access-token", apikey: "anon" });
   });
 
-  it("sends only to the signed-in user's device tokens, with the sender name and no message text", async () => {
+  it("sends only to the signed-in user's device tokens, with the generic body", async () => {
     const { host: h, calls } = host([{ token: TOKEN, user_id: "me" }]);
-    await kaguosPushSender(h)?.send({ title: "WhatsApp", body: "New WhatsApp from Leyla", threadId: "t" });
+    await kaguosPushSender(h)?.send({ title: "WhatsApp", body: "The message you were waiting for came", threadId: "t" });
     expect(calls[1]?.url).toBe("https://exp.host/--/api/v2/push/send");
-    expect(calls[1]?.body).toEqual([expect.objectContaining({ to: TOKEN, title: "WhatsApp", body: "New WhatsApp from Leyla", threadId: "t" })]);
+    expect(calls[1]?.body).toEqual([expect.objectContaining({ to: TOKEN, title: "WhatsApp", body: "The message you were waiting for came", threadId: "t" })]);
   });
 
   it("refuses to push when tokens come back for more than one user", async () => {

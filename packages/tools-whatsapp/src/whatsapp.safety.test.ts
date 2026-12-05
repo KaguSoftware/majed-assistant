@@ -56,6 +56,13 @@ describe("whatsapp safety", () => {
     }
   });
 
+  it("what is sent to Expo names nobody: no contact name, number or chat id", async () => {
+    const { requests } = await runWatcher([{ token: "ExponentPushToken[me]", user_id: "me" }]);
+    const expo = requests.filter((r) => r.url.includes("exp.host")).map((r) => r.body).join();
+    expect(expo).toContain("The message you were waiting for came");
+    expect(expo).not.toMatch(/Leyla|905551110002|s\.whatsapp\.net/);
+  });
+
   it("alerts only go to my devices: tokens that belong to anyone else send nothing to Expo", async () => {
     const { requests } = await runWatcher([
       { token: "ExponentPushToken[me]", user_id: "me" },

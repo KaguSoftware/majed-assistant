@@ -3,7 +3,7 @@ import { priorityListOf } from "./priority.js";
 import { openWhatsAppReader } from "./reader.js";
 import { fakePush, memoryCursor, recordingLog } from "./testing/fakes.js";
 import { createFixtureDb, LEYLA, PARSA, SALES_GROUP, type FixtureDb } from "./testing/fixture-db.js";
-import { createWatcher, safeName, watchOnce, type WatcherDeps } from "./watcher.js";
+import { createWatcher, PUSH_BODY, watchOnce, type WatcherDeps } from "./watcher.js";
 
 let fixture: FixtureDb;
 afterEach(() => {
@@ -38,13 +38,13 @@ describe("whatsapp watcher", () => {
     expect(cursor.value).toBe(9);
   });
 
-  it("a priority message pushes once, names the sender and has no message text", async () => {
+  it("a priority message pushes once with a generic body: no name, no number, no message text", async () => {
     const { deps, push } = setup();
     fixture.addMessage({ chat: LEYLA, text: "my secret address is 12 Rose Street", at: "2026-12-05T08:00:00Z" });
     const result = await watchOnce(deps);
     expect(result).toEqual({ seen: 1, pushed: 1 });
-    expect(push.sent).toEqual([{ title: "WhatsApp", body: "New WhatsApp from Leyla", threadId: LEYLA }]);
-    expect(JSON.stringify(push.sent)).not.toContain("Rose");
+    expect(push.sent).toEqual([{ title: "WhatsApp", body: PUSH_BODY, threadId: "whatsapp-priority" }]);
+    expect(JSON.stringify(push.sent)).not.toMatch(/Rose|Leyla|905551110002/);
   });
 
   it("a message from someone not on the priority list pushes nothing", async () => {
@@ -60,7 +60,7 @@ describe("whatsapp watcher", () => {
     const { deps, push } = setup();
     fixture.addMessage({ chat: SALES_GROUP, text: "from Parsa in the group", at: "2026-12-05T08:00:00Z", member: 1 });
     await watchOnce(deps);
-    expect(push.sent.map((p) => p.body)).toEqual(["New WhatsApp from Parsa"]);
+    expect(push.sent.map((p) => p.body)).toEqual([PUSH_BODY]);
   });
 
   it("my own messages never push", async () => {
@@ -92,7 +92,7 @@ describe("whatsapp watcher", () => {
     expect(push.sent).toEqual([]);
     expect(cursor.value).toBe(9);
     await watchOnce(deps);
-    expect(push.sent.map((p) => p.body)).toEqual(["New WhatsApp from Leyla"]);
+    expect(push.sent.map((p) => p.body)).toEqual([PUSH_BODY]);
   });
 
   it("starts again from now when the database has been reset to fewer messages", async () => {
@@ -109,12 +109,6 @@ describe("whatsapp watcher", () => {
     const logged = log.lines.join("\n");
     expect(logged).toContain("checked new messages");
     expect(logged).not.toMatch(/confidential|Parsa|Leyla/);
-  });
-
-  it("push names are cut to one short plain line", () => {
-    expect(safeName("Evil\nName‮  with   spaces")).toBe("Evil Name with spaces");
-    expect(safeName("x".repeat(100)).length).toBeLessThanOrEqual(60);
-    expect(safeName("\u0000")).toBe("someone");
   });
 
   it("a priority message reaches the push within a minute of arriving", async () => {
