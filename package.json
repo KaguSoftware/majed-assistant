@@ -10,7 +10,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "test:safety": "pnpm -r test:safety",
-    "doctor": "pnpm --filter brain doctor",
+    "doctor": "pnpm --filter brain run doctor",
     "brain": "pnpm --filter brain start"
   },
   "devDependencies": {

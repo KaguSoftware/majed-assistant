@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs the brain at login and restarts it if it stops.
+
+  Install (replace REPO_PATH and PNPM_PATH first; `which pnpm` gives the second):
+    cp apps/brain/launchd/com.majed.assistant.brain.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.majed.assistant.brain.plist
+  Stop and remove:
+    launchctl bootout gui/$(id -u)/com.majed.assistant.brain
+
+  Settings come from REPO_PATH/.env.local. The brain runs `doctor` itself at
+  start-up and every 15 minutes; the result is in GET /v1/status.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.majed.assistant.brain</string>
+  <key>WorkingDirectory</key>
+  <string>REPO_PATH</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>PNPM_PATH</string>
+    <string>--silent</string>
+    <string>brain</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>REPO_PATH/data/brain.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPO_PATH/data/brain.log</string>
+</dict>
+</plist>

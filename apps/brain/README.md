@@ -1,9 +1,76 @@
 # Brain
 
-Agent loop on Qwen3 8B through Ollama, the "ask Claude" router, the headless Claude Code adapter, approvals, logs. Runs as a launchd service.
+The agent loop on Qwen3 8B through Ollama, the "ask Claude" router, the headless Claude Code adapter, approvals and logs. Runs as a launchd service on Majed's Mac.
 
-**Wave:** 0 · **Model:** Fable 5.2 (or Opus 5.5) · **Effort:** High
+**Wave:** 0 · **Status:** API proposed, waiting for Majed's OK before it is fixed.
 
-**Done when:** One dummy tool works end to end through the MCP server, with approval.
+## Run it
 
-See docs/PLAN.md for the full spec.
+```sh
+cp .env.example .env.local     # set ASSISTANT_OWNER_USER_ID and BRAIN_LOCAL_TOKEN
+pnpm run doctor                # one line per dependency; exits 1 if any fails
+pnpm brain                     # http://127.0.0.1:8787
+```
+
+Use `pnpm run doctor`, not `pnpm doctor`: the short form is pnpm's own built-in command.
+
+To try the whole path with the dummy tools, set `BRAIN_ENABLE_DUMMY_TOOLS=1` and:
+
+```sh
+TOKEN="Authorization: Bearer $BRAIN_LOCAL_TOKEN"
+curl -N -H "$TOKEN" -H 'content-type: application/json' \
+  -d '{"message":"ask Claude to add a dummy note: buy milk"}' http://127.0.0.1:8787/v1/chat
+curl -H "$TOKEN" 'http://127.0.0.1:8787/v1/drafts?status=pending'
+curl -H "$TOKEN" -H 'content-type: application/json' \
+  -d '{"payloadHash":"<from the draft>"}' http://127.0.0.1:8787/v1/drafts/<id>/approve
+```
+
+To run it at login, see `launchd/com.majed.assistant.brain.plist`.
+
+## The API
+
+Every shape is a zod schema in `src/api.ts`. The Kagu OS panel builds on that file; changing it needs Majed's OK.
+
+| Route | What it does |
+| --- | --- |
+| `GET /health` | Liveness. No auth, no details. |
+| `POST /v1/chat` | One message in, a server-sent event stream out. |
+| `GET /v1/conversations/:id` | The turns of one of the caller's conversations. |
+| `POST /v1/turns/:id/feedback` | Thumbs up or down, with an optional note. |
+| `GET /v1/drafts?status=pending` | The approvals inbox. Owner only. |
+| `GET /v1/drafts/:id` | One draft. Owner only. |
+| `POST /v1/drafts/:id/approve` | Runs the draft. Needs its `payloadHash`. Owner only. |
+| `POST /v1/drafts/:id/edit` | Replaces the payload; the draft stays pending. Owner only. |
+| `POST /v1/drafts/:id/cancel` | Rejects the draft. Owner only. |
+| `GET /v1/status` | Role, tools, today's Claude usage, the last doctor run, pending drafts. |
+
+Every `/v1` route needs `Authorization: Bearer <token>`: a Kagu OS login token of an admin, or `BRAIN_LOCAL_TOKEN` on this Mac. The brain checks the Kagu OS token with Supabase and reads the caller's own `profiles.is_admin` as that user. Majed's user id makes the caller the `owner`; any other admin is `admin` and only gets tools marked for admins. With no way to tell who is calling, the brain refuses to start.
+
+The chat stream sends one `turn.started`, then any number of `text.delta`, `tool.call` and `draft.created`, then exactly one `turn.finished` with the final answer, the model that wrote it and a `stopReason` (`answered`, `step_cap`, `claude_limit` or `error`). Replace streamed text with `turn.finished.answer`.
+
+The brain speaks its own small event format, not the Vercel AI SDK's wire format. The Kagu OS server sits between the panel and the brain anyway, so it translates there, and the brain stays independent of AI SDK versions.
+
+## Who answers
+
+`src/router.ts`. Qwen answers unless the message starts with "ask Claude" or "tell Claude", or it is a coding task. Nothing else switches it.
+
+## Limits, in code
+
+- **Step cap:** 8 tool rounds per message for Qwen (`src/qwen-loop.ts`), and 8 tool calls per message for Claude, enforced at the MCP endpoint because Claude Code has no flag for it.
+- **Daily Claude limit:** `CLAUDE_DAILY_MAX_RUNS` and `CLAUDE_DAILY_MAX_USD` (`src/usage.ts`). When either is reached Claude is not started, and the answer says so. Each run is also capped at what is left of the day's budget. The cost is Claude Code's own estimate; on a subscription it is not a bill.
+
+## How Claude runs
+
+`src/claude-code.ts` starts `claude -p` in an empty temporary folder with: only the assistant's MCP server (`--strict-mcp-config`), no user, project or local settings (`--setting-sources ""`), no slash commands, no session saved, permission prompts answered "no", and only the built-in tools named in `CLAUDE_BUILTIN_TOOLS` (default: `WebSearch`). So none of the MCP servers, plugins or permissions from Majed's own Claude Code sessions reach the assistant. The MCP endpoint is on its own loopback port (`BRAIN_MCP_PORT`), which the tunnel must never map, and accepts only a token minted for one run and revoked when it ends.
+
+`WebFetch` is off by default on purpose: a run that can read private mail and also fetch any URL could be talked into leaking the mail through the URL.
+
+## Logs and privacy
+
+- `data/assistant.sqlite` (local, gitignored) holds everything in full: requests, answers, tool inputs and outputs, drafts, every edit and rejection, ratings, Claude usage.
+- `assistant.log` in the Kagu OS Supabase project gets one row per event. `src/cloud-log.ts` is the privacy boundary: a row from a turn that touched private tools carries no text, a conversation that touched them stays private from then on, and tool inputs, tool outputs and draft payloads are never sent. Rows wait in a local outbox when Supabase is unreachable or not configured.
+- `sql/0001_assistant_schema.sql` creates the schema and the table. It is not applied; that needs Majed's OK.
+
+## Tests
+
+`pnpm test` runs everything with fakes: a scripted Ollama, a fake `claude` binary, a pretend Supabase, an in-memory SQLite. `pnpm test:safety` runs only the safety suites (`*.safety.test.ts`).
