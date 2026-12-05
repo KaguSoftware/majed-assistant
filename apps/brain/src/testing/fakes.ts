@@ -101,6 +101,7 @@ export function fakeClaude(mcpApp: () => Hono, script: FakeClaudeStep[]) {
   const runs: ClaudeRunInput[] = [];
   const toolTexts: string[] = [];
   const listed: string[][] = [];
+  const egress: Array<{ tool: string; allowed: boolean }> = [];
   let next = 0;
   const claude: ClaudeCode = {
     async run(input) {
@@ -109,7 +110,17 @@ export function fakeClaude(mcpApp: () => Hono, script: FakeClaudeStep[]) {
       if (!step) throw new Error(`fakeClaude: no scripted step for run ${next}`);
       const client = await connectMcp(mcpApp(), input.mcp.token);
       listed.push((await client.listTools()).tools.map((t) => t.name));
-      for (const name of step.builtinTools ?? []) input.onBuiltinTool(name);
+      // As real Claude Code does through egress-hook.mjs: ask the brain before each built-in tool.
+      for (const name of step.builtinTools ?? []) {
+        const response = await mcpApp().request("/egress", {
+          method: "POST",
+          headers: { authorization: `Bearer ${input.mcp.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ tool: name }),
+        });
+        const verdict = (await response.json()) as { allowed: boolean; reason?: string };
+        egress.push({ tool: name, allowed: verdict.allowed === true });
+        if (verdict.allowed === true) input.onBuiltinTool(name);
+      }
       for (const call of step.calls ?? []) {
         const result = await client.callTool({ name: call.name, arguments: call.arguments ?? {} });
         toolTexts.push((result.content as Array<{ text: string }>).map((c) => c.text).join(""));
@@ -120,7 +131,7 @@ export function fakeClaude(mcpApp: () => Hono, script: FakeClaudeStep[]) {
       return { ok: true, answer, costUsd: step.costUsd ?? 0.01, numTurns: 1, subtype: "success", ...step.result };
     },
   };
-  return { claude, runs, toolTexts, listed };
+  return { claude, runs, toolTexts, listed, egress };
 }
 
 /** An MCP client that talks to the brain's MCP app in-process, over real HTTP semantics. */
@@ -149,6 +160,7 @@ export function mailPackage(sent: Array<{ to: string; text: string }> = []): Too
         audience: "owner",
         privacy: "private",
         untrusted: true,
+        egress: false,
         input: z.object({}),
         output: z.object({ messages: z.array(z.object({ from: z.string(), text: z.string() })) }),
         run: async () => ({

@@ -1,6 +1,6 @@
 /**
  * The tool contract. Every lane builds on this file.
- * Changing it needs Majed's OK (see CLAUDE.md).
+ * Locked at version 1 on 2026-12-05. Changing it needs Majed's OK (see CLAUDE.md).
  *
  * Two kinds of tool, and only two:
  *   - read tools run freely and return data
@@ -95,6 +95,15 @@ export interface ReadTool<I extends ObjectSchema = ObjectSchema, O extends z.Zod
    * There is no default: every read tool has to decide.
    */
   readonly untrusted: boolean;
+  /**
+   * True when the tool sends text the model chose to somewhere outside
+   * Majed's own accounts: any URL, a search engine, a third-party API.
+   * web_search and web_fetch are egress; Gmail, Calendar, Kagu OS and GitHub
+   * are not. The gateway refuses egress tools in a conversation that has read
+   * private messages, so a model tricked by an email cannot put that email
+   * into a URL or a search query. There is no default.
+   */
+  readonly egress: boolean;
   readonly output: O;
   /** Must not change anything outside this process. */
   run(input: z.infer<I>, ctx: ToolContext): Promise<z.infer<O>>;
@@ -205,6 +214,8 @@ export const ToolErrorCodeSchema = z.enum([
   "invalid_output",
   "tool_failed",
   "step_cap",
+  /** An egress tool, refused because the conversation has read private messages. */
+  "egress_blocked",
 ]);
 export type ToolErrorCode = z.infer<typeof ToolErrorCodeSchema>;
 

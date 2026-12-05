@@ -2,7 +2,7 @@
 
 The agent loop on Qwen3 8B through Ollama, the "ask Claude" router, the headless Claude Code adapter, approvals and logs. Runs as a launchd service on Majed's Mac.
 
-**Wave:** 0 · **Status:** API proposed, waiting for Majed's OK before it is fixed.
+**Wave:** 0 · **Status:** API locked at version 1 on 2026-12-05.
 
 ## Run it
 
@@ -68,7 +68,12 @@ The brain speaks its own small event format, not the Vercel AI SDK's wire format
 
 `WebFetch` is off by default on purpose: a run that can read private mail and also fetch any URL could be talked into leaking the mail through the URL.
 
-Built-in tools such as `WebSearch` do not go through the gateway, so their results reach Claude without the untrusted wrapper. To make up for it, the brain watches Claude Code's output, and as soon as Claude uses one, it marks the conversation as having read outside text: every draft made after that shows "web" on its approval card. Set `CLAUDE_BUILTIN_TOOLS=` (empty) to give Claude only the assistant's own tools.
+Built-in tools such as `WebSearch` do not go through the gateway, so two things stand in for it:
+
+- **The egress rule.** Each run gets a Claude Code `PreToolUse` hook (`src/egress-hook.mjs`) that asks the brain's `/egress` route before any built-in tool runs. In a conversation that has read private messages the brain says no, and the search never happens. Anything unexpected, such as the brain being unreachable, also blocks.
+- **Taint.** When a search is allowed, the conversation is marked as having read outside text, so every later draft shows "web" on its approval card.
+
+Set `CLAUDE_BUILTIN_TOOLS=` (empty) to give Claude only the assistant's own tools.
 
 ## Privacy and taint follow the conversation
 

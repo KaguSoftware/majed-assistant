@@ -12,6 +12,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { MCP_SERVER_NAME } from "@assistant/mcp-server";
 import { z } from "zod";
 
@@ -89,8 +90,27 @@ export function claudeArgs(options: ClaudeCodeOptions, input: { systemPrompt: st
     "--permission-prompts", "none",
     "--no-session-persistence",
     "--max-budget-usd", input.maxBudgetUsd.toFixed(2),
+    // Built-in tools send text out, so each use is checked with the brain first (egress-hook.mjs).
+    ...(options.builtinTools.length > 0 ? ["--settings", JSON.stringify(egressHookSettings(options.builtinTools))] : []),
     ...(options.model ? ["--model", options.model] : []),
   ];
+}
+
+export const EGRESS_HOOK = fileURLToPath(new URL("./egress-hook.mjs", import.meta.url));
+
+/** Claude Code settings with a PreToolUse hook that asks the brain before any built-in tool runs. */
+export function egressHookSettings(builtinTools: string[]): Record<string, unknown> {
+  const quote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
+  return {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: builtinTools.join("|"),
+          hooks: [{ type: "command", command: `${quote(process.execPath)} ${quote(EGRESS_HOOK)}`, timeout: 10 }],
+        },
+      ],
+    },
+  };
 }
 
 export function createClaudeCode(options: ClaudeCodeOptions): ClaudeCode {
@@ -129,7 +149,13 @@ function runProcess(
 ): Promise<ClaudeRunResult> {
   return new Promise((resolve, reject) => {
     // When the brain itself was started from a Claude Code session, do not look like a nested one.
-    const { CLAUDECODE: _a, CLAUDE_CODE_ENTRYPOINT: _b, ...env } = process.env;
+    const { CLAUDECODE: _a, CLAUDE_CODE_ENTRYPOINT: _b, ...inherited } = process.env;
+    // What egress-hook.mjs needs to ask the brain. The token only works for this run.
+    const env = {
+      ...inherited,
+      BRAIN_EGRESS_URL: new URL("/egress", input.mcp.url).toString(),
+      BRAIN_RUN_TOKEN: input.mcp.token,
+    };
     const child = spawn(options.bin, claudeArgs(options, { ...input, mcpConfigPath }), {
       cwd,
       env,

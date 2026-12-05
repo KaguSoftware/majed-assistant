@@ -2,7 +2,7 @@
 
 One local MCP server holds every tool. Read tools run freely; write tools return a draft that runs only after Majed approves it. The Qwen loop and Claude Code both go through it, so they share the same tools and the same approval gate.
 
-**Wave:** 0 · **Status:** contract proposed, waiting for Majed's OK before it is fixed.
+**Wave:** 0 · **Status:** contract locked at version 1 on 2026-12-05.
 
 Changing anything in `src/contract.ts` needs Majed's OK, because every lane builds on it.
 
@@ -17,6 +17,7 @@ Changing anything in `src/contract.ts` needs Majed's OK, because every lane buil
 | Text from outside is wrapped and labelled before a model sees it. | `ToolGateway.render`, `wrapUntrusted` |
 | Keys, passwords and tokens are stripped before a model sees them. | `ToolGateway.render`, `redactSecrets` |
 | Private tools are for the owner only. | `checkToolDefinition`, `ToolGateway.call` |
+| Egress tools are refused once the conversation has read private messages. | `ToolGateway.call` |
 | Inputs and outputs pass their zod schemas. | `ToolGateway.call` |
 
 ## Adding tools in a lane
@@ -34,6 +35,7 @@ export const createToolPackage: ToolPackageFactory = (host) => {
     audience: "owner",                    // "owner": Majed only. "admin": any Kagu OS admin.
     privacy: "private",                   // "private": mail, WhatsApp, Teams text. Stays in local SQLite.
     untrusted: true,                      // true when the output has text written by other people
+    egress: false,                        // true when it sends model-chosen text outside your own accounts
     input: z.object({ query: z.string().min(1) }),
     output: z.object({ threads: z.array(z.object({ id: z.string(), subject: z.string() })) }),
     run: async (input, ctx) => ({ threads: [] }),
@@ -64,6 +66,7 @@ export const createToolPackage: ToolPackageFactory = (host) => {
 
 Things to get right:
 
+- `egress: true` for any read tool that sends text the model chose to somewhere outside your own accounts: a URL, a search engine, a third-party API. `web_search` and `web_fetch` are egress; Gmail, Calendar, Kagu OS and GitHub are not. The gateway refuses egress tools in a conversation that has read private messages, so a tricked model cannot put an email into a URL. When unsure, choose `true`.
 - `prepare` and `run` must not change anything outside the process. Only `execute` acts.
 - `payload` is what Majed sees, can edit and approves. Put everything `execute` needs in it, and nothing it doesn't.
 - `preview` is called again after an edit, so it must work from the payload alone.

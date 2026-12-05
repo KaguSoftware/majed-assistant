@@ -17,6 +17,7 @@ export function createDummyPackage(notes: DummyNote[] = []): ToolPackage {
     audience: "admin",
     privacy: "standard",
     untrusted: false,
+    egress: false,
     input: z.object({}),
     output: z.object({ notes: z.array(NoteSchema) }),
     run: async () => ({ notes: [...notes] }),

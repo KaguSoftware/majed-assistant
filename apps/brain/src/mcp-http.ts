@@ -28,6 +28,26 @@ export class McpRuns {
 
 export function createMcpApp(gateway: ToolGateway, runs: McpRuns): Hono {
   const app = new Hono();
+
+  // Asked by egress-hook.mjs before Claude uses a built-in tool that sends text out (WebSearch).
+  // The same rule as egress tools behind the gateway: never in a turn that has read private messages.
+  app.post("/egress", async (c) => {
+    const run = runs.get(bearerToken(c.req.header("authorization")));
+    if (!run) return c.json({ allowed: false, reason: "Blocked: no active run for this token." }, 401);
+    const state = gateway.turnState(run.context.turnId);
+    if (state.privateRead) {
+      return c.json({
+        allowed: false,
+        reason:
+          "Blocked: this conversation has read private messages, so web search is turned off here. " +
+          "Tell Majed to ask again in a new conversation.",
+      });
+    }
+    // What it brings back is outside text: drafts made after it name the web on their approval card.
+    state.untrustedSources.add("web");
+    return c.json({ allowed: true });
+  });
+
   app.all("/mcp", async (c) => {
     const run = runs.get(bearerToken(c.req.header("authorization")));
     if (!run) return c.json({ error: { code: "unauthorized", message: "No active run for this token." } }, 401);

@@ -23,6 +23,7 @@ const goodRead = {
   audience: "owner" as const,
   privacy: "standard" as const,
   untrusted: false,
+  egress: false,
   input: z.object({ query: z.string() }),
   output: z.object({ hits: z.array(z.string()) }),
   run: async () => ({ hits: [] }),

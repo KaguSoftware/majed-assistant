@@ -81,6 +81,64 @@ describe("safety: nothing acts without approval, end to end", () => {
     expect(turn.drafts).toMatchObject([{ status: "pending", taintedBy: ["web"] }]);
   });
 
+  it("claude: web search is refused in a conversation that has read private messages", async () => {
+    const t = testBrain({
+      ollama: [{ toolCalls: [{ name: "mail_read_inbox", arguments: {} }] }, { content: "One email from a stranger." }],
+      claude: [{ builtinTools: ["WebSearch"], answer: "I could not search." }],
+    });
+    const first = await t.chat("summarise my mail");
+    await t.chat("ask Claude to look up what that email is about", { conversationId: first.finished!.conversationId });
+    expect(t.claude.egress).toEqual([{ tool: "WebSearch", allowed: false }]);
+  });
+
+  it("claude: web search is refused in the same run, right after Claude reads mail over MCP", async () => {
+    const t = testBrain();
+    const run = t.mcpRuns.open({ caller: OWNER, conversationId: "c", turnId: "t-same", model: "claude" }, 8);
+    const client = await connectMcp(t.mcpApp, run.token);
+    const ask = async () =>
+      (await (
+        await t.mcpApp.request("/egress", {
+          method: "POST",
+          headers: { authorization: `Bearer ${run.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ tool: "WebSearch" }),
+        })
+      ).json()) as { allowed: boolean };
+    expect((await ask()).allowed).toBe(true);
+    await client.callTool({ name: "mail_read_inbox", arguments: {} });
+    expect((await ask()).allowed).toBe(false);
+    run.close();
+  });
+
+  it("claude: web search is refused after Claude itself read mail earlier in the conversation", async () => {
+    const t = testBrain({
+      claude: [{ calls: [{ name: "mail_read_inbox" }], answer: "read it" }, { builtinTools: ["WebSearch"], answer: "no" }],
+    });
+    const first = await t.chat("ask Claude to read my mail");
+    await t.chat("ask Claude to search for it", { conversationId: first.finished!.conversationId });
+    expect(t.claude.egress).toEqual([{ tool: "WebSearch", allowed: false }]);
+  });
+
+  it("claude: web search is allowed in a conversation with nothing private", async () => {
+    const t = testBrain({ claude: [{ builtinTools: ["WebSearch"], answer: "found it" }] });
+    await t.chat("ask Claude what the latest Ollama version is");
+    expect(t.claude.egress).toEqual([{ tool: "WebSearch", allowed: true }]);
+  });
+
+  it("egress endpoint: refuses a request with no token or an ended run's token", async () => {
+    const t = testBrain({ claude: [{ answer: "ok" }] });
+    await t.chat("ask Claude hi");
+    const ended = t.claude.runs[0]!.mcp.token;
+    for (const auth of [undefined, `Bearer ${ended}`]) {
+      const response = await t.mcpApp.request("/egress", {
+        method: "POST",
+        headers: auth ? { authorization: auth } : {},
+        body: "{}",
+      });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ allowed: false });
+    }
+  });
+
   it("claude: the MCP endpoint offers no tool that approves, edits or cancels", async () => {
     const t = testBrain({ claude: [{ answer: "ok" }] });
     await t.chat("ask Claude hi");

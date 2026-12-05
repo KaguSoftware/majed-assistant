@@ -85,14 +85,34 @@ describe("claude code adapter", () => {
     expect(args.join(" ")).not.toContain("bypassPermissions");
   });
 
-  it("claude code: with no built-in tools allowed, it gets MCP tools only", () => {
+  it("claude code: with no built-in tools allowed, it gets MCP tools only and no hook", () => {
     const args = claudeArgs(
       { bin: "claude", model: "opus", builtinTools: [], timeoutMs: 1 },
       { systemPrompt: "s", mcpConfigPath: "/x/mcp.json", maxBudgetUsd: 2 },
     );
     expect(args[args.indexOf("--tools") + 1]).toBe("");
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__assistant");
+    expect(args).not.toContain("--settings");
     expect(args.slice(-2)).toEqual(["--model", "opus"]);
+  });
+
+  it("claude code: every built-in tool is checked with the brain by the egress hook first", () => {
+    const args = claudeArgs(
+      { bin: "claude", model: undefined, builtinTools: ["WebSearch", "WebFetch"], timeoutMs: 1 },
+      { systemPrompt: "s", mcpConfigPath: "/x/mcp.json", maxBudgetUsd: 2 },
+    );
+    const settings = JSON.parse(args[args.indexOf("--settings") + 1] ?? "{}");
+    const hook = settings.hooks.PreToolUse[0];
+    expect(hook.matcher).toBe("WebSearch|WebFetch");
+    expect(hook.hooks[0].type).toBe("command");
+    expect(hook.hooks[0].command).toContain("egress-hook.mjs");
+  });
+
+  it("claude code: gives the hook the brain's egress address and this run's token", async () => {
+    await claude().run(input());
+    const rec = await record();
+    expect(rec.egressUrl).toBe("http://127.0.0.1:8788/egress");
+    expect(rec.runToken).toBe("run-token-123");
   });
 
   it("claude code: gives the MCP token in a private file inside an empty folder, then deletes it", async () => {

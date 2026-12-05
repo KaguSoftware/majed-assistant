@@ -19,6 +19,8 @@ if (process.env.FAKE_CLAUDE_RECORD) {
       mcpConfig: JSON.parse(readFileSync(mcpConfigPath, "utf8")),
       mcpConfigMode: (statSync(mcpConfigPath).mode & 0o777).toString(8),
       sawNestedEnv: "CLAUDECODE" in process.env,
+      egressUrl: process.env.BRAIN_EGRESS_URL,
+      runToken: process.env.BRAIN_RUN_TOKEN,
     }),
   );
 }

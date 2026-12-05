@@ -185,6 +185,14 @@ export class ToolGateway {
     const input = tool.input.safeParse(rawInput ?? {});
     if (!input.success) return fail("invalid_input", z.prettifyError(input.error));
 
+    if (tool.kind === "read" && tool.egress && turn.privateRead) {
+      return fail(
+        "egress_blocked",
+        `"${name}" sends text out of this Mac, and this conversation has read private messages, so it is turned off here. ` +
+          "Tell Majed to ask again in a new conversation.",
+      );
+    }
+
     if (tool.privacy === "private") turn.privateRead = true;
 
     try {
@@ -456,6 +464,7 @@ export function checkToolDefinition(tool: ToolDefinition): string[] {
 
   if (t["kind"] === "read") {
     if (typeof t["untrusted"] !== "boolean") problems.push("read tools must set untrusted to true or false");
+    if (typeof t["egress"] !== "boolean") problems.push("read tools must set egress to true or false");
     if (!(t["output"] instanceof z.ZodType)) problems.push("output must be a zod schema");
     if (!isFn("run")) problems.push("run is missing");
     if (isFn("execute")) problems.push("read tools cannot have execute; make it a draft tool");
