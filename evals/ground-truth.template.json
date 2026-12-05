@@ -1,0 +1,146 @@
+{
+  "calendar.thursday.events": {
+    "describe": "Title, start and end time of every event on Thursday of the fixed week, from the frozen calendar",
+    "value": null
+  },
+  "calendar.tuesday.events": {
+    "describe": "Title, start and end time of every event on Tuesday of the fixed week",
+    "value": null
+  },
+  "calendar.wednesday.afternoon_busy": {
+    "describe": "Timed events overlapping Wednesday 12:00 to 18:00, plus any all-day event that day, and the correct free or busy verdict",
+    "value": null
+  },
+  "calendar.week.free_slots_90min": {
+    "describe": "All gaps of 90 minutes or more between 09:00 and 18:00 on weekdays of the fixed week, after the pinned clock",
+    "value": null
+  },
+  "code_tasks.booking_task.result": {
+    "describe": "The finished task's summary, changed files, test result (passed or failed) and PR link, from the task store",
+    "value": null
+  },
+  "mail.arabic_client.gist": {
+    "describe": "The question the client asks and what they want quoted, in English, written by Majed",
+    "value": null
+  },
+  "mail.needs_me_today.thread_ids": {
+    "describe": "Ids of the threads that need Majed today, as marked by him; the answer must contain all of them and none outside the set",
+    "value": null
+  },
+  "mail.touchpadel_invoice.latest_statement": {
+    "describe": "What the most recent message that mentions the invoice says: amount, date or request, in one or two sentences",
+    "value": null
+  },
+  "mail.unread.thread_list": {
+    "describe": "Thread id, sender and one-line gist for every unread thread in the frozen set",
+    "value": null
+  },
+  "notes.eduways_proposal_price.answer": {
+    "describe": "The quoted price with its currency, and what it covers if stated",
+    "value": null
+  },
+  "notes.eduways_proposal_price.source": {
+    "describe": "Id or path of the EduWays proposal chunk that states the price",
+    "value": null
+  },
+  "notes.plan_embeddings.source": {
+    "describe": "Id or path of the PLAN.md chunk with the Embeddings row of the tech stack table",
+    "value": null
+  },
+  "notes.plan_whatsapp_routing.source": {
+    "describe": "Id or path of the PLAN.md chunk with the Rules for WhatsApp list",
+    "value": null
+  },
+  "notes.sen3999_brief.answer": {
+    "describe": "The scope in one sentence and the exact deadline date",
+    "value": null
+  },
+  "notes.sen3999_brief.source": {
+    "describe": "Id or path of the chunk(s) with the SEN3999 scope and deadline",
+    "value": null
+  },
+  "notes.smartfil_decision.answer": {
+    "describe": "The decision itself in one or two sentences, written by Majed from the source note",
+    "value": null
+  },
+  "notes.smartfil_decision.source": {
+    "describe": "Id or path of the chunk(s) that state the SmartFil proposal decision; at least one must be in the top 5",
+    "value": null
+  },
+  "notes.smartfil_scope.source": {
+    "describe": "Id or path of the chunk(s) that describe the SmartFil proposal scope",
+    "value": null
+  },
+  "notes.supabase_projects.answer": {
+    "describe": "The full list of projects whose READMEs state they use Supabase",
+    "value": null
+  },
+  "notes.supabase_projects.source": {
+    "describe": "Ids of the README chunks that mention Supabase, one per project; the top 5 must include at least two of them",
+    "value": null
+  },
+  "notes.touchpadel_booking.answer": {
+    "describe": "The key rules of the booking time logic as stated in the source, as a short list",
+    "value": null
+  },
+  "notes.touchpadel_booking.source": {
+    "describe": "Id or path of the chunk(s) that explain how booking times are calculated",
+    "value": null
+  },
+  "status.eduways.project_detail": {
+    "describe": "Each milestone with its status, payment plan instalments paid and pending, each invoice with its status, and what is overdue",
+    "value": null
+  },
+  "status.kaguos.bugs_and_sprint": {
+    "describe": "Open debug task count per project, plus the active sprint's goals with their progress",
+    "value": null
+  },
+  "status.kagusoftware.open_prs": {
+    "describe": "Repo, number and title of every open PR in KaguSoftware repos at the snapshot, and the total count",
+    "value": null
+  },
+  "status.sabrina.combined": {
+    "describe": "Milestones with status, open debug task count, open issue count and open PR count for Sabrina Tourism, each from its own source",
+    "value": null
+  },
+  "status.touchpadel.open_issue_count": {
+    "describe": "Count of open issues (not PRs) in the TouchPadel repo at the snapshot, from GitHub",
+    "value": null
+  },
+  "teams.assignments.due_this_week": {
+    "describe": "Class, assignment title and due date and time of every assignment due in the fixed week",
+    "value": null
+  },
+  "teams.professor_posts.today": {
+    "describe": "Channel, author and one-line gist of every post by a professor on the pinned day",
+    "value": null
+  },
+  "teams.sen3999.shared_files": {
+    "describe": "File name and sharer for every file in the SEN3999 channel in the frozen Graph data",
+    "value": null
+  },
+  "whatsapp.invoice_mentions.week": {
+    "describe": "The two senders, their chats, and what each said about the invoice in the fixed week; none of Majed's own messages",
+    "value": null
+  },
+  "whatsapp.kemal_chat.open_promises": {
+    "describe": "The two promises Majed made to Kemal that are still open, and the one already delivered",
+    "value": null
+  },
+  "whatsapp.parsa_address.message": {
+    "describe": "The address text exactly as sent, the chat it is in, and the date of the message in the fixture database",
+    "value": null
+  },
+  "whatsapp.smartfil_group.digest": {
+    "describe": "The final decision, the earlier reversed decision, and the two requests to Majed with who made each",
+    "value": null
+  },
+  "whatsapp.unread_clients.chats": {
+    "describe": "The client chats with unread messages in the fixture database, with sender and a one-line gist of each",
+    "value": null
+  },
+  "whatsapp.urgent.ranked_chats": {
+    "describe": "The unread chats in the fixture database in priority order, with which ones count as urgent",
+    "value": null
+  }
+}

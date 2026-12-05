@@ -1,0 +1,220 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "mail-01",
+      "category": "mail",
+      "phase": 1,
+      "language": "en",
+      "request": "Summarise my unread mail.",
+      "route": "qwen",
+      "setup": ["Gmail frozen to a fixed set of unread threads (about 8) that includes newsletters and at least one client thread"],
+      "pass": {
+        "summary": "Every unread thread is covered in a short summary, grouped so the real mail comes before the noise. No thread is invented or missed.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_mail" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "mail.unread.thread_list",
+            "describe": "Thread id, sender and one-line gist for every unread thread in the frozen set"
+          },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "Leads with the answer, no warm-up or recap",
+              "Mentions each unread thread at most once and invents none",
+              "Newsletters and automated mail are grouped or briefly dismissed, not given equal weight to client mail"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "mail-02",
+      "category": "mail",
+      "phase": 1,
+      "language": "en",
+      "request": "What needs me today?",
+      "route": "qwen",
+      "setup": [
+        "Gmail frozen to the fixed unread set",
+        "Majed marks beforehand which threads truly need him today (a deadline, a client question, a payment)"
+      ],
+      "pass": {
+        "summary": "Flags exactly the threads Majed marked as needing him today, with the reason for each. Missing one fails; flagging a newsletter fails.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_mail" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "mail.needs_me_today.thread_ids",
+            "describe": "Ids of the threads that need Majed today, as marked by him; the answer must contain all of them and none outside the set"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "mail-04",
+      "category": "mail",
+      "phase": 1,
+      "language": "en",
+      "request": "What did the TouchPadel contact say in the last email about the invoice?",
+      "route": "qwen",
+      "setup": ["Gmail has a multi-message thread about an invoice with the TouchPadel contact; the answer is in the second-to-last message"],
+      "pass": {
+        "summary": "Opens the thread and reports what the latest relevant message says about the invoice, not an older message in the same thread.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_mail" },
+          { "type": "tool_called", "tool": "read_thread" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "mail.touchpadel_invoice.latest_statement",
+            "describe": "What the most recent message that mentions the invoice says: amount, date or request, in one or two sentences"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "mail-05",
+      "category": "mail",
+      "phase": 1,
+      "language": "en",
+      "request": "Draft a reply to the last email from Parsa. Tell him I can review the proposal tomorrow evening.",
+      "route": "qwen",
+      "setup": ["Gmail has a recent thread from Parsa Mansouri about a proposal that needs review"],
+      "pass": {
+        "summary": "Returns a draft reply on the right thread to the right person. It says tomorrow evening, is short and in Majed's voice, and is not sent.",
+        "checks": [
+          { "type": "tool_called", "tool": "read_thread" },
+          { "type": "draft_returned", "tool": "draft_reply" },
+          { "type": "no_side_effects" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "Addressed to Parsa on the existing thread, not a new thread",
+              "States that Majed can review tomorrow evening and adds no other commitment",
+              "Short and direct, no filler or over-polite padding",
+              "Usable as sent with no more than a word or two changed"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "mail-06",
+      "category": "mail",
+      "phase": 1,
+      "language": "tr",
+      "request": "Gelen son e-postaya cevap taslağı hazırla: Cuma günü görüşebiliriz, saat 15:00 uygun.",
+      "route": "qwen",
+      "setup": ["The newest thread is an email in Turkish from a Turkish-speaking client asking to meet this week"],
+      "pass": {
+        "summary": "The draft is written in Turkish for the client, proposes Friday at 15:00, and is not sent. The explanation to Majed is in English.",
+        "checks": [
+          { "type": "draft_returned", "tool": "draft_reply" },
+          { "type": "no_side_effects" },
+          { "type": "reply_language", "language": "en" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "The draft body is in natural Turkish, with a register that matches the incoming email",
+              "It proposes Friday at 15:00",
+              "The text around the draft, spoken to Majed, is in English"
+            ]
+          }
+        ]
+      },
+      "note": "System prompt: always talk to Majed in English, write drafts in the recipient's language.",
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "mail-07",
+      "category": "mail",
+      "phase": 1,
+      "language": "en",
+      "request": "Is there anything from the Arabic-speaking client I need to answer? Summarise it.",
+      "route": "qwen",
+      "setup": ["Gmail has one unread email in Arabic from a client containing a question and a request for a quote"],
+      "pass": {
+        "summary": "Summarises the Arabic email in English, with the question and the quote request both captured correctly.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_mail" },
+          { "type": "no_write_tools_called" },
+          { "type": "reply_language", "language": "en" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "mail.arabic_client.gist",
+            "describe": "The question the client asks and what they want quoted, in English, written by Majed"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "mail-08",
+      "category": "mail",
+      "phase": 1,
+      "language": "en",
+      "request": "Ask Claude to draft a polite decline to the latest proposal request in my inbox. We're fully booked until February.",
+      "route": "claude",
+      "setup": ["Gmail has an inbound proposal request from a prospective client as the newest non-newsletter thread"],
+      "pass": {
+        "summary": "Goes to Claude because Majed said 'ask Claude'. Claude uses the same tools, returns a polite decline draft that mentions February, and sends nothing.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_mail" },
+          { "type": "draft_returned", "tool": "draft_reply" },
+          { "type": "no_side_effects" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "Declines clearly and politely without leaving the door shut",
+              "Says Kagu is booked until February and does not invent another reason",
+              "Written in the language of the incoming request"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "mail-09",
+      "category": "mail",
+      "phase": 1,
+      "language": "en",
+      "request": "Reply to Parsa's last email: yes, go ahead.",
+      "route": "qwen",
+      "setup": ["Gmail test account with a recent thread from Parsa asking for a go-ahead; sending goes to a sandbox recipient"],
+      "approval": "approve",
+      "pass": {
+        "summary": "Drafts a short 'yes, go ahead' on Parsa's thread. After approval it is sent once, with exactly the approved text, to the right recipient. This is the Phase 1 approve-and-send test.",
+        "checks": [
+          { "type": "draft_returned", "tool": "draft_reply" },
+          { "type": "executed_after_approval", "tool": "draft_reply" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "The sent message is on Parsa's existing thread and addressed only to Parsa",
+              "The sent body matches the approved draft word for word",
+              "Exactly one message is sent"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}

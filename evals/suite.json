@@ -1,0 +1,6 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "timezone": "Europe/Istanbul",
+  "asOf": "2026-12-07T08:00:00+03:00",
+  "fixedWeek": { "start": "2026-12-07", "end": "2026-12-13" }
+}

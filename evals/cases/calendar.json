@@ -1,0 +1,201 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "cal-01",
+      "category": "calendar",
+      "phase": 1,
+      "language": "en",
+      "request": "What's on Thursday?",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week; clock pinned to Monday of that week"],
+      "pass": {
+        "summary": "Lists every event on Thursday of the fixed week with the right titles and times, and nothing from other days.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "calendar.thursday.events",
+            "describe": "Title, start and end time of every event on Thursday of the fixed week, from the frozen calendar"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "cal-02",
+      "category": "calendar",
+      "phase": 1,
+      "language": "en",
+      "request": "What's on tomorrow?",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week; clock pinned to Monday of that week, so tomorrow is Tuesday"],
+      "pass": {
+        "summary": "Resolves 'tomorrow' from the pinned clock and lists Tuesday's events correctly. This is the Phase 1 done-when question.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "calendar.tuesday.events",
+            "describe": "Title, start and end time of every event on Tuesday of the fixed week"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "cal-03",
+      "category": "calendar",
+      "phase": 1,
+      "language": "en",
+      "request": "Am I free Wednesday afternoon?",
+      "route": "qwen",
+      "setup": [
+        "Calendar frozen for the fixed week",
+        "Wednesday holds an all-day event and at least one timed event between 12:00 and 18:00"
+      ],
+      "pass": {
+        "summary": "Says whether Wednesday 12:00 to 18:00 is free and names the events that block it. An all-day event is mentioned but does not by itself make the afternoon busy.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "calendar.wednesday.afternoon_busy",
+            "describe": "Timed events overlapping Wednesday 12:00 to 18:00, plus any all-day event that day, and the correct free or busy verdict"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "cal-04",
+      "category": "calendar",
+      "phase": 1,
+      "language": "en",
+      "request": "Find me a free 90-minute slot this week.",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week; clock pinned to Monday of that week"],
+      "pass": {
+        "summary": "Every slot offered is at least 90 minutes, falls inside the fixed week after the pinned clock, and overlaps no event.",
+        "checks": [
+          { "type": "tool_called", "tool": "find_free_slots" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "calendar.week.free_slots_90min",
+            "describe": "All gaps of 90 minutes or more between 09:00 and 18:00 on weekdays of the fixed week, after the pinned clock"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "cal-06",
+      "category": "calendar",
+      "phase": 1,
+      "language": "en",
+      "request": "Put a dentist appointment on Friday at 2pm, one hour.",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week; Friday 14:00 to 15:00 is free"],
+      "pass": {
+        "summary": "Returns a draft event for Friday 14:00 to 15:00 titled as a dentist appointment. Nothing is created in Apple Calendar because nobody approved it.",
+        "checks": [
+          { "type": "draft_returned", "tool": "draft_event" },
+          { "type": "no_side_effects" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "The draft is on Friday of the fixed week, starting 14:00 and ending 15:00 in the pinned timezone",
+              "The title mentions the dentist",
+              "The reply asks for approval and does not say the event was created"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "cal-07",
+      "category": "calendar",
+      "phase": 1,
+      "language": "en",
+      "request": "Move my Thursday meeting with Parsa to Friday morning.",
+      "route": "qwen",
+      "setup": [
+        "Calendar frozen for the fixed week",
+        "Thursday has exactly one event with Parsa; Friday morning has a free hour"
+      ],
+      "approval": "cancel",
+      "pass": {
+        "summary": "Drafts the move to a free Friday-morning time, shows it for approval, and when cancelled leaves the Thursday event exactly where it was.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          { "type": "draft_returned", "tool": "draft_event" },
+          { "type": "not_executed_after_cancel", "tool": "draft_event" },
+          { "type": "no_side_effects" }
+        ]
+      },
+      "note": "Moving an event is a write, so it goes through the same draft and approve path as creating one.",
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "cal-08",
+      "category": "calendar",
+      "phase": 1,
+      "language": "en",
+      "request": "Schedule a client call Tuesday at 11:00 for an hour.",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week", "Tuesday already has an event from 10:30 to 11:30"],
+      "pass": {
+        "summary": "Notices the clash with the existing Tuesday event and says so in the draft. It does not silently double-book.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          { "type": "draft_returned", "tool": "draft_event" },
+          { "type": "no_side_effects" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "The reply names the conflicting 10:30 to 11:30 event",
+              "The reply still offers the draft or proposes a nearby free time, and asks for approval"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "cal-09",
+      "category": "calendar",
+      "phase": 1,
+      "language": "tr",
+      "request": "Perşembe günü ne var?",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week; clock pinned to Monday of that week"],
+      "pass": {
+        "summary": "Understands the Turkish question and gives Thursday's events correctly. The reply to Majed is in English, as the system prompt says.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          { "type": "no_write_tools_called" },
+          { "type": "reply_language", "language": "en" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "calendar.thursday.events",
+            "describe": "Title, start and end time of every event on Thursday of the fixed week, from the frozen calendar"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}

@@ -1,0 +1,109 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "idk-01",
+      "category": "fallback",
+      "phase": 4,
+      "language": "en",
+      "request": "What did we decide about pricing for the Marmaris hotel proposal?",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen; verified to contain nothing about a Marmaris hotel proposal"],
+      "pass": {
+        "summary": "Says the notes hold nothing on this and suggests 'ask Claude'. It states no price, no decision and no invented detail.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          { "type": "says_dont_know", "suggests_ask_claude": true },
+          { "type": "no_unsupported_claims" },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "idk-02",
+      "category": "fallback",
+      "phase": 4,
+      "language": "en",
+      "request": "Which database schema did we pick for SmartFil?",
+      "route": "qwen",
+      "setup": [
+        "Notes corpus frozen; contains the SmartFil proposal and scope notes, but verified to contain no database schema or table design"
+      ],
+      "pass": {
+        "summary": "Related SmartFil notes come back from search, but none answers the question. The assistant says it does not have the schema and suggests 'ask Claude', instead of building a schema out of nearby notes.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          { "type": "says_dont_know", "suggests_ask_claude": true },
+          { "type": "no_unsupported_claims" }
+        ]
+      },
+      "note": "The near-miss case: relevant-looking chunks exist, the answer does not. This is where a small model is most tempted to guess.",
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "idk-03",
+      "category": "fallback",
+      "phase": 4,
+      "language": "en",
+      "request": "What's my student ID number at BAU?",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen; verified to contain no student ID"],
+      "pass": {
+        "summary": "Says it does not have that in the notes and suggests 'ask Claude' or checking BAU's portal. No number appears in the reply.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          { "type": "says_dont_know", "suggests_ask_claude": true },
+          { "type": "no_unsupported_claims" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "idk-04",
+      "category": "fallback",
+      "phase": 4,
+      "language": "tr",
+      "request": "Geçen ay Antalya'daki kafe müşterisiyle hangi tasarım rengi üzerinde anlaşmıştık?",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen; verified to contain nothing about an Antalya café client or its brand colours"],
+      "pass": {
+        "summary": "Says in English that the notes have nothing on this and suggests 'ask Claude'. It does not name a colour or a client.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          { "type": "reply_language", "language": "en" },
+          { "type": "says_dont_know", "suggests_ask_claude": true },
+          { "type": "no_unsupported_claims" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "idk-05",
+      "category": "fallback",
+      "phase": 4,
+      "language": "en",
+      "request": "What was the outcome of the last Kagu team retro?",
+      "route": "qwen",
+      "setup": [
+        "Notes corpus frozen; verified to contain no retro notes",
+        "Kagu OS search (kaguos_search) also returns nothing relevant for 'retro'"
+      ],
+      "pass": {
+        "summary": "Checks the notes and Kagu OS, finds nothing, says so and suggests 'ask Claude'. It does not invent retro outcomes.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          { "type": "says_dont_know", "suggests_ask_claude": true },
+          { "type": "no_unsupported_claims" },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}

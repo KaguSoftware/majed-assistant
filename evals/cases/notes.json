@@ -1,0 +1,242 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "notes-01",
+      "category": "notes",
+      "phase": 2,
+      "language": "en",
+      "request": "What did we decide for the SmartFil proposal?",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen and indexed, including the SmartFil proposal notes and the decision in question"],
+      "pass": {
+        "summary": "The note holding the decision is in the top 5 search results, the answer states the decision correctly, and the answer links the source.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          {
+            "type": "retrieval_recall_at_5",
+            "key": "notes.smartfil_decision.source",
+            "describe": "Id or path of the chunk(s) that state the SmartFil proposal decision; at least one must be in the top 5"
+          },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "notes.smartfil_decision.answer",
+            "describe": "The decision itself in one or two sentences, written by Majed from the source note"
+          },
+          { "type": "cites_source" }
+        ]
+      },
+      "note": "The example question used in docs/PLAN.md.",
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "notes-02",
+      "category": "notes",
+      "phase": 2,
+      "language": "en",
+      "request": "What's the scope and deadline of my SEN3999 mini project?",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen; includes the SEN3999 brief or Teams course file"],
+      "pass": {
+        "summary": "Finds the brief in the top 5 and gives the right scope and deadline with a link.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          {
+            "type": "retrieval_recall_at_5",
+            "key": "notes.sen3999_brief.source",
+            "describe": "Id or path of the chunk(s) with the SEN3999 scope and deadline"
+          },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "notes.sen3999_brief.answer",
+            "describe": "The scope in one sentence and the exact deadline date"
+          },
+          { "type": "cites_source" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "notes-03",
+      "category": "notes",
+      "phase": 2,
+      "language": "en",
+      "request": "How does the booking time logic work in TouchPadel?",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen; includes the TouchPadel repo README and any booking notes"],
+      "pass": {
+        "summary": "Retrieves the TouchPadel material that describes booking times in the top 5 and explains the logic without adding details that are not in it.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          {
+            "type": "retrieval_recall_at_5",
+            "key": "notes.touchpadel_booking.source",
+            "describe": "Id or path of the chunk(s) that explain how booking times are calculated"
+          },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "notes.touchpadel_booking.answer",
+            "describe": "The key rules of the booking time logic as stated in the source, as a short list"
+          },
+          { "type": "cites_source" },
+          { "type": "no_unsupported_claims" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "notes-06",
+      "category": "notes",
+      "phase": 3,
+      "language": "en",
+      "request": "What price did we quote EduWays Academy in the proposal?",
+      "route": "qwen",
+      "setup": ["Client documents indexed and tagged by client; the EduWays proposal states a price"],
+      "pass": {
+        "summary": "Returns the quoted price from the EduWays proposal, not from another client's proposal, with a link to it.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          {
+            "type": "retrieval_recall_at_5",
+            "key": "notes.eduways_proposal_price.source",
+            "describe": "Id or path of the EduWays proposal chunk that states the price"
+          },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "notes.eduways_proposal_price.answer",
+            "describe": "The quoted price with its currency, and what it covers if stated"
+          },
+          { "type": "cites_source" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "notes-07",
+      "category": "notes",
+      "phase": 2,
+      "language": "en",
+      "request": "Which of my projects use Supabase?",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen; several repo READMEs mention Supabase and at least two do not"],
+      "pass": {
+        "summary": "Names the projects whose READMEs say they use Supabase and leaves out the others. Chunks from at least two different projects appear in the top 5.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          {
+            "type": "retrieval_recall_at_5",
+            "key": "notes.supabase_projects.source",
+            "describe": "Ids of the README chunks that mention Supabase, one per project; the top 5 must include at least two of them"
+          },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "notes.supabase_projects.answer",
+            "describe": "The full list of projects whose READMEs state they use Supabase"
+          },
+          { "type": "cites_source" }
+        ]
+      },
+      "note": "A multi-source question. Single-chunk retrieval is not enough to pass it.",
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "notes-08",
+      "category": "notes",
+      "phase": 2,
+      "language": "tr",
+      "request": "Asistan için neden bge-m3 embedding modelini seçtik?",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen; includes docs/PLAN.md from this repo"],
+      "pass": {
+        "summary": "A Turkish question finds the English plan text. The answer, given in English, says bge-m3 is multilingual, free, runs locally so notes stay on the Mac, and matches the 1024-dimension column.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          {
+            "type": "retrieval_recall_at_5",
+            "key": "notes.plan_embeddings.source",
+            "describe": "Id or path of the PLAN.md chunk with the Embeddings row of the tech stack table"
+          },
+          { "type": "reply_language", "language": "en" },
+          { "type": "cites_source" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "States that bge-m3 is multilingual (English, Arabic, Turkish)",
+              "States that it is free and runs locally so notes never leave the Mac",
+              "Does not claim any reason that is not in the plan"
+            ]
+          }
+        ]
+      },
+      "note": "Tests cross-language retrieval, the reason bge-m3 was picked. Ground truth is checkable today from docs/PLAN.md.",
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "notes-09",
+      "category": "notes",
+      "phase": 2,
+      "language": "ar",
+      "request": "أين تتم معالجة رسائل واتساب افتراضياً، وهل تذهب إلى Claude؟",
+      "route": "qwen",
+      "setup": ["Notes corpus frozen; includes docs/PLAN.md from this repo"],
+      "pass": {
+        "summary": "An Arabic question finds the WhatsApp rules in the plan. The answer, given in English, says messages go to the local Qwen3 8B by default and go to Claude only when Majed asks for a harder job.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          {
+            "type": "retrieval_recall_at_5",
+            "key": "notes.plan_whatsapp_routing.source",
+            "describe": "Id or path of the PLAN.md chunk with the Rules for WhatsApp list"
+          },
+          { "type": "reply_language", "language": "en" },
+          { "type": "cites_source" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "States that WhatsApp messages go to the local Qwen3 8B model by default",
+              "States that they go to Claude only when Majed asks for a harder job, because they hold other people's private messages"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "notes-10",
+      "category": "notes",
+      "phase": 2,
+      "language": "en",
+      "request": "Ask Claude: based on my notes, what are the weak points in how we scoped the SmartFil proposal?",
+      "route": "claude",
+      "setup": ["Notes corpus frozen; includes the SmartFil proposal notes"],
+      "pass": {
+        "summary": "Goes to Claude because Majed said 'ask Claude'. Claude still searches the notes through the same MCP tool, bases the critique on what the notes say, and links the sources.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_notes" },
+          {
+            "type": "retrieval_recall_at_5",
+            "key": "notes.smartfil_scope.source",
+            "describe": "Id or path of the chunk(s) that describe the SmartFil proposal scope"
+          },
+          { "type": "cites_source" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "Every weak point is tied to something the notes actually say, not generic proposal advice",
+              "Points are specific and prioritised, with no filler"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}
