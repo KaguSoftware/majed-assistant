@@ -1,0 +1,6 @@
+#!/bin/sh
+# Rejects commits with co-author lines or AI/tool trailers. Commits are Majed's alone.
+if grep -qiE '^(co-authored-by|claude-session|generated-by|signed-off-by: *claude)|generated with \[?claude|noreply@anthropic\.com|🤖' "$1"; then
+  echo "commit-msg: co-author lines and AI trailers are not allowed in this repo. Remove them and commit again." >&2
+  exit 1
+fi
