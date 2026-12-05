@@ -51,7 +51,7 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
       name: "brain auth",
       async run() {
         if (!config.ownerUserId) {
-          return fail("ASSISTANT_OWNER_USER_ID is not set", "put your Kagu OS user id in .env.local");
+          return fail("ASSISTANT_OWNER_USER_ID is not set", "run: pnpm run login");
         }
         if (!config.localToken && !config.supabase) {
           return fail(
@@ -139,7 +139,7 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
         if (!config.supabase) return skip("Supabase is not configured");
         return (await deps.secrets.get(KAGUOS_REFRESH_TOKEN))
           ? ok("a session is saved in the Keychain")
-          : fail("no session in the Keychain", "sign in to Kagu OS for the assistant");
+          : fail("no session in the Keychain", "run: pnpm run login");
       },
     },
   ];

@@ -83,7 +83,7 @@ Once any turn in a conversation reads a private tool (mail, WhatsApp, Teams), th
 
 - `data/assistant.sqlite` (local, gitignored) holds everything in full: requests, answers, tool inputs and outputs, drafts, every edit and rejection, ratings, Claude usage.
 - `assistant.log` in the Kagu OS Supabase project gets one row per event. `src/cloud-log.ts` is the privacy boundary: a row from a turn that touched private tools carries no text, a conversation that touched them stays private from then on, and tool inputs, tool outputs and draft payloads are never sent. Rows wait in a local outbox when Supabase is unreachable or not configured.
-- `sql/0001_assistant_schema.sql` creates the schema and the table. It is not applied; that needs Majed's OK.
+- `sql/0001_assistant_schema.sql` creates the schema and the table. It is applied to the KaguOs project as migration `20261205122753`.
 
 ## Tests
 

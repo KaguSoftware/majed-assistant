@@ -1,7 +1,8 @@
 -- The assistant schema and its log table, for the Kagu OS Supabase project.
 --
--- NOT APPLIED. Applying this to the hosted project needs Majed's OK.
--- After applying, add "assistant" to the project's exposed schemas
+-- APPLIED to the KaguOs project (ibbfptujwtbfwdefllgz) on 2026-12-05 with Majed's OK,
+-- as migration version 20261205122753 "assistant_schema".
+-- "assistant" must also be in the project's exposed schemas
 -- (Settings -> API -> Exposed schemas) so PostgREST can reach it.
 --
 -- What goes in this table is decided by apps/brain/src/cloud-log.ts:
