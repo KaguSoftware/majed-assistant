@@ -2,7 +2,8 @@ import { rrfMerge, RRF_K } from "./rrf.js";
 import { queryTerms, tokenize } from "./terms.js";
 import type { ChunkRow, ChunkStore, SearchHit, SearchParams, SourceKind } from "./types.js";
 
-export const MIN_SIMILARITY = 0.3;
+/** Measured with bge-m3 on the repo docs: answerable questions scored 0.45 to 0.65, off-topic ones 0.29 to 0.45. Wave 3 tunes this on real notes. */
+export const MIN_SIMILARITY = 0.4;
 
 export function cosine(a: number[], b: number[]): number {
   let dot = 0, na = 0, nb = 0;

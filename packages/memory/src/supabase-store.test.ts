@@ -46,7 +46,7 @@ describe("supabase chunk store", () => {
     const hits = await store.search({ query: "What did we decide for the SmartFil proposal?", embedding: [1, 0], limit: 5 });
     const body = calls[0]!.body as { query_terms: string[]; rrf_k: number; match_count: number };
     expect(calls[0]!.url).toContain("/rpc/search_note_chunks");
-    expect(body).toMatchObject({ rrf_k: 60, match_count: 5, query_terms: ["decide", "smartfil", "proposal"] });
+    expect(body).toMatchObject({ rrf_k: 60, min_similarity: 0.4, match_count: 5, query_terms: ["decide", "smartfil", "proposal"] });
     expect(hits[0]).toMatchObject({ sourceId: "/r/README.md", url: "file:///r/README.md", index: 2 });
   });
 

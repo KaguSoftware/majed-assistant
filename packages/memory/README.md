@@ -25,12 +25,12 @@ Ingest Apple Notes, course files and repo READMEs into overlapping chunks, embed
 
 - `chunk.ts`: ~1200 characters, 200 overlap, cuts at paragraph, line or sentence breaks (Arabic question mark included).
 - `ingest.ts`: skips unchanged documents by hash, replaces edited ones, removes deleted ones. An empty Notes app is fine. A source that fails to read (for example a missing folder) leaves its index untouched.
-- `rrf.ts` and `sql/0002_note_chunks.sql`: RRF at k = 60. The vector list drops anything under 0.3 cosine similarity, so an unrelated question returns nothing instead of the nearest chunk. The full-text list uses the `simple` config so English, Arabic and Turkish are not stemmed or filtered.
+- `rrf.ts` and `sql/0002_note_chunks.sql`: RRF at k = 60. The vector list drops anything under 0.4 cosine similarity (sent by the app, so tunable without a migration). With bge-m3 on the repo docs, answerable questions scored 0.45 to 0.65 and off-topic ones 0.29 to 0.45, so this is a mild filter, not a clean cut; the Wave 3 "I don't know" tuning sets it properly on real notes. The full-text list uses the `simple` config so English, Arabic and Turkish are not stemmed or filtered.
 - `memory-store.ts` is the same search in memory, used by the tests and the recall harness.
 
 ## Recall@5
 
-`pnpm --filter @assistant/memory run recall` runs the notes questions from `evals/cases/notes.json` against the real index. It needs `evals/ground-truth.local.json` with each `notes.*.source` key set to a source id, title or path (or a list). The fixture test in `src/search.test.ts` covers the logic with fakes; the real score needs real notes and bge-m3.
+`pnpm --filter @assistant/memory run recall` runs the notes questions from `evals/cases/notes.json` against the real index. It needs `evals/ground-truth.local.json` with each `notes.*.source` key set to a source id, title or path (or a list). The fixture test in `src/search.test.ts` covers the logic with fakes. A run with real bge-m3 over the repo's own docs (Turkish, Arabic and English questions) scored recall@5 = 100%; the real score on Majed's notes needs his notes.
 
 ## Known limits
 

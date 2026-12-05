@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MIN_SIMILARITY } from "./memory-store.js";
 import { queryTerms } from "./terms.js";
 import { SourceKindSchema, type ChunkRow, type ChunkStore, type SearchHit, type SearchParams, type SourceKind } from "./types.js";
 
@@ -94,7 +95,7 @@ export class SupabaseChunkStore implements ChunkStore {
   async search({ query, embedding, limit, kinds }: SearchParams): Promise<SearchHit[]> {
     const response = await this.request("rpc/search_note_chunks", {
       method: "POST",
-      json: { query_embedding: vectorLiteral(embedding), query_terms: queryTerms(query), match_count: limit, kinds: kinds ?? null, rrf_k: 60 },
+      json: { query_embedding: vectorLiteral(embedding), query_terms: queryTerms(query), match_count: limit, kinds: kinds ?? null, rrf_k: 60, min_similarity: MIN_SIMILARITY },
     }, "Content-Profile");
     return HitRowSchema.parse(await response.json()).map((r) => ({
       id: r.id,
