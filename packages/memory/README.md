@@ -15,7 +15,7 @@ Ingest Apple Notes, course files and repo READMEs into overlapping chunks, embed
 
 ## Setup
 
-1. Apply `sql/0002_note_chunks.sql` to the Kagu OS Supabase project. **Not applied yet: it needs Majed's OK.**
+1. `sql/0002_note_chunks.sql` is applied to the Kagu OS Supabase project (2026-12-05).
 2. `ollama pull bge-m3`
 3. In `.env.local`, optionally: `MEMORY_COURSE_DIRS` and `MEMORY_REPO_ROOTS` (colon-separated folders), `OLLAMA_HOST`.
 4. Install the nightly job: see `launchd/com.majed.assistant.memory-reindex.plist` (03:00 daily). Run it by hand with `pnpm --filter @assistant/memory run reindex`.
@@ -34,6 +34,6 @@ Ingest Apple Notes, course files and repo READMEs into overlapping chunks, embed
 
 ## Known limits
 
-- Course files: text and Markdown only. PDF extraction is not built.
+- Course files: text, Markdown and PDFs (text layer only; scanned PDFs need OCR, which is not built, and are skipped).
 - Replacing a document is delete then insert, not one transaction; a failed insert is repaired by the next re-index.
 - Apple Notes has no stable deep link, so citations name the note and its folder rather than linking to it.

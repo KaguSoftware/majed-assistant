@@ -1,5 +1,5 @@
 -- Memory lane: the vector table and the hybrid search function.
--- NOT APPLIED. Applying a migration to the hosted Kagu OS Supabase project needs Majed's OK.
+-- Applied to the Kagu OS Supabase project (KaguOs) on 2026-12-05 as migration "assistant_note_chunks", with Majed's OK.
 -- Same conventions as 0001: Majed's own login only, no service role.
 
 create table if not exists assistant.note_chunks (
