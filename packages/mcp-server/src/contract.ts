@@ -1,0 +1,280 @@
+/**
+ * The tool contract. Every lane builds on this file.
+ * Changing it needs Majed's OK (see CLAUDE.md).
+ *
+ * Two kinds of tool, and only two:
+ *   - read tools run freely and return data
+ *   - draft tools never act: they prepare a payload, which the gateway stores
+ *     as a pending draft. Only an approved draft runs, and only the gateway
+ *     can run it.
+ *
+ * Approval is not a tool. No model can see or call it; it is reached only
+ * through the brain's HTTP API by the signed-in owner.
+ */
+import { z } from "zod";
+import type { ApprovalGrant } from "./grant.js";
+
+export const CONTRACT_VERSION = 1;
+
+// ── Who is asking ───────────────────────────────────────────────────────────
+
+/** `owner` is Majed. `admin` is any other Kagu OS admin. */
+export const RoleSchema = z.enum(["owner", "admin"]);
+export type Role = z.infer<typeof RoleSchema>;
+
+export const CallerSchema = z.object({
+  userId: z.string().min(1),
+  role: RoleSchema,
+});
+export type Caller = z.infer<typeof CallerSchema>;
+
+export const ModelSchema = z.enum(["qwen", "claude"]);
+export type Model = z.infer<typeof ModelSchema>;
+
+// ── Tool metadata ───────────────────────────────────────────────────────────
+
+/**
+ * Who may use a tool.
+ *   - `owner`: private sources (mail, WhatsApp, Teams, personal calendar)
+ *   - `admin`: Kagu work any admin may see
+ */
+export const AudienceSchema = z.enum(["owner", "admin"]);
+export type Audience = z.infer<typeof AudienceSchema>;
+
+/**
+ * `private` marks tools whose data holds private message text (mail,
+ * WhatsApp, Teams). Their inputs, outputs and any turn that used them stay
+ * in the local SQLite file and never reach Supabase or cloud logs.
+ */
+export const PrivacySchema = z.enum(["private", "standard"]);
+export type Privacy = z.infer<typeof PrivacySchema>;
+
+export const TOOL_NAME_PATTERN = /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/;
+export const ToolNameSchema = z
+  .string()
+  .max(64)
+  .regex(TOOL_NAME_PATTERN, "tool names are snake_case with a package prefix, e.g. gmail_search");
+
+/** Passed to every tool call. */
+export interface ToolContext {
+  readonly caller: Caller;
+  readonly conversationId: string;
+  readonly turnId: string;
+  /** Which model asked for this call. */
+  readonly model: Model;
+  readonly signal: AbortSignal;
+}
+
+/** Passed to `execute`. Only the gateway can mint the grant inside it. */
+export interface ExecuteContext {
+  readonly caller: Caller;
+  readonly approval: ApprovalGrant;
+  readonly signal: AbortSignal;
+}
+
+type ObjectSchema = z.ZodObject<z.ZodRawShape>;
+
+interface ToolBase<I extends ObjectSchema> {
+  readonly name: string;
+  /** Shown to the models. Say what it returns and when to use it. */
+  readonly description: string;
+  readonly audience: Audience;
+  readonly privacy: Privacy;
+  readonly input: I;
+}
+
+// ── Read tools ──────────────────────────────────────────────────────────────
+
+export interface ReadTool<I extends ObjectSchema = ObjectSchema, O extends z.ZodType = z.ZodType>
+  extends ToolBase<I> {
+  readonly kind: "read";
+  /**
+   * True when the output carries text written by anyone other than Majed or
+   * this codebase: email, WhatsApp, Teams, Kagu OS messages, GitHub issues,
+   * web pages. The gateway wraps and labels such output before a model sees it.
+   * There is no default: every read tool has to decide.
+   */
+  readonly untrusted: boolean;
+  readonly output: O;
+  /** Must not change anything outside this process. */
+  run(input: z.infer<I>, ctx: ToolContext): Promise<z.infer<O>>;
+}
+
+// ── Draft tools ─────────────────────────────────────────────────────────────
+
+/** What the approval card shows. Plain text only. */
+export const DraftPreviewSchema = z.object({
+  /** One line: "Reply to Parsa: Re: invoice". */
+  title: z.string().min(1).max(200),
+  /** The full text of what will happen or be sent. */
+  body: z.string().max(20_000),
+  fields: z
+    .array(z.object({ label: z.string().min(1).max(60), value: z.string().max(2_000) }))
+    .max(20)
+    .optional(),
+});
+export type DraftPreview = z.infer<typeof DraftPreviewSchema>;
+
+export interface DraftTool<
+  I extends ObjectSchema = ObjectSchema,
+  P extends z.ZodType = z.ZodType,
+  R extends z.ZodType = z.ZodType,
+> extends ToolBase<I> {
+  readonly kind: "draft";
+  /** Exactly what will run if approved. Stored, shown, editable, hashed. */
+  readonly payload: P;
+  readonly result: R;
+  /** Turn the model's input into a payload. Must not act on the outside world. */
+  prepare(input: z.infer<I>, ctx: ToolContext): Promise<z.infer<P>>;
+  /** Pure. Called again after Majed edits the payload. */
+  preview(payload: z.infer<P>): DraftPreview;
+  /** Runs the approved payload. Only ever called by the gateway. */
+  execute(payload: z.infer<P>, ctx: ExecuteContext): Promise<z.infer<R>>;
+}
+
+export type ToolDefinition = ReadTool | DraftTool;
+
+/** Helpers that keep the input and output types inferred from the schemas. */
+export function defineReadTool<I extends ObjectSchema, O extends z.ZodType>(
+  tool: Omit<ReadTool<I, O>, "kind">,
+): ReadTool<I, O> {
+  return { ...tool, kind: "read" };
+}
+
+export function defineDraftTool<I extends ObjectSchema, P extends z.ZodType, R extends z.ZodType>(
+  tool: Omit<DraftTool<I, P, R>, "kind">,
+): DraftTool<I, P, R> {
+  return { ...tool, kind: "draft" };
+}
+
+// ── Drafts ──────────────────────────────────────────────────────────────────
+
+/**
+ *   pending ──approve──▶ approved ──▶ executed
+ *      │                     └──────▶ failed
+ *      ├──cancel──▶ cancelled
+ *      └──(time)──▶ expired
+ * Every state but `pending` is final. A failed draft is never retried: the
+ * model has to draft again and Majed has to approve again.
+ */
+export const DraftStatusSchema = z.enum([
+  "pending",
+  "approved",
+  "executed",
+  "failed",
+  "cancelled",
+  "expired",
+]);
+export type DraftStatus = z.infer<typeof DraftStatusSchema>;
+
+export const DraftSchema = z.object({
+  id: z.uuid(),
+  tool: ToolNameSchema,
+  status: DraftStatusSchema,
+  preview: DraftPreviewSchema,
+  payload: z.unknown(),
+  /** sha256 of the payload. Approval must quote it, so what runs is what was shown. */
+  payloadHash: z.string().regex(/^[0-9a-f]{64}$/),
+  /** Set once Majed edits the payload; keeps what the model first wrote. */
+  originalPayload: z.unknown().optional(),
+  privacy: PrivacySchema,
+  /** Untrusted sources read earlier in the same turn, shown on the approval card. */
+  taintedBy: z.array(z.string()),
+  createdBy: z.object({
+    userId: z.string(),
+    model: ModelSchema,
+    conversationId: z.string(),
+    turnId: z.string(),
+  }),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  decidedAt: z.iso.datetime().optional(),
+  decidedBy: z.string().optional(),
+  cancelReason: z.string().max(500).optional(),
+  result: z.unknown().optional(),
+  error: z.string().optional(),
+});
+export type Draft = z.infer<typeof DraftSchema>;
+
+// ── What a tool call returns ────────────────────────────────────────────────
+
+export const ToolErrorCodeSchema = z.enum([
+  "unknown_tool",
+  "forbidden",
+  "invalid_input",
+  "invalid_output",
+  "tool_failed",
+  "step_cap",
+]);
+export type ToolErrorCode = z.infer<typeof ToolErrorCodeSchema>;
+
+export type ToolCallResult =
+  | {
+      ok: true;
+      kind: "read";
+      tool: string;
+      output: unknown;
+      privacy: Privacy;
+      untrusted: boolean;
+    }
+  | { ok: true; kind: "draft"; tool: string; draft: Draft }
+  | { ok: false; tool: string; error: { code: ToolErrorCode; message: string } };
+
+// ── Tool packages ───────────────────────────────────────────────────────────
+
+export const DoctorResultSchema = z.object({
+  status: z.enum(["ok", "fail", "skip"]),
+  /** One line. Never private text or secrets. */
+  detail: z.string().max(300),
+  /** What Majed should do about a failure, e.g. "run: ollama pull qwen3:8b". */
+  fix: z.string().max(300).optional(),
+});
+export type DoctorResult = z.infer<typeof DoctorResultSchema>;
+
+/** One line of `pnpm doctor`. */
+export interface DoctorCheck {
+  readonly name: string;
+  run(): Promise<DoctorResult>;
+}
+
+export interface Logger {
+  debug(message: string, meta?: Record<string, unknown>): void;
+  info(message: string, meta?: Record<string, unknown>): void;
+  warn(message: string, meta?: Record<string, unknown>): void;
+  error(message: string, meta?: Record<string, unknown>): void;
+}
+
+/** What the brain hands to each tool package at start-up. */
+export interface HostServices {
+  /** Read an environment variable by name. */
+  env(name: string): string | undefined;
+  /** macOS Keychain. Tokens and passwords live here, never in files or prompts. */
+  readonly secrets: {
+    get(name: string): Promise<string | undefined>;
+    set(name: string, value: string): Promise<void>;
+    delete(name: string): Promise<void>;
+  };
+  /** A directory on this Mac for local-only files such as SQLite databases. */
+  readonly dataDir: string;
+  readonly fetch: typeof fetch;
+  /** Local log only. Still: never log private message text or secrets. */
+  readonly log: Logger;
+  /**
+   * Majed's own Kagu OS Supabase session, never the service role key.
+   * One shared session, because Supabase refresh tokens are single-use.
+   */
+  readonly kaguos: {
+    accessToken(): Promise<string>;
+  };
+  now(): Date;
+}
+
+export interface ToolPackage {
+  /** Short package name, e.g. "gmail". Used as the untrusted-source label. */
+  readonly name: string;
+  readonly tools: readonly ToolDefinition[];
+  readonly doctor?: readonly DoctorCheck[];
+}
+
+/** Each lane package exports one of these as `createToolPackage`. */
+export type ToolPackageFactory = (host: HostServices) => ToolPackage | Promise<ToolPackage>;

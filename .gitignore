@@ -8,3 +8,4 @@ data/
 *.sqlite-*
 adapters/
 .DS_Store
+.claude/worktrees/
