@@ -11,7 +11,7 @@
     "test": "pnpm -r test",
     "test:safety": "pnpm -r test:safety",
     "doctor": "pnpm --filter brain run doctor",
-    "login": "pnpm --filter brain run login",
+    "login": "tsx apps/brain/src/login-cli.ts",
     "brain": "pnpm --filter brain start"
   },
   "devDependencies": {

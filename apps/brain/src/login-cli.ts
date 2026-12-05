@@ -33,6 +33,7 @@ if (!process.stdin.isTTY) {
   process.exit(1);
 }
 
+console.log(`Signing the assistant in to Kagu OS (${config.supabase.url}) as you.`);
 const email = await ask("Kagu OS email: ");
 let password: string;
 try {
