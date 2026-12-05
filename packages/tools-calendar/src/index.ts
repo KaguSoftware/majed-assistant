@@ -279,7 +279,7 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
               detail: `calendar access is ${state}`,
               fix:
                 state === "notDetermined"
-                  ? "run: open -W -a helpers/eventkit/.build/EventKitHelper.app --args request-access"
+                  ? "run, from the repo folder: open -W -a \"$PWD/helpers/eventkit/.build/EventKitHelper.app\" --args request-access"
                   : "allow it in System Settings > Privacy & Security > Calendars",
             };
           }

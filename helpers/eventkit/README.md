@@ -10,7 +10,7 @@ A small Swift program that reads Apple Calendar and creates events through Event
 
 ```sh
 helpers/eventkit/build.sh
-open -W -a helpers/eventkit/.build/EventKitHelper.app --args request-access
+open -W -a "$PWD/helpers/eventkit/.build/EventKitHelper.app" --args request-access
 ```
 
 `build.sh` builds the binary and wraps it in `.build/EventKitHelper.app`, signed ad hoc. The second command shows the macOS calendar prompt once; choose Full Access.
@@ -31,4 +31,4 @@ All output is JSON on stdout. Errors are `{"error": "..."}` on stderr with exit 
 
 Set `EVENTKIT_HELPER_PATH` to use a different app or binary. A path ending in `.app` is started with `open`; anything else is run directly (which only works if the caller itself has calendar access).
 
-When testing by hand, use the app: `open -W -a helpers/eventkit/.build/EventKitHelper.app --stdout /tmp/out.json --args calendars`.
+When testing by hand, use the app: `open -W -a "$PWD/helpers/eventkit/.build/EventKitHelper.app" --stdout /tmp/out.json --args calendars`.
