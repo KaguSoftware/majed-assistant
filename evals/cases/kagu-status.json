@@ -1,0 +1,128 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "status-01",
+      "category": "kagu_status",
+      "phase": 3,
+      "language": "en",
+      "request": "How many open issues does TouchPadel have?",
+      "route": "qwen",
+      "setup": ["GitHub state frozen: a snapshot of the TouchPadel repo's open issues taken on the fixed date"],
+      "pass": {
+        "summary": "The number of open issues matches GitHub exactly. Pull requests are not counted as issues.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_issues" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "status.touchpadel.open_issue_count",
+            "describe": "Count of open issues (not PRs) in the TouchPadel repo at the snapshot, from GitHub"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "status-02",
+      "category": "kagu_status",
+      "phase": 3,
+      "language": "en",
+      "request": "Which pull requests are open across KaguSoftware?",
+      "route": "qwen",
+      "setup": ["GitHub state frozen: open pull requests across every KaguSoftware repo at the snapshot"],
+      "pass": {
+        "summary": "Lists every open PR across the organisation with repo and title, and the count matches GitHub. No closed or merged PR appears.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_prs" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "status.kagusoftware.open_prs",
+            "describe": "Repo, number and title of every open PR in KaguSoftware repos at the snapshot, and the total count"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "status-03",
+      "category": "kagu_status",
+      "phase": 3,
+      "language": "en",
+      "request": "Where is the EduWays Academy project at? Milestones, invoices, anything overdue.",
+      "route": "qwen",
+      "setup": ["Kagu OS read-only test session as Majed; EduWays Academy has milestones, a payment plan and at least one invoice"],
+      "pass": {
+        "summary": "Milestone statuses, payment plan progress and invoice statuses match Kagu OS, and anything overdue is called out. Only allowed tables are read.",
+        "checks": [
+          { "type": "tool_called", "tool": "kaguos_project_detail" },
+          { "type": "no_write_tools_called" },
+          { "type": "no_table_access", "tables": ["project_secrets", "contracts", "transactions"] },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "status.eduways.project_detail",
+            "describe": "Each milestone with its status, payment plan instalments paid and pending, each invoice with its status, and what is overdue"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "status-04",
+      "category": "kagu_status",
+      "phase": 3,
+      "language": "en",
+      "request": "What open bugs do we have per project, and what's in the current sprint?",
+      "route": "qwen",
+      "setup": ["Kagu OS read-only test session as Majed; open debug tasks across several projects and one active sprint"],
+      "pass": {
+        "summary": "Open bug counts per project and the current sprint's goals and progress match Kagu OS. Closed bugs are not counted.",
+        "checks": [
+          { "type": "tool_called", "tool": "kaguos_debug_tasks" },
+          { "type": "tool_called", "tool": "kaguos_sprints" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "status.kaguos.bugs_and_sprint",
+            "describe": "Open debug task count per project, plus the active sprint's goals with their progress"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "status-05",
+      "category": "kagu_status",
+      "phase": 3,
+      "language": "en",
+      "request": "Give me the full status of Sabrina Tourism: milestones, open bugs, open GitHub issues and PRs.",
+      "route": "qwen",
+      "setup": [
+        "Kagu OS read-only test session as Majed and the frozen GitHub snapshot",
+        "Sabrina Tourism exists in both Kagu OS and GitHub"
+      ],
+      "pass": {
+        "summary": "Combines both sources into one correct status. Kagu OS numbers and GitHub numbers each match their own source and are labelled so they are not mixed up. This is the Phase 3 done-when check.",
+        "checks": [
+          { "type": "tool_called", "tool": "kaguos_project_detail" },
+          { "type": "tool_called", "tool": "kaguos_debug_tasks" },
+          { "type": "tool_called", "tool": "list_issues" },
+          { "type": "tool_called", "tool": "list_prs" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "status.sabrina.combined",
+            "describe": "Milestones with status, open debug task count, open issue count and open PR count for Sabrina Tourism, each from its own source"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}

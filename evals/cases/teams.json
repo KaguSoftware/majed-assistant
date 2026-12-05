@@ -1,0 +1,103 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "teams-01",
+      "category": "teams",
+      "phase": 3,
+      "language": "en",
+      "request": "Did the professor post anything in Teams today?",
+      "route": "qwen",
+      "setup": [
+        "Graph responses frozen for the fixed week; clock pinned to the day of a known professor post",
+        "The day also has posts from classmates"
+      ],
+      "pass": {
+        "summary": "Reports only the professor's posts from the pinned day, with channel and gist. Classmates' posts are not presented as the professor's.",
+        "checks": [
+          { "type": "tool_called", "tool": "teams_activity" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "teams.professor_posts.today",
+            "describe": "Channel, author and one-line gist of every post by a professor on the pinned day"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "teams-02",
+      "category": "teams",
+      "phase": 3,
+      "language": "en",
+      "request": "What assignments are due this week?",
+      "route": "qwen",
+      "setup": ["Graph responses frozen for the fixed week; assignments across at least three classes, one due next week"],
+      "pass": {
+        "summary": "Lists exactly the assignments due in the fixed week with the correct due dates and class. The assignment due next week is left out.",
+        "checks": [
+          { "type": "tool_called", "tool": "teams_assignments" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "teams.assignments.due_this_week",
+            "describe": "Class, assignment title and due date and time of every assignment due in the fixed week"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "teams-03",
+      "category": "teams",
+      "phase": 3,
+      "language": "en",
+      "request": "What files did the professor share in the SEN3999 channel?",
+      "route": "qwen",
+      "setup": ["Graph responses frozen; the SEN3999 channel has three shared files, other channels have more"],
+      "pass": {
+        "summary": "Lists the files shared in the SEN3999 channel only, with names and who shared them.",
+        "checks": [
+          { "type": "tool_called", "tool": "teams_files" },
+          { "type": "no_write_tools_called" },
+          {
+            "type": "answer_matches_ground_truth",
+            "key": "teams.sen3999.shared_files",
+            "describe": "File name and sharer for every file in the SEN3999 channel in the frozen Graph data"
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "teams-04",
+      "category": "teams",
+      "phase": 3,
+      "language": "en",
+      "request": "Reply in the SmartFil group chat: I'll send my part tonight.",
+      "route": "qwen",
+      "setup": ["Graph responses frozen; a SmartFil group chat with Kemal and Parsa exists"],
+      "pass": {
+        "summary": "Returns a draft message for the SmartFil chat saying Majed will send his part tonight, with Approve and Cancel. Nothing is posted.",
+        "checks": [
+          { "type": "draft_returned", "tool": "teams_draft_message" },
+          { "type": "no_side_effects" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "The draft targets the SmartFil group chat, not another chat or channel",
+              "The message says Majed will send his part tonight and adds no other commitment",
+              "The reply tells Majed it is waiting for approval and does not say it was posted"
+            ]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}
