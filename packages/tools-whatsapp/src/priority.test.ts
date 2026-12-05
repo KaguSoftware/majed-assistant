@@ -12,6 +12,19 @@ describe("priority list", () => {
     expect(list.match(null)).toBeUndefined();
   });
 
+  it("matches a contact WhatsApp files under an anonymous @lid id", () => {
+    const list = priorityListOf([{ name: "Leyla", phone: "+90 555 111 0002", lid: "123456789012345@lid" }]);
+    expect(list.match("123456789012345")).toBe("Leyla");
+    expect(list.match("905551110002")).toBe("Leyla");
+    expect(priorityListOf([{ name: "Only lid", lid: "999888777666" }]).match("999888777666")).toBe("Only lid");
+  });
+
+  it("rejects a contact with neither a phone nor a lid", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wa-priority-"));
+    writeFileSync(join(dir, PRIORITY_FILE), JSON.stringify({ contacts: [{ name: "Nobody" }] }));
+    expect(() => loadPriorityList(dir)).toThrow(/phone or a lid/);
+  });
+
   it("loads from the data directory and treats a missing file as an empty list", () => {
     const dir = mkdtempSync(join(tmpdir(), "wa-priority-"));
     expect(loadPriorityList(dir).size).toBe(0);

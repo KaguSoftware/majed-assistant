@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { priorityListOf } from "./priority.js";
 import { openWhatsAppReader } from "./reader.js";
@@ -127,7 +129,7 @@ describe("whatsapp watcher", () => {
     vi.useFakeTimers();
     const { deps } = setup();
     let broken = true;
-    const watcher = createWatcher({ ...deps, reader: () => (broken ? (() => { throw new Error("db locked"); })() : openWhatsAppReader(fixture.path)) }, 30_000);
+    const watcher = createWatcher({ ...deps, reader: () => (broken ? (() => { throw new Error("db locked"); })() : openWhatsAppReader(fixture.path)) }, { intervalMs: 30_000 });
     watcher.start();
     await vi.advanceTimersByTimeAsync(1);
     expect(watcher.status().lastError).toBe("db locked");
@@ -135,5 +137,35 @@ describe("whatsapp watcher", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(watcher.status()).toMatchObject({ lastError: undefined, running: true });
     watcher.stop();
+  });
+
+  it("a priority message pushes within two seconds when the database file changes, without waiting for the timer", async () => {
+    const { deps, push } = setup();
+    const watcher = createWatcher(deps, { intervalMs: 600_000, watchDir: dirname(fixture.path), watchPrefix: "ChatStorage.sqlite" });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 200));
+    fixture.addMessage({ chat: LEYLA, text: "live", at: "2026-12-05T08:00:00Z" });
+    const deadline = Date.now() + 2_000;
+    while (push.sent.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    watcher.stop();
+    expect(push.sent).toHaveLength(1);
+  });
+
+  it("changes to other files in the folder do not trigger a check", async () => {
+    const { deps } = setup();
+    let opened = 0;
+    const watcher = createWatcher({ ...deps, reader: () => (opened++, openWhatsAppReader(fixture.path)) }, {
+      intervalMs: 600_000,
+      watchDir: dirname(fixture.path),
+      watchPrefix: "ChatStorage.sqlite",
+    });
+    watcher.start();
+    // macOS replays file events from just before the watch began; let them settle first.
+    await new Promise((r) => setTimeout(r, 1_200));
+    const before = opened;
+    writeFileSync(join(dirname(fixture.path), "unrelated.txt"), "x");
+    await new Promise((r) => setTimeout(r, 700));
+    watcher.stop();
+    expect(opened).toBe(before);
   });
 });

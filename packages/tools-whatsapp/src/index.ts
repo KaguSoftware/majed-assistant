@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { promisify } from "node:util";
 import {
   defineDraftTool,
@@ -183,7 +184,11 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
   if ((options.startWatcher ?? true) && push && host.env("WHATSAPP_WATCHER") !== "off") {
     watcher = createWatcher(
       { reader: openReader, priority, push, cursor: fileCursorStore(host.dataDir), log: host.log },
-      options.intervalMs ?? DEFAULT_INTERVAL_MS,
+      {
+        intervalMs: options.intervalMs ?? DEFAULT_INTERVAL_MS,
+        watchDir: dirname(dbPath),
+        watchPrefix: basename(dbPath),
+      },
     );
     watcher.start();
   }

@@ -11,11 +11,18 @@ import { z } from "zod";
 
 export const PRIORITY_FILE = "whatsapp-priority.json";
 
-const ContactSchema = z.object({
-  name: z.string().min(1).max(100),
-  /** Any format with the country code: "+90 555 111 0002" or "905551110002". */
-  phone: z.string().min(6).max(30),
-});
+const ContactSchema = z
+  .object({
+    name: z.string().min(1).max(100),
+    /** Any format with the country code: "+90 555 111 0002" or "905551110002". */
+    phone: z.string().min(6).max(30).optional(),
+    /**
+     * WhatsApp now files many chats under an anonymous id ending in @lid, which
+     * does not contain the phone number. Put that id (or just its digits) here.
+     */
+    lid: z.string().min(6).max(60).optional(),
+  })
+  .refine((c) => c.phone || c.lid, { message: "each contact needs a phone or a lid" });
 const PriorityFileSchema = z.object({ contacts: z.array(ContactSchema).max(500) });
 
 export const digitsOf = (phone: string): string => phone.replace(/\D/g, "");
@@ -26,8 +33,9 @@ export interface PriorityList {
   readonly size: number;
 }
 
-export function priorityListOf(contacts: readonly { name: string; phone: string }[]): PriorityList {
-  const byNumber = new Map(contacts.map((c) => [digitsOf(c.phone), c.name]));
+export function priorityListOf(contacts: readonly { name: string; phone?: string | undefined; lid?: string | undefined }[]): PriorityList {
+  const byNumber = new Map<string, string>();
+  for (const c of contacts) for (const id of [c.phone, c.lid]) if (id && digitsOf(id)) byNumber.set(digitsOf(id), c.name);
   return {
     match: (senderNumber) => (senderNumber ? byNumber.get(digitsOf(senderNumber)) : undefined),
     size: byNumber.size,

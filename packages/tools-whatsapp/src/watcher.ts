@@ -7,7 +7,7 @@
  * does not repeat or miss pushes. It never reads, stores, logs or pushes
  * message text (the reader's watcher query does not even select it).
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Logger } from "@assistant/mcp-server";
 import { z } from "zod";
@@ -117,17 +117,36 @@ export interface Watcher {
   status(): WatcherStatus;
 }
 
-export function createWatcher(
-  deps: WatcherDeps,
-  intervalMs: number = DEFAULT_INTERVAL_MS,
-  now: () => number = Date.now,
-): Watcher {
+export interface WatcherOptions {
+  intervalMs?: number;
+  now?: () => number;
+  /**
+   * The folder holding ChatStorage.sqlite. WhatsApp writes new messages there,
+   * so a change triggers a check at once. The timer stays as a safety net.
+   */
+  watchDir?: string;
+  /** Only changes to files starting with this name count. */
+  watchPrefix?: string;
+}
+/** Waits for a burst of writes to settle before checking. */
+export const CHANGE_DEBOUNCE_MS = 300;
+
+export function createWatcher(deps: WatcherDeps, options: WatcherOptions = {}): Watcher {
+  const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
+  const now = options.now ?? Date.now;
   let timer: NodeJS.Timeout | undefined;
+  let fileWatcher: FSWatcher | undefined;
+  let debounce: NodeJS.Timeout | undefined;
   let running = false;
+  let again = false;
   let lastOkAt: number | undefined;
   let lastError: string | undefined;
-  const tick = async () => {
-    if (running) return;
+  const tick = async (): Promise<void> => {
+    // A change that lands mid-check is checked again straight after.
+    if (running) {
+      again = true;
+      return;
+    }
     running = true;
     try {
       await watchOnce(deps);
@@ -139,6 +158,10 @@ export function createWatcher(
     } finally {
       running = false;
     }
+    if (again) {
+      again = false;
+      await tick();
+    }
   };
   return {
     start() {
@@ -146,10 +169,28 @@ export function createWatcher(
       void tick();
       timer = setInterval(() => void tick(), intervalMs);
       timer.unref();
+      if (options.watchDir) {
+        const prefix = options.watchPrefix ?? "";
+        try {
+          fileWatcher = watch(options.watchDir, (_event, filename) => {
+            if (filename && !String(filename).startsWith(prefix)) return;
+            clearTimeout(debounce);
+            debounce = setTimeout(() => void tick(), CHANGE_DEBOUNCE_MS);
+            debounce.unref();
+          });
+          fileWatcher.on("error", () => deps.log.warn("whatsapp watcher: file watching stopped, using the timer only"));
+          fileWatcher.unref();
+        } catch {
+          deps.log.warn("whatsapp watcher: cannot watch the database folder, using the timer only");
+        }
+      }
     },
     stop() {
       if (timer) clearInterval(timer);
       timer = undefined;
+      clearTimeout(debounce);
+      fileWatcher?.close();
+      fileWatcher = undefined;
     },
     status: () => ({ running: timer !== undefined, lastOkAt, lastError }),
   };
