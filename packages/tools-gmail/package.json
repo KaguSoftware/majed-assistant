@@ -8,7 +8,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:safety": "vitest run safety",
+    "login": "tsx --env-file-if-exists=../../.env.local src/login-cli.ts"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",
