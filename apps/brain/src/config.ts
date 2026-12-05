@@ -1,0 +1,97 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+
+export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+
+const flag = z
+  .enum(["0", "1", "true", "false"])
+  .default("0")
+  .transform((v) => v === "1" || v === "true");
+
+const optional = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((v) => (v === "" ? undefined : v), schema.optional());
+
+/** Every setting the brain reads from the environment, by name. */
+const EnvSchema = z.object({
+  BRAIN_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  /** The MCP port is separate so the tunnel, which only maps BRAIN_PORT, can never reach it. */
+  BRAIN_MCP_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
+  BRAIN_DATA_DIR: optional(z.string().min(1)),
+  /** A long random token for calling the brain from this Mac (CLI, tests, local panel). */
+  BRAIN_LOCAL_TOKEN: optional(z.string().min(32, "BRAIN_LOCAL_TOKEN must be at least 32 characters")),
+  BRAIN_ENABLE_DUMMY_TOOLS: flag,
+  /** Majed's user id in the Kagu OS Supabase project. */
+  ASSISTANT_OWNER_USER_ID: optional(z.uuid()),
+  SYSTEM_PROMPT_PATH: optional(z.string().min(1)),
+
+  OLLAMA_HOST: z.url().default("http://127.0.0.1:11434"),
+  QWEN_MODEL: z.string().min(1).default("qwen3:8b"),
+  QWEN_NUM_CTX: z.coerce.number().int().min(2048).default(8192),
+
+  CLAUDE_BIN: z.string().min(1).default("claude"),
+  CLAUDE_MODEL: optional(z.string().min(1)),
+  /** Built-in Claude Code tools the assistant's Claude may use, comma-separated. Empty for none. */
+  CLAUDE_BUILTIN_TOOLS: z.string().default("WebSearch"),
+  CLAUDE_TIMEOUT_MS: z.coerce.number().int().min(10_000).default(300_000),
+  /** The daily limit on Claude: runs per day, and cost per day as reported by Claude Code. */
+  CLAUDE_DAILY_MAX_RUNS: z.coerce.number().int().min(0).default(20),
+  CLAUDE_DAILY_MAX_USD: z.coerce.number().min(0).default(5),
+
+  KAGUOS_SUPABASE_URL: optional(z.url()),
+  KAGUOS_SUPABASE_ANON_KEY: optional(z.string().min(1)),
+});
+
+export interface Config {
+  port: number;
+  mcpPort: number;
+  dataDir: string;
+  localToken: string | undefined;
+  enableDummyTools: boolean;
+  ownerUserId: string | undefined;
+  systemPromptPath: string;
+  ollamaHost: string;
+  qwenModel: string;
+  qwenNumCtx: number;
+  claude: {
+    bin: string;
+    model: string | undefined;
+    builtinTools: string[];
+    timeoutMs: number;
+    dailyMaxRuns: number;
+    dailyMaxUsd: number;
+  };
+  supabase: { url: string; anonKey: string } | undefined;
+}
+
+export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
+  const parsed = EnvSchema.safeParse(env);
+  if (!parsed.success) {
+    throw new Error(`Invalid brain configuration:\n${z.prettifyError(parsed.error)}`);
+  }
+  const e = parsed.data;
+  return {
+    port: e.BRAIN_PORT,
+    mcpPort: e.BRAIN_MCP_PORT,
+    dataDir: path.resolve(REPO_ROOT, e.BRAIN_DATA_DIR ?? "data"),
+    localToken: e.BRAIN_LOCAL_TOKEN,
+    enableDummyTools: e.BRAIN_ENABLE_DUMMY_TOOLS,
+    ownerUserId: e.ASSISTANT_OWNER_USER_ID,
+    systemPromptPath: path.resolve(REPO_ROOT, e.SYSTEM_PROMPT_PATH ?? "prompts/system.md"),
+    ollamaHost: e.OLLAMA_HOST.replace(/\/+$/, ""),
+    qwenModel: e.QWEN_MODEL,
+    qwenNumCtx: e.QWEN_NUM_CTX,
+    claude: {
+      bin: e.CLAUDE_BIN,
+      model: e.CLAUDE_MODEL,
+      builtinTools: e.CLAUDE_BUILTIN_TOOLS.split(",").map((t) => t.trim()).filter(Boolean),
+      timeoutMs: e.CLAUDE_TIMEOUT_MS,
+      dailyMaxRuns: e.CLAUDE_DAILY_MAX_RUNS,
+      dailyMaxUsd: e.CLAUDE_DAILY_MAX_USD,
+    },
+    supabase:
+      e.KAGUOS_SUPABASE_URL && e.KAGUOS_SUPABASE_ANON_KEY
+        ? { url: e.KAGUOS_SUPABASE_URL.replace(/\/+$/, ""), anonKey: e.KAGUOS_SUPABASE_ANON_KEY }
+        : undefined,
+  };
+}

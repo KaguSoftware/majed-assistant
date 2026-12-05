@@ -1,0 +1,33 @@
+{
+  "name": "brain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:safety": "vitest run safety",
+    "start": "tsx src/main.ts",
+    "doctor": "tsx src/doctor-cli.ts"
+  },
+  "dependencies": {
+    "@assistant/mcp-server": "workspace:*",
+    "@assistant/memory": "workspace:*",
+    "@assistant/tools-calendar": "workspace:*",
+    "@assistant/tools-code-tasks": "workspace:*",
+    "@assistant/tools-github": "workspace:*",
+    "@assistant/tools-gmail": "workspace:*",
+    "@assistant/tools-kaguos": "workspace:*",
+    "@assistant/tools-teams": "workspace:*",
+    "@assistant/tools-web": "workspace:*",
+    "@assistant/tools-whatsapp": "workspace:*",
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "hono": "^4.13.23",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}

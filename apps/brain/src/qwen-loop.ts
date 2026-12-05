@@ -1,0 +1,82 @@
+/** The agent loop on Qwen3 through Ollama. */
+import type { ToolContext, ToolGateway } from "@assistant/mcp-server";
+import type { OllamaClient, OllamaMessage, OllamaTool } from "./ollama.js";
+
+/** At most this many rounds of tool calls per message. In code, not in the prompt. */
+export const MAX_TOOL_ROUNDS = 8;
+
+export interface QwenTurnInput {
+  ollama: OllamaClient;
+  gateway: ToolGateway;
+  model: string;
+  numCtx: number;
+  systemPrompt: string;
+  /** Earlier turns of this conversation, oldest first. */
+  history: Array<{ request: string; answer: string }>;
+  message: string;
+  think: boolean;
+  ctx: ToolContext;
+  onDelta: (text: string) => void;
+}
+
+export interface QwenTurnResult {
+  answer: string;
+  toolRounds: number;
+  stopReason: "answered" | "step_cap";
+}
+
+export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult> {
+  const tools: OllamaTool[] = input.gateway.describeTools(input.ctx.caller).map((tool) => {
+    const { $schema: _unused, ...parameters } = tool.inputSchema;
+    return { type: "function", function: { name: tool.name, description: tool.description, parameters } };
+  });
+
+  const messages: OllamaMessage[] = [
+    { role: "system", content: input.systemPrompt },
+    ...input.history.flatMap((turn): OllamaMessage[] => [
+      { role: "user", content: turn.request },
+      { role: "assistant", content: turn.answer },
+    ]),
+    { role: "user", content: input.message },
+  ];
+
+  const chat = (withTools: boolean) =>
+    input.ollama.chat({
+      model: input.model,
+      messages,
+      ...(withTools ? { tools } : {}),
+      think: input.think,
+      numCtx: input.numCtx,
+      signal: input.ctx.signal,
+      onDelta: input.onDelta,
+    });
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const reply = await chat(true);
+    if (reply.toolCalls.length === 0) {
+      return { answer: clean(reply.content), toolRounds: round, stopReason: "answered" };
+    }
+    messages.push({
+      role: "assistant",
+      content: reply.content,
+      tool_calls: reply.toolCalls.map((call) => ({ function: call })),
+    });
+    for (const call of reply.toolCalls) {
+      const result = await input.gateway.call(call.name, call.arguments, input.ctx);
+      messages.push({ role: "tool", tool_name: call.name, content: input.gateway.render(result) });
+    }
+  }
+
+  // Out of rounds: one last call with no tools, so the model has to answer.
+  messages.push({
+    role: "user",
+    content: "You have used all your tool calls for this message. Answer now with what you have, and say what is missing.",
+  });
+  const final = await chat(false);
+  return { answer: clean(final.content), toolRounds: MAX_TOOL_ROUNDS, stopReason: "step_cap" };
+}
+
+function clean(content: string): string {
+  const text = content.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  return text || "I couldn't put an answer together. Try again, or start your message with \"ask Claude\".";
+}

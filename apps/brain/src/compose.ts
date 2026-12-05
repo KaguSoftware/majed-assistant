@@ -1,0 +1,74 @@
+/** Builds the brain from its config. Shared by the service and `pnpm doctor`. */
+import path from "node:path";
+import type { HostServices, ToolPackage } from "@assistant/mcp-server";
+import { anyOf, localTokenAuthenticator, supabaseAuthenticator, type Authenticator } from "./auth.js";
+import { Brain } from "./brain.js";
+import { createClaudeCode } from "./claude-code.js";
+import { CloudLog, supabaseCloudLog } from "./cloud-log.js";
+import type { Config } from "./config.js";
+import { coreChecks, packageChecks, runDoctor, type NamedResult } from "./doctor.js";
+import { createHost } from "./host.js";
+import { LocalStore } from "./local-store.js";
+import { McpRuns } from "./mcp-http.js";
+import { createOllamaClient } from "./ollama.js";
+import { loadSystemPrompt } from "./prompt.js";
+import { loadToolPackages } from "./tool-packages.js";
+import { ClaudeBudget } from "./usage.js";
+
+export async function composeDoctor(
+  config: Config,
+  env: Record<string, string | undefined>,
+): Promise<{ host: HostServices; packages: ToolPackage[]; promptText: string; check: () => Promise<NamedResult[]> }> {
+  const host = createHost({ env, dataDir: config.dataDir, supabase: config.supabase });
+  const packages = await loadToolPackages(host, { dummy: config.enableDummyTools });
+  const prompt = await loadSystemPrompt(config.systemPromptPath);
+  const checks = [
+    ...coreChecks({
+      config,
+      ollama: createOllamaClient({ host: config.ollamaHost }),
+      secrets: host.secrets,
+      promptFromFile: prompt.fromFile,
+    }),
+    ...packageChecks(packages),
+  ];
+  return { host, packages, promptText: prompt.prompt, check: () => runDoctor(checks) };
+}
+
+/** Fails closed: without a way to tell who is calling, the brain does not start. */
+export function buildAuthenticator(config: Config): Authenticator {
+  if (!config.ownerUserId) {
+    throw new Error("ASSISTANT_OWNER_USER_ID is not set. The brain will not start without knowing who its owner is.");
+  }
+  const ways: Authenticator[] = [];
+  if (config.localToken) ways.push(localTokenAuthenticator(config.localToken, config.ownerUserId));
+  if (config.supabase) ways.push(supabaseAuthenticator({ ...config.supabase, ownerUserId: config.ownerUserId }));
+  if (ways.length === 0) {
+    throw new Error("No way to sign in is configured. Set BRAIN_LOCAL_TOKEN or the Kagu OS Supabase settings.");
+  }
+  return anyOf(...ways);
+}
+
+export async function composeBrain(config: Config, env: Record<string, string | undefined>) {
+  const auth = buildAuthenticator(config);
+  const { host, packages, promptText, check } = await composeDoctor(config, env);
+  const store = new LocalStore(path.join(config.dataDir, "assistant.sqlite"));
+  const cloud = new CloudLog(
+    store,
+    config.supabase ? supabaseCloudLog({ ...config.supabase, kaguos: host.kaguos }) : undefined,
+  );
+  const mcpRuns = new McpRuns();
+  const brain = new Brain({
+    packages,
+    store,
+    cloud,
+    ollama: createOllamaClient({ host: config.ollamaHost }),
+    claude: createClaudeCode(config.claude),
+    budget: new ClaudeBudget(store, { maxRuns: config.claude.dailyMaxRuns, maxUsd: config.claude.dailyMaxUsd }),
+    mcpRuns,
+    mcpUrl: `http://127.0.0.1:${config.mcpPort}/mcp`,
+    systemPrompt: promptText,
+    qwenModel: config.qwenModel,
+    qwenNumCtx: config.qwenNumCtx,
+  });
+  return { brain, auth, mcpRuns, cloud, store, host, check };
+}

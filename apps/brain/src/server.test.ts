@@ -1,0 +1,292 @@
+import { describe, expect, it } from "vitest";
+import {
+  ApiErrorSchema,
+  ConversationResponseSchema,
+  DraftListResponseSchema,
+  DraftResponseSchema,
+  StatusResponseSchema,
+} from "./api.js";
+import { ADMIN_TOKEN, OWNER, testBrain } from "./testing/fakes.js";
+
+describe("brain api: end to end with the dummy tool", () => {
+  it("dummy tool: read, draft, approve and run through the HTTP API on Qwen", async () => {
+    const t = testBrain({
+      ollama: [
+        // Turn 1: read the notebook.
+        { toolCalls: [{ name: "dummy_list_notes", arguments: {} }] },
+        { content: "Your notebook is empty." },
+        // Turn 2: draft a note.
+        { toolCalls: [{ name: "dummy_add_note", arguments: { text: "buy milk" } }] },
+        { content: "I drafted the note. It is waiting for your approval." },
+        // Turn 3: read again.
+        { toolCalls: [{ name: "dummy_list_notes", arguments: {} }] },
+        { content: "You have one note: buy milk." },
+      ],
+    });
+
+    // 1. Read.
+    const read = await t.chat("what's in my dummy notebook?");
+    expect(read.events.map((e) => e.type)).toEqual(["turn.started", "tool.call", "text.delta", "turn.finished"]);
+    expect(read.finished).toMatchObject({ model: "qwen", answer: "Your notebook is empty.", stopReason: "answered", toolCalls: 1 });
+    const conversationId = read.finished?.conversationId;
+
+    // 2. Draft: the note is not added yet.
+    const drafted = await t.chat("add a note: buy milk", { conversationId: conversationId! });
+    expect(drafted.events.map((e) => e.type)).toEqual([
+      "turn.started",
+      "draft.created",
+      "tool.call",
+      "text.delta",
+      "turn.finished",
+    ]);
+    const draft = drafted.drafts[0]!;
+    expect(draft).toMatchObject({ tool: "dummy_add_note", status: "pending", payload: { text: "buy milk" } });
+    expect(t.notes).toEqual([]);
+
+    // 3. The draft is in the approvals inbox.
+    const inbox = await t.call("GET", "/v1/drafts?status=pending");
+    expect(DraftListResponseSchema.parse(inbox.json).drafts.map((d) => d.id)).toEqual([draft.id]);
+
+    // 4. Approve: now it runs.
+    const approved = await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
+    expect(approved.status).toBe(200);
+    expect(DraftResponseSchema.parse(approved.json).draft).toMatchObject({
+      status: "executed",
+      result: { note: { id: 1, text: "buy milk" } },
+      decidedBy: OWNER.userId,
+    });
+    expect(t.notes).toEqual([{ id: 1, text: "buy milk" }]);
+
+    // 5. Read again: the model sees the new note.
+    const after = await t.chat("what's in it now?", { conversationId: conversationId! });
+    expect(after.finished?.answer).toBe("You have one note: buy milk.");
+    const toolResult = t.ollama.requests.at(-1)?.messages.find((m) => m.role === "tool");
+    expect(toolResult?.content).toBe('{"notes":[{"id":1,"text":"buy milk"}]}');
+    expect((await t.call("GET", "/v1/drafts?status=pending")).json.drafts).toEqual([]);
+  });
+
+  it("dummy tool: read, draft, approve and run through Claude Code and the MCP endpoint", async () => {
+    const t = testBrain({
+      claude: [
+        {
+          calls: [{ name: "dummy_list_notes" }, { name: "dummy_add_note", arguments: { text: "call Parsa" } }],
+          answer: "Drafted. It is waiting for your approval.",
+          costUsd: 0.02,
+        },
+      ],
+    });
+    const turn = await t.chat("ask Claude to add a note: call Parsa");
+    expect(turn.events.map((e) => e.type)).toEqual([
+      "turn.started",
+      "tool.call",
+      "draft.created",
+      "tool.call",
+      "text.delta",
+      "turn.finished",
+    ]);
+    expect(turn.events[0]).toMatchObject({ model: "claude", reason: "asked" });
+    expect(turn.finished).toMatchObject({ model: "claude", stopReason: "answered", toolCalls: 2, costUsd: 0.02 });
+    expect(t.claude.runs[0]?.prompt).toBe("to add a note: call Parsa");
+    expect(t.claude.listed[0]).toEqual(["dummy_list_notes", "dummy_add_note", "mail_read_inbox", "mail_send"]);
+    expect(t.notes).toEqual([]);
+
+    const draft = turn.drafts[0]!;
+    expect(draft.createdBy.model).toBe("claude");
+    await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
+    expect(t.notes).toEqual([{ id: 1, text: "call Parsa" }]);
+  });
+});
+
+describe("brain api: chat", () => {
+  it("chat: every answer names the model that wrote it", async () => {
+    const t = testBrain({ ollama: [{ content: "hi" }], claude: [{ answer: "hello" }] });
+    expect((await t.chat("hello")).finished?.model).toBe("qwen");
+    expect((await t.chat("ask Claude hello")).finished?.model).toBe("claude");
+  });
+
+  it("chat: keeps the conversation going with earlier turns as context", async () => {
+    const t = testBrain({ ollama: [{ content: "Nothing on Thursday." }, { content: "Friday is free too." }] });
+    const first = await t.chat("what's on Thursday?");
+    await t.chat("and Friday?", { conversationId: first.finished!.conversationId });
+    expect(t.ollama.requests[1]?.messages.map((m) => m.content)).toEqual([
+      "You are a test assistant.",
+      "what's on Thursday?",
+      "Nothing on Thursday.",
+      "and Friday?",
+    ]);
+  });
+
+  it("chat: when Ollama is down the turn ends with a plain explanation", async () => {
+    const t = testBrain({ ollama: [] });
+    const turn = await t.chat("hello");
+    expect(turn.finished).toMatchObject({ stopReason: "error", model: "qwen" });
+    expect(turn.finished?.answer).toContain("Something went wrong");
+  });
+
+  it("chat: an empty or oversized message is refused with invalid_request", async () => {
+    const t = testBrain();
+    for (const message of ["", "   ", "x".repeat(20_001)]) {
+      const { response } = await t.chat(message);
+      expect(response.status).toBe(400);
+      expect(ApiErrorSchema.parse(await response.json()).error.code).toBe("invalid_request");
+    }
+  });
+
+  it("chat: a conversation cannot be continued by a different user", async () => {
+    const t = testBrain({ ollama: [{ content: "hi" }] });
+    const mine = await t.chat("hello");
+    const { response } = await t.chat("let me in", { conversationId: mine.finished!.conversationId, token: ADMIN_TOKEN });
+    expect(response.status).toBe(403);
+  });
+
+  it("conversations: returns the turns to their owner and hides them from others", async () => {
+    const t = testBrain({ ollama: [{ content: "hi there" }] });
+    const turn = await t.chat("hello");
+    const id = turn.finished!.conversationId;
+    const mine = await t.call("GET", `/v1/conversations/${id}`);
+    expect(ConversationResponseSchema.parse(mine.json).turns).toMatchObject([
+      { request: "hello", answer: "hi there", model: "qwen", stopReason: "answered" },
+    ]);
+    expect((await t.call("GET", `/v1/conversations/${id}`, undefined, ADMIN_TOKEN)).status).toBe(404);
+  });
+
+  it("feedback: a thumbs up or down is saved for the caller's own turn only", async () => {
+    const t = testBrain({ ollama: [{ content: "hi" }] });
+    const turn = await t.chat("hello");
+    const path = `/v1/turns/${turn.finished!.turnId}/feedback`;
+    expect((await t.call("POST", path, { rating: "down", note: "too long" })).json).toEqual({ ok: true });
+    expect((await t.call("POST", path, { rating: "sideways" })).status).toBe(400);
+    expect((await t.call("POST", path, { rating: "up" }, ADMIN_TOKEN)).status).toBe(404);
+    expect(t.cloudRows.filter((r) => r.kind === "feedback").map((r) => [r.meta["rating"], r.text])).toEqual([
+      ["down", "too long"],
+    ]);
+  });
+});
+
+describe("brain api: who may call", () => {
+  it("auth: a request with no token is refused", async () => {
+    const t = testBrain();
+    for (const path of ["/v1/status", "/v1/drafts", "/v1/conversations/x"]) {
+      const response = await t.api.request(path);
+      expect(response.status, path).toBe(401);
+    }
+    expect((await t.api.request("/v1/chat", { method: "POST", body: "{}" })).status).toBe(401);
+  });
+
+  it("auth: a wrong token is refused", async () => {
+    const t = testBrain();
+    expect((await t.call("GET", "/v1/status", undefined, "wrong-token")).status).toBe(401);
+  });
+
+  it("auth: /health answers without a token and says nothing else", async () => {
+    const t = testBrain();
+    const response = await t.api.request("/health");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
+  it("auth: another admin cannot list, read, approve, edit or cancel drafts", async () => {
+    const t = testBrain({ ollama: [{ toolCalls: [{ name: "dummy_add_note", arguments: { text: "x" } }] }, { content: "ok" }] });
+    const draft = (await t.chat("add note")).drafts[0]!;
+    const asAdmin = (method: string, path: string, body?: unknown) => t.call(method, path, body, ADMIN_TOKEN);
+    expect((await asAdmin("GET", "/v1/drafts")).status).toBe(403);
+    expect((await asAdmin("GET", `/v1/drafts/${draft.id}`)).status).toBe(403);
+    expect((await asAdmin("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash })).status).toBe(403);
+    expect((await asAdmin("POST", `/v1/drafts/${draft.id}/edit`, { payload: { text: "y" } })).status).toBe(403);
+    expect((await asAdmin("POST", `/v1/drafts/${draft.id}/cancel`, {})).status).toBe(403);
+    expect(t.notes).toEqual([]);
+  });
+
+  it("auth: another admin can chat but is only offered admin tools", async () => {
+    const t = testBrain({ ollama: [{ content: "hi" }] });
+    const turn = await t.chat("hello", { token: ADMIN_TOKEN });
+    expect(turn.finished?.stopReason).toBe("answered");
+    expect(t.ollama.requests[0]?.tools?.map((tool) => tool.function.name)).toEqual(["dummy_list_notes", "dummy_add_note"]);
+  });
+});
+
+describe("brain api: drafts", () => {
+  async function withDraft() {
+    const t = testBrain({ ollama: [{ toolCalls: [{ name: "dummy_add_note", arguments: { text: "first" } }] }, { content: "ok" }] });
+    const draft = (await t.chat("add note")).drafts[0]!;
+    return { t, draft };
+  }
+
+  it("drafts: edit changes what will run and approval needs the new hash", async () => {
+    const { t, draft } = await withDraft();
+    const edited = await t.call("POST", `/v1/drafts/${draft.id}/edit`, { payload: { text: "second" } });
+    expect(edited.json.draft).toMatchObject({ payload: { text: "second" }, originalPayload: { text: "first" }, status: "pending" });
+    const stale = await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
+    expect([stale.status, stale.json.error.code]).toEqual([409, "stale"]);
+    expect(t.notes).toEqual([]);
+    await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: edited.json.draft.payloadHash });
+    expect(t.notes).toEqual([{ id: 1, text: "second" }]);
+  });
+
+  it("drafts: an edit that breaks the tool's schema is refused with 422", async () => {
+    const { t, draft } = await withDraft();
+    const bad = await t.call("POST", `/v1/drafts/${draft.id}/edit`, { payload: { text: "" } });
+    expect([bad.status, bad.json.error.code]).toEqual([422, "invalid_payload"]);
+  });
+
+  it("drafts: cancel is final", async () => {
+    const { t, draft } = await withDraft();
+    const cancelled = await t.call("POST", `/v1/drafts/${draft.id}/cancel`, { reason: "changed my mind" });
+    expect(cancelled.json.draft).toMatchObject({ status: "cancelled", cancelReason: "changed my mind" });
+    const again = await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
+    expect([again.status, again.json.error.code]).toEqual([409, "not_pending"]);
+    expect(t.notes).toEqual([]);
+  });
+
+  it("drafts: approving without the payload hash is refused", async () => {
+    const { t, draft } = await withDraft();
+    expect((await t.call("POST", `/v1/drafts/${draft.id}/approve`, {})).status).toBe(400);
+    expect(t.notes).toEqual([]);
+  });
+
+  it("drafts: an unknown id is 404", async () => {
+    const { t } = await withDraft();
+    const missing = "00000000-0000-4000-8000-000000000000";
+    expect((await t.call("GET", `/v1/drafts/${missing}`)).status).toBe(404);
+    expect((await t.call("POST", `/v1/drafts/${missing}/approve`, { payloadHash: "0".repeat(64) })).status).toBe(404);
+  });
+
+  it("drafts: edits, approvals and rejections are kept locally for later training pairs", async () => {
+    const { t, draft } = await withDraft();
+    await t.call("POST", `/v1/drafts/${draft.id}/edit`, { payload: { text: "second" } });
+    await t.call("POST", `/v1/drafts/${draft.id}/cancel`, {});
+    expect(t.cloudRows.filter((r) => r.kind.startsWith("draft_")).map((r) => r.kind)).toEqual([
+      "draft_created",
+      "draft_edited",
+      "draft_cancelled",
+    ]);
+  });
+});
+
+describe("brain api: status", () => {
+  it("status: shows the caller's role, tools, Claude usage and pending drafts", async () => {
+    const t = testBrain({ claude: [{ answer: "hi", costUsd: 0.25 }] });
+    await t.chat("ask Claude hi");
+    const owner = StatusResponseSchema.parse((await t.call("GET", "/v1/status")).json);
+    expect(owner).toMatchObject({
+      apiVersion: 1,
+      contractVersion: 1,
+      role: "owner",
+      claude: { allowed: true, runs: 1, maxRuns: 20, costUsd: 0.25, maxUsd: 5 },
+      health: null,
+      pendingDrafts: 0,
+    });
+    expect(owner.tools).toContainEqual({ name: "mail_send", kind: "draft" });
+
+    const admin = StatusResponseSchema.parse((await t.call("GET", "/v1/status", undefined, ADMIN_TOKEN)).json);
+    expect(admin.role).toBe("admin");
+    expect(admin.pendingDrafts).toBeNull();
+    expect(admin.tools.map((tool) => tool.name)).toEqual(["dummy_list_notes", "dummy_add_note"]);
+  });
+
+  it("api: an unknown route is a JSON 404", async () => {
+    const t = testBrain();
+    const missing = await t.call("GET", "/v1/nope");
+    expect([missing.status, missing.json.error.code]).toEqual([404, "not_found"]);
+  });
+});

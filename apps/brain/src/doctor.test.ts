@@ -1,0 +1,213 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { DoctorCheck, ToolPackage } from "@assistant/mcp-server";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { loadConfig, type Config } from "./config.js";
+import { coreChecks, formatDoctor, packageChecks, runDoctor, type DoctorDeps, type NamedResult } from "./doctor.js";
+import { KAGUOS_REFRESH_TOKEN } from "./host.js";
+import { OllamaError } from "./ollama.js";
+import { fakeOllama } from "./testing/fakes.js";
+
+let dataDir: string;
+beforeAll(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), "doctor-test-"));
+});
+afterAll(async () => {
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+const OWNER_ID = "11111111-1111-4111-8111-111111111111";
+
+function config(env: Record<string, string> = {}): Config {
+  return loadConfig({
+    BRAIN_DATA_DIR: dataDir,
+    ASSISTANT_OWNER_USER_ID: OWNER_ID,
+    BRAIN_LOCAL_TOKEN: "t".repeat(32),
+    ...env,
+  });
+}
+
+async function check(overrides: Partial<DoctorDeps> = {}, env: Record<string, string> = {}): Promise<Record<string, NamedResult>> {
+  const results = await runDoctor(
+    coreChecks({
+      config: config(env),
+      ollama: fakeOllama([], ["qwen3:8b", "bge-m3:latest"]),
+      secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
+      run: async (_bin, args) => (args[0] === "--version" ? "2.1.328 (Claude Code)\n" : JSON.stringify({ loggedIn: true })),
+      fetch: async () => new Response("{}", { status: 200 }),
+      promptFromFile: true,
+      nodeVersion: "24.11.1",
+      ...overrides,
+    }),
+  );
+  return Object.fromEntries(results.map((r) => [r.name, r]));
+}
+
+const SUPABASE = { KAGUOS_SUPABASE_URL: "https://kagu.supabase.test", KAGUOS_SUPABASE_ANON_KEY: "anon" };
+
+describe("doctor", () => {
+  it("doctor: everything healthy shows OK for the core dependencies", async () => {
+    const r = await check();
+    expect(Object.values(r).map((x) => [x.name, x.status])).toEqual([
+      ["node", "ok"],
+      ["brain auth", "ok"],
+      ["local data", "ok"],
+      ["system prompt", "ok"],
+      ["ollama", "ok"],
+      ["claude code", "ok"],
+      ["supabase", "skip"],
+      ["kagu os session", "skip"],
+    ]);
+    expect(r["ollama"]?.detail).toBe("running, qwen3:8b is pulled");
+    expect(r["claude code"]?.detail).toBe("2.1.328 (Claude Code), signed in");
+  });
+
+  it("doctor: Ollama not running is a failure with the fix", async () => {
+    const down = fakeOllama([]);
+    down.listModels = async () => {
+      throw new OllamaError("Ollama is not reachable at http://127.0.0.1:11434. Is it running?", "unreachable");
+    };
+    const r = await check({ ollama: down });
+    expect(r["ollama"]).toMatchObject({
+      status: "fail",
+      detail: "Ollama is not reachable at http://127.0.0.1:11434. Is it running?",
+      fix: "install Ollama from ollama.com and start it",
+    });
+  });
+
+  it("doctor: Ollama running without the Qwen model says which model to pull", async () => {
+    const r = await check({ ollama: fakeOllama([], ["llama3.1:8b"]) });
+    expect(r["ollama"]).toMatchObject({ status: "fail", detail: "running, but qwen3:8b is not pulled", fix: "run: ollama pull qwen3:8b" });
+  });
+
+  it("doctor: Claude Code signed out is a failure", async () => {
+    const r = await check({ run: async (_b, args) => (args[0] === "--version" ? "2.1.328\n" : JSON.stringify({ loggedIn: false })) });
+    expect(r["claude code"]).toMatchObject({ status: "fail", detail: "2.1.328, not signed in", fix: "run: claude auth login" });
+  });
+
+  it("doctor: Claude Code missing is a failure", async () => {
+    const r = await check({
+      run: async () => {
+        throw new Error("ENOENT");
+      },
+    });
+    expect(r["claude code"]).toMatchObject({ status: "fail", detail: '"claude" did not run' });
+  });
+
+  it("doctor: an old Node version is a failure", async () => {
+    expect((await check({ nodeVersion: "22.12.0" }))["node"]?.status).toBe("fail");
+    expect((await check({ nodeVersion: "22.13.0" }))["node"]?.status).toBe("ok");
+  });
+
+  it("doctor: a missing system prompt is a note, not a failure", async () => {
+    expect((await check({ promptFromFile: false }))["system prompt"]).toMatchObject({ status: "skip" });
+  });
+
+  it("doctor: a data folder that cannot be written is a failure", async () => {
+    const r = await check({}, { BRAIN_DATA_DIR: "/dev/null/nope" });
+    expect(r["local data"]?.status).toBe("fail");
+  });
+
+  it("doctor: with Supabase configured it checks reachability and the saved session", async () => {
+    const signedOut = await check({}, SUPABASE);
+    expect(signedOut["supabase"]).toMatchObject({ status: "ok", detail: "reachable" });
+    expect(signedOut["kagu os session"]).toMatchObject({ status: "fail", detail: "no session in the Keychain" });
+
+    const signedIn = await check(
+      { secrets: { get: async (n) => (n === KAGUOS_REFRESH_TOKEN ? "r" : undefined), set: async () => {}, delete: async () => {} } },
+      SUPABASE,
+    );
+    expect(signedIn["kagu os session"]?.status).toBe("ok");
+  });
+
+  it("doctor: Supabase unreachable is a failure", async () => {
+    const r = await check(
+      {
+        fetch: async () => {
+          throw new TypeError("fetch failed");
+        },
+      },
+      SUPABASE,
+    );
+    expect(r["supabase"]).toMatchObject({ status: "fail", detail: "not reachable" });
+  });
+
+  it("doctor: includes each tool package's own checks, prefixed with the package name", async () => {
+    const whatsappOpen: DoctorCheck = { name: "desktop app", run: async () => ({ status: "fail", detail: "WhatsApp desktop is closed", fix: "open WhatsApp" }) };
+    const packages: ToolPackage[] = [
+      { name: "whatsapp", tools: [], doctor: [whatsappOpen] },
+      { name: "calendar", tools: [] },
+    ];
+    expect(await runDoctor(packageChecks(packages))).toEqual([
+      { name: "whatsapp: desktop app", status: "fail", detail: "WhatsApp desktop is closed", fix: "open WhatsApp" },
+    ]);
+  });
+
+  it("doctor: a check that crashes or returns nonsense is a failure, not a crash", async () => {
+    const results = await runDoctor([
+      {
+        name: "boom",
+        run: async () => {
+          throw new Error("kaboom");
+        },
+      },
+      { name: "nonsense", run: async () => ({ status: "great" }) as never },
+    ]);
+    expect(results).toEqual([
+      { name: "boom", status: "fail", detail: "the check crashed: kaboom" },
+      { name: "nonsense", status: "fail", detail: "the check returned an invalid result" },
+    ]);
+  });
+
+  it("doctor: prints one aligned line per dependency, with the fix for failures", () => {
+    const text = formatDoctor([
+      { name: "ollama", status: "ok", detail: "running, qwen3:8b is pulled" },
+      { name: "claude code", status: "fail", detail: "not signed in", fix: "run: claude auth login" },
+      { name: "supabase", status: "skip", detail: "not configured" },
+    ]);
+    expect(text).toBe(
+      [
+        "OK    ollama       running, qwen3:8b is pulled",
+        "FAIL  claude code  not signed in  ->  run: claude auth login",
+        "SKIP  supabase     not configured",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("config", () => {
+  it("config: has working defaults", () => {
+    const c = loadConfig({});
+    expect(c).toMatchObject({
+      port: 8787,
+      mcpPort: 8788,
+      ollamaHost: "http://127.0.0.1:11434",
+      qwenModel: "qwen3:8b",
+      enableDummyTools: false,
+      localToken: undefined,
+      supabase: undefined,
+      claude: { bin: "claude", builtinTools: ["WebSearch"], dailyMaxRuns: 20, dailyMaxUsd: 5 },
+    });
+    expect(c.dataDir.endsWith("/data")).toBe(true);
+    expect(c.systemPromptPath.endsWith("/prompts/system.md")).toBe(true);
+  });
+
+  it("config: empty values in .env count as not set", () => {
+    expect(loadConfig({ KAGUOS_SUPABASE_URL: "", KAGUOS_SUPABASE_ANON_KEY: "", BRAIN_LOCAL_TOKEN: "" }).supabase).toBeUndefined();
+  });
+
+  it("config: a short local token is refused", () => {
+    expect(() => loadConfig({ BRAIN_LOCAL_TOKEN: "short" })).toThrow(/BRAIN_LOCAL_TOKEN must be at least 32 characters/);
+  });
+
+  it("config: a bad port or owner id is refused with the variable's name", () => {
+    expect(() => loadConfig({ BRAIN_PORT: "abc" })).toThrow(/BRAIN_PORT/);
+    expect(() => loadConfig({ ASSISTANT_OWNER_USER_ID: "majed" })).toThrow(/ASSISTANT_OWNER_USER_ID/);
+  });
+
+  it("config: Claude's built-in tools can be turned off entirely", () => {
+    expect(loadConfig({ CLAUDE_BUILTIN_TOOLS: "" }).claude.builtinTools).toEqual([]);
+    expect(loadConfig({ CLAUDE_BUILTIN_TOOLS: "WebSearch, WebFetch" }).claude.builtinTools).toEqual(["WebSearch", "WebFetch"]);
+  });
+});

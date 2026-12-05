@@ -1,0 +1,180 @@
+/** The brain's HTTP API. Shapes are in api.ts. */
+import { ApprovalError, CONTRACT_VERSION, type ApprovalErrorCode, type Caller } from "@assistant/mcp-server";
+import { Hono, type Context } from "hono";
+import { streamSSE } from "hono/streaming";
+import { z } from "zod";
+import {
+  API_VERSION,
+  ApproveRequestSchema,
+  CancelRequestSchema,
+  ChatRequestSchema,
+  DraftListQuerySchema,
+  EditRequestSchema,
+  FeedbackRequestSchema,
+  StopReasonSchema,
+  type ApiErrorCode,
+  type ChatEvent,
+  type ConversationResponse,
+  type StatusResponse,
+} from "./api.js";
+import { bearerToken, type Authenticator } from "./auth.js";
+import type { Brain } from "./brain.js";
+import { ConversationOwnerError } from "./local-store.js";
+
+type Env = { Variables: { caller: Caller } };
+type Status = 400 | 401 | 403 | 404 | 409 | 410 | 422 | 500;
+
+const fail = (c: Context, status: Status, code: ApiErrorCode, message: string) =>
+  c.json({ error: { code, message } }, status);
+
+const APPROVAL_STATUS: Record<ApprovalErrorCode, Status> = {
+  forbidden: 403,
+  not_found: 404,
+  not_pending: 409,
+  stale: 409,
+  expired: 410,
+  invalid_payload: 422,
+};
+
+export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
+  const app = new Hono<Env>();
+
+  app.get("/health", (c) => c.json({ ok: true }));
+
+  // Everything under /v1 needs a caller. No token, no admin, no answer.
+  app.use("/v1/*", async (c, next) => {
+    const token = bearerToken(c.req.header("authorization"));
+    const caller = token ? await auth.authenticate(token) : undefined;
+    if (!caller) return fail(c, 401, "unauthorized", "Sign in to Kagu OS as an admin.");
+    c.set("caller", caller);
+    return next();
+  });
+
+  const ownerOnly = (c: Context<Env>) =>
+    c.get("caller").role === "owner" ? undefined : fail(c, 403, "forbidden", "Only Majed can see and decide on drafts.");
+
+  async function body<T extends z.ZodType>(c: Context<Env>, schema: T): Promise<z.infer<T> | Response> {
+    const parsed = schema.safeParse(await c.req.json().catch(() => undefined));
+    return parsed.success ? parsed.data : fail(c, 400, "invalid_request", z.prettifyError(parsed.error));
+  }
+
+  // ── Chat ──────────────────────────────────────────────────────────────────
+
+  app.post("/v1/chat", async (c) => {
+    const request = await body(c, ChatRequestSchema);
+    if (request instanceof Response) return request;
+    const caller = c.get("caller");
+    let conversationId: string;
+    try {
+      conversationId = brain.openConversation(caller, request.conversationId);
+    } catch (error) {
+      if (error instanceof ConversationOwnerError) return fail(c, 403, "forbidden", error.message);
+      throw error;
+    }
+
+    return streamSSE(c, async (stream) => {
+      const abort = new AbortController();
+      stream.onAbort(() => abort.abort());
+      // Events are emitted synchronously; writes are queued so they keep their order.
+      let queue: Promise<unknown> = Promise.resolve();
+      const emit = (event: ChatEvent): void => {
+        queue = queue.then(() => stream.writeSSE({ event: event.type, data: JSON.stringify(event) })).catch(() => {});
+      };
+      await brain.runTurn(caller, conversationId, request, emit, abort.signal);
+      await queue;
+    });
+  });
+
+  app.get("/v1/conversations/:id", (c) => {
+    const turns = brain.conversation(c.get("caller"), c.req.param("id"));
+    if (!turns) return fail(c, 404, "not_found", "There is no such conversation.");
+    const response: ConversationResponse = {
+      conversationId: c.req.param("id"),
+      turns: turns.map((t) => ({
+        turnId: t.id,
+        createdAt: t.createdAt,
+        model: t.model,
+        request: t.request,
+        answer: t.answer ?? "",
+        stopReason: StopReasonSchema.catch("error").parse(t.stopReason),
+      })),
+    };
+    return c.json(response);
+  });
+
+  app.post("/v1/turns/:id/feedback", async (c) => {
+    const request = await body(c, FeedbackRequestSchema);
+    if (request instanceof Response) return request;
+    const saved = brain.addFeedback(c.get("caller"), c.req.param("id"), request.rating, request.note);
+    return saved ? c.json({ ok: true }) : fail(c, 404, "not_found", "There is no such turn.");
+  });
+
+  // ── Drafts: the approvals inbox ───────────────────────────────────────────
+
+  app.get("/v1/drafts", async (c) => {
+    const denied = ownerOnly(c);
+    if (denied) return denied;
+    const query = DraftListQuerySchema.safeParse(c.req.query());
+    if (!query.success) return fail(c, 400, "invalid_request", z.prettifyError(query.error));
+    return c.json({ drafts: await brain.gateway.listDrafts(query.data.status ? { status: query.data.status } : undefined) });
+  });
+
+  app.get("/v1/drafts/:id", async (c) => {
+    const denied = ownerOnly(c);
+    if (denied) return denied;
+    const draft = await brain.gateway.getDraft(c.req.param("id"));
+    return draft ? c.json({ draft }) : fail(c, 404, "not_found", "There is no draft with that id.");
+  });
+
+  async function decide(c: Context<Env>, action: () => Promise<unknown>): Promise<Response> {
+    try {
+      return c.json({ draft: await action() });
+    } catch (error) {
+      if (error instanceof ApprovalError) return fail(c, APPROVAL_STATUS[error.code], error.code, error.message);
+      throw error;
+    }
+  }
+
+  app.post("/v1/drafts/:id/approve", async (c) => {
+    const request = await body(c, ApproveRequestSchema);
+    if (request instanceof Response) return request;
+    return decide(c, () => brain.gateway.approve(c.req.param("id"), c.get("caller"), request.payloadHash));
+  });
+
+  app.post("/v1/drafts/:id/edit", async (c) => {
+    const request = await body(c, EditRequestSchema);
+    if (request instanceof Response) return request;
+    return decide(c, () => brain.gateway.edit(c.req.param("id"), c.get("caller"), request.payload));
+  });
+
+  app.post("/v1/drafts/:id/cancel", async (c) => {
+    const request = await body(c, CancelRequestSchema);
+    if (request instanceof Response) return request;
+    return decide(c, () => brain.gateway.cancel(c.req.param("id"), c.get("caller"), request.reason));
+  });
+
+  // ── Status ────────────────────────────────────────────────────────────────
+
+  app.get("/v1/status", async (c) => {
+    const caller = c.get("caller");
+    const { allowed, runs, maxRuns, costUsd, maxUsd } = brain.claudeBudget();
+    const response: StatusResponse = {
+      apiVersion: API_VERSION,
+      contractVersion: CONTRACT_VERSION,
+      role: caller.role,
+      tools: brain.gateway.describeTools(caller).map((t) => ({ name: t.name, kind: t.kind })),
+      claude: { allowed, runs, maxRuns, costUsd, maxUsd },
+      health: brain.health,
+      pendingDrafts: caller.role === "owner" ? (await brain.gateway.listDrafts({ status: "pending" })).length : null,
+    };
+    return c.json(response);
+  });
+
+  app.notFound((c) => fail(c, 404, "not_found", "No such route."));
+  app.onError((error, c) => {
+    console.error("brain api error:", error instanceof Error ? error.message : error);
+    return fail(c, 500, "internal", "The brain hit an unexpected error.");
+  });
+
+  return app;
+}

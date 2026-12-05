@@ -1,0 +1,126 @@
+import { createDummyPackage, InMemoryDraftStore, ToolGateway, type DummyNote, type ToolContext } from "@assistant/mcp-server";
+import { describe, expect, it } from "vitest";
+import { MAX_TOOL_ROUNDS, runQwenTurn } from "./qwen-loop.js";
+import { fakeOllama, OTHER_ADMIN, OWNER, mailPackage, type ScriptedReply } from "./testing/fakes.js";
+
+function setup(script: ScriptedReply[], notes: DummyNote[] = []) {
+  const ollama = fakeOllama(script);
+  const gateway = new ToolGateway({ packages: [createDummyPackage(notes), mailPackage()], store: new InMemoryDraftStore() });
+  const ctx: ToolContext = {
+    caller: OWNER,
+    conversationId: "c1",
+    turnId: "t1",
+    model: "qwen",
+    signal: new AbortController().signal,
+  };
+  const deltas: string[] = [];
+  const run = (message: string, extra: { think?: boolean; ctx?: ToolContext; history?: Array<{ request: string; answer: string }> } = {}) =>
+    runQwenTurn({
+      ollama,
+      gateway,
+      model: "qwen3:8b",
+      numCtx: 8192,
+      systemPrompt: "SYSTEM",
+      history: extra.history ?? [],
+      message,
+      think: extra.think ?? false,
+      ctx: extra.ctx ?? ctx,
+      onDelta: (t) => deltas.push(t),
+    });
+  return { ollama, gateway, run, deltas };
+}
+
+describe("qwen loop", () => {
+  it("qwen loop: answers directly when the model calls no tools", async () => {
+    const { run, ollama, deltas } = setup([{ content: "Nothing on Thursday." }]);
+    expect(await run("what's on Thursday?")).toEqual({ answer: "Nothing on Thursday.", toolRounds: 0, stopReason: "answered" });
+    expect(deltas).toEqual(["Nothing on Thursday."]);
+    expect(ollama.requests[0]?.messages).toEqual([
+      { role: "system", content: "SYSTEM" },
+      { role: "user", content: "what's on Thursday?" },
+    ]);
+  });
+
+  it("qwen loop: runs a tool and feeds the result back to the model", async () => {
+    const { run, ollama } = setup(
+      [{ toolCalls: [{ name: "dummy_list_notes", arguments: {} }] }, { content: "You have one note: buy milk." }],
+      [{ id: 1, text: "buy milk" }],
+    );
+    const result = await run("what are my notes?");
+    expect(result).toEqual({ answer: "You have one note: buy milk.", toolRounds: 1, stopReason: "answered" });
+    expect(ollama.requests[1]?.messages.slice(2)).toEqual([
+      { role: "assistant", content: "", tool_calls: [{ function: { name: "dummy_list_notes", arguments: {} } }] },
+      { role: "tool", tool_name: "dummy_list_notes", content: '{"notes":[{"id":1,"text":"buy milk"}]}' },
+    ]);
+  });
+
+  it("qwen loop: offers the gateway's tools as Ollama function tools", async () => {
+    const { run, ollama } = setup([{ content: "ok" }]);
+    await run("hi");
+    const tools = ollama.requests[0]?.tools ?? [];
+    expect(tools.map((t) => t.function.name)).toEqual(["dummy_list_notes", "dummy_add_note", "mail_read_inbox", "mail_send"]);
+    const addNote = tools.find((t) => t.function.name === "dummy_add_note");
+    expect(addNote?.type).toBe("function");
+    expect(addNote?.function.parameters).toMatchObject({ type: "object", required: ["text"] });
+    expect(addNote?.function.parameters).not.toHaveProperty("$schema");
+  });
+
+  it("qwen loop: another admin's turn is only offered admin tools", async () => {
+    const { run, ollama } = setup([{ content: "ok" }]);
+    await run("hi", {
+      ctx: { caller: OTHER_ADMIN, conversationId: "c", turnId: "t", model: "qwen", signal: new AbortController().signal },
+    });
+    expect(ollama.requests[0]?.tools?.map((t) => t.function.name)).toEqual(["dummy_list_notes", "dummy_add_note"]);
+  });
+
+  it("qwen loop: a bad tool call comes back as an error the model can read, not a crash", async () => {
+    const { run, ollama } = setup([
+      { toolCalls: [{ name: "dummy_add_note", arguments: {} }, { name: "no_such_tool", arguments: {} }] },
+      { content: "Sorry, I got that wrong." },
+    ]);
+    const result = await run("add a note");
+    expect(result.stopReason).toBe("answered");
+    const toolMessages = ollama.requests[1]?.messages.filter((m) => m.role === "tool").map((m) => m.content) ?? [];
+    expect(toolMessages[0]).toMatch(/^Tool error \(invalid_input\)/);
+    expect(toolMessages[1]).toBe('Tool error (unknown_tool): There is no tool called "no_such_tool".');
+  });
+
+  it(`qwen loop: stops after ${MAX_TOOL_ROUNDS} tool rounds and asks for a final answer without tools`, async () => {
+    const forever: ScriptedReply = { toolCalls: [{ name: "dummy_list_notes", arguments: {} }] };
+    const { run, ollama, gateway } = setup([...Array<ScriptedReply>(MAX_TOOL_ROUNDS).fill(forever), { content: "Best I can do." }]);
+    const result = await run("loop forever");
+    expect(result).toEqual({ answer: "Best I can do.", toolRounds: MAX_TOOL_ROUNDS, stopReason: "step_cap" });
+    expect(ollama.requests).toHaveLength(MAX_TOOL_ROUNDS + 1);
+    expect(gateway.turnState("t1").calls).toBe(MAX_TOOL_ROUNDS);
+    const last = ollama.requests.at(-1);
+    expect(last?.tools).toBeUndefined();
+    expect(last?.messages.at(-1)?.content).toContain("You have used all your tool calls");
+  });
+
+  it("qwen loop: a model that still asks for tools after the cap gets none", async () => {
+    const forever: ScriptedReply = { toolCalls: [{ name: "dummy_add_note", arguments: { text: "x" } }] };
+    const { run, gateway } = setup(Array<ScriptedReply>(MAX_TOOL_ROUNDS + 1).fill(forever));
+    const result = await run("loop forever");
+    expect(result.stopReason).toBe("step_cap");
+    expect(gateway.turnState("t1").calls).toBe(MAX_TOOL_ROUNDS);
+    expect(await gateway.listDrafts()).toHaveLength(MAX_TOOL_ROUNDS);
+  });
+
+  it("qwen loop: passes earlier turns and the thinking switch to the model", async () => {
+    const { run, ollama } = setup([{ content: "ok" }]);
+    await run("and Friday?", { think: true, history: [{ request: "what's on Thursday?", answer: "Nothing." }] });
+    expect(ollama.requests[0]?.think).toBe(true);
+    expect(ollama.requests[0]?.messages.map((m) => [m.role, m.content])).toEqual([
+      ["system", "SYSTEM"],
+      ["user", "what's on Thursday?"],
+      ["assistant", "Nothing."],
+      ["user", "and Friday?"],
+    ]);
+  });
+
+  it("qwen loop: strips leaked <think> blocks and never returns an empty answer", async () => {
+    const { run } = setup([{ content: "<think>hmm</think>  Done." }, { content: "<think>only thoughts</think>" }]);
+    expect((await run("a")).answer).toBe("Done.");
+    expect((await run("b")).answer).toContain('start your message with "ask Claude"');
+  });
+});

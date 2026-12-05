@@ -1,0 +1,45 @@
+/** The brain service. Started by launchd, or by `pnpm brain`. */
+import { serve } from "@hono/node-server";
+import { composeBrain } from "./compose.js";
+import { loadConfig } from "./config.js";
+import { formatDoctor } from "./doctor.js";
+import { loadEnvFile } from "./env.js";
+import { createMcpApp } from "./mcp-http.js";
+import { createApi } from "./server.js";
+
+const DOCTOR_EVERY_MS = 15 * 60 * 1000;
+const FLUSH_EVERY_MS = 60 * 1000;
+
+loadEnvFile();
+const config = loadConfig();
+const { brain, auth, mcpRuns, cloud, store, host, check } = await composeBrain(config, process.env);
+
+async function doctor(): Promise<void> {
+  const checks = await check();
+  brain.health = { checkedAt: new Date().toISOString(), checks };
+  const failed = checks.filter((c) => c.status === "fail");
+  if (failed.length > 0) host.log.warn(`doctor: ${failed.length} failing`, { failing: failed.map((c) => c.name) });
+}
+
+// Loopback only. The tunnel maps the API port; nothing maps the MCP port.
+const api = serve({ fetch: createApi(brain, auth).fetch, hostname: "127.0.0.1", port: config.port });
+const mcp = serve({ fetch: createMcpApp(brain.gateway, mcpRuns).fetch, hostname: "127.0.0.1", port: config.mcpPort });
+
+host.log.info(`brain listening on http://127.0.0.1:${config.port} (MCP on ${config.mcpPort})`);
+await doctor();
+process.stderr.write(`${formatDoctor(brain.health?.checks ?? [])}\n`);
+
+const timers = [
+  setInterval(() => void doctor().catch(() => {}), DOCTOR_EVERY_MS),
+  setInterval(() => void cloud.flush().catch(() => {}), FLUSH_EVERY_MS),
+];
+
+function shutdown(): void {
+  for (const timer of timers) clearInterval(timer);
+  api.close();
+  mcp.close();
+  store.close();
+  process.exit(0);
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

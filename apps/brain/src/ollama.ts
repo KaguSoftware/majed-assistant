@@ -1,0 +1,181 @@
+/** A small client for Ollama's /api/chat, with streaming and tool calls. */
+import { z } from "zod";
+
+export interface OllamaToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface OllamaMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+  /** On assistant messages that asked for tools. */
+  tool_calls?: Array<{ function: OllamaToolCall }>;
+  /** On tool messages: which tool this result is from. */
+  tool_name?: string;
+}
+
+export interface OllamaTool {
+  type: "function";
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+
+export interface ChatRequest {
+  model: string;
+  messages: OllamaMessage[];
+  tools?: OllamaTool[];
+  think: boolean;
+  numCtx?: number;
+  signal?: AbortSignal;
+  /** Called with each piece of the answer as it streams. */
+  onDelta?: (text: string) => void;
+}
+
+export interface ChatResult {
+  content: string;
+  toolCalls: OllamaToolCall[];
+  promptTokens: number | undefined;
+  outputTokens: number | undefined;
+}
+
+export interface OllamaClient {
+  chat(request: ChatRequest): Promise<ChatResult>;
+  /** Names of the models that are pulled, e.g. "qwen3:8b". */
+  listModels(): Promise<string[]>;
+}
+
+export class OllamaError extends Error {
+  constructor(
+    message: string,
+    readonly kind: "unreachable" | "http" | "bad_response",
+  ) {
+    super(message);
+    this.name = "OllamaError";
+  }
+}
+
+// Model output is validated like any other outside input.
+const ToolCallSchema = z.object({
+  function: z.object({
+    name: z.string().min(1),
+    // Documented as an object; some models send a JSON string.
+    arguments: z.union([z.record(z.string(), z.unknown()), z.string()]).optional(),
+  }),
+});
+
+const ChunkSchema = z.object({
+  message: z
+    .object({
+      content: z.string().optional(),
+      thinking: z.string().optional(),
+      tool_calls: z.array(ToolCallSchema).optional(),
+    })
+    .optional(),
+  done: z.boolean().optional(),
+  error: z.string().optional(),
+  prompt_eval_count: z.number().optional(),
+  eval_count: z.number().optional(),
+});
+
+const TagsSchema = z.object({ models: z.array(z.object({ name: z.string() })) });
+
+export function createOllamaClient(options: { host: string; fetch?: typeof fetch }): OllamaClient {
+  const doFetch = options.fetch ?? fetch;
+
+  async function request(path: string, init?: RequestInit): Promise<Response> {
+    let response: Response;
+    try {
+      response = await doFetch(`${options.host}${path}`, init);
+    } catch (error) {
+      if (init?.signal?.aborted) throw error;
+      throw new OllamaError(`Ollama is not reachable at ${options.host}. Is it running?`, "unreachable");
+    }
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      const parsed = z.object({ error: z.string() }).safeParse(safeJson(body));
+      throw new OllamaError(
+        `Ollama returned ${response.status}: ${parsed.success ? parsed.data.error : body.slice(0, 200)}`,
+        "http",
+      );
+    }
+    return response;
+  }
+
+  return {
+    async listModels() {
+      const response = await request("/api/tags");
+      const parsed = TagsSchema.safeParse(await response.json().catch(() => undefined));
+      if (!parsed.success) throw new OllamaError("Ollama's model list was not in the expected shape.", "bad_response");
+      return parsed.data.models.map((m) => m.name);
+    },
+
+    async chat(req) {
+      const response = await request("/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: req.model,
+          messages: req.messages,
+          ...(req.tools && req.tools.length > 0 ? { tools: req.tools } : {}),
+          think: req.think,
+          stream: true,
+          options: { num_ctx: req.numCtx ?? 8192 },
+        }),
+        ...(req.signal ? { signal: req.signal } : {}),
+      });
+      if (!response.body) throw new OllamaError("Ollama sent an empty response.", "bad_response");
+
+      const result: ChatResult = { content: "", toolCalls: [], promptTokens: undefined, outputTokens: undefined };
+      for await (const line of ndjsonLines(response.body)) {
+        const chunk = ChunkSchema.safeParse(safeJson(line));
+        if (!chunk.success) throw new OllamaError("Ollama sent a chunk that was not in the expected shape.", "bad_response");
+        if (chunk.data.error) throw new OllamaError(`Ollama error: ${chunk.data.error}`, "http");
+        const message = chunk.data.message;
+        if (message?.content) {
+          result.content += message.content;
+          req.onDelta?.(message.content);
+        }
+        for (const call of message?.tool_calls ?? []) {
+          result.toolCalls.push({ name: call.function.name, arguments: toArguments(call.function.arguments) });
+        }
+        if (chunk.data.done) {
+          result.promptTokens = chunk.data.prompt_eval_count;
+          result.outputTokens = chunk.data.eval_count;
+        }
+      }
+      return result;
+    },
+  };
+}
+
+function toArguments(raw: Record<string, unknown> | string | undefined): Record<string, unknown> {
+  if (raw === undefined) return {};
+  if (typeof raw !== "string") return raw;
+  const parsed = z.record(z.string(), z.unknown()).safeParse(safeJson(raw));
+  // Left for the tool's own schema to reject with a clear message.
+  return parsed.success ? parsed.data : { _unparsed: raw };
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+async function* ndjsonLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for await (const bytes of body) {
+    buffer += decoder.decode(bytes, { stream: true });
+    let newline: number;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line) yield line;
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) yield buffer.trim();
+}

@@ -1,0 +1,358 @@
+/**
+ * The local SQLite file. Everything with full text lives here and only here:
+ * requests, answers, tool inputs and outputs, drafts. The cloud log gets
+ * references (see cloud-log.ts).
+ */
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import {
+  DraftSchema,
+  ModelSchema,
+  type Draft,
+  type DraftExpectation,
+  type DraftStatus,
+  type DraftStore,
+  type Model,
+} from "@assistant/mcp-server";
+import { z } from "zod";
+
+const SCHEMA = `
+create table if not exists conversations (
+  id text primary key,
+  user_id text not null,
+  created_at text not null,
+  private integer not null default 0
+);
+create table if not exists turns (
+  id text primary key,
+  conversation_id text not null references conversations(id),
+  user_id text not null,
+  created_at text not null,
+  finished_at text,
+  model text not null,
+  route_reason text not null,
+  request text not null,
+  answer text,
+  stop_reason text,
+  private integer not null default 0,
+  tool_calls integer not null default 0,
+  duration_ms integer,
+  cost_usd real
+);
+create index if not exists turns_by_conversation on turns(conversation_id, created_at);
+create table if not exists tool_calls (
+  id integer primary key autoincrement,
+  turn_id text not null,
+  created_at text not null,
+  tool text not null,
+  ok integer not null,
+  error_code text,
+  privacy text not null,
+  input text not null,
+  output text not null,
+  duration_ms integer not null
+);
+create table if not exists drafts (
+  id text primary key,
+  status text not null,
+  created_at text not null,
+  data text not null
+);
+create table if not exists draft_events (
+  id integer primary key autoincrement,
+  draft_id text not null,
+  type text not null,
+  at text not null,
+  by_user text,
+  data text not null
+);
+create table if not exists feedback (
+  id integer primary key autoincrement,
+  turn_id text not null,
+  user_id text not null,
+  rating text not null,
+  note text,
+  created_at text not null
+);
+create table if not exists claude_usage (
+  id integer primary key autoincrement,
+  day text not null,
+  at text not null,
+  turn_id text not null,
+  cost_usd real not null
+);
+create table if not exists cloud_outbox (
+  id integer primary key autoincrement,
+  created_at text not null,
+  row text not null,
+  sent_at text
+);
+`;
+
+const ConversationRow = z.object({ id: z.string(), user_id: z.string(), private: z.number() });
+
+const TurnRow = z.object({
+  id: z.string(),
+  conversation_id: z.string(),
+  user_id: z.string(),
+  created_at: z.string(),
+  model: ModelSchema,
+  request: z.string(),
+  answer: z.string().nullable(),
+  stop_reason: z.string().nullable(),
+  private: z.number(),
+});
+
+export interface StoredTurn {
+  id: string;
+  conversationId: string;
+  userId: string;
+  createdAt: string;
+  model: Model;
+  request: string;
+  answer: string | null;
+  stopReason: string | null;
+  private: boolean;
+}
+
+export class ConversationOwnerError extends Error {
+  constructor() {
+    super("This conversation belongs to someone else.");
+    this.name = "ConversationOwnerError";
+  }
+}
+
+export class LocalStore {
+  readonly drafts: DraftStore;
+  private readonly db: DatabaseSync;
+
+  /** `file` is a path, or ":memory:" for tests. */
+  constructor(file: string) {
+    if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
+    this.db.exec("pragma journal_mode = wal; pragma foreign_keys = on;");
+    this.db.exec(SCHEMA);
+    this.drafts = new SqliteDraftStore(this.db);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // ── Conversations and turns ───────────────────────────────────────────────
+
+  /** Creates the conversation if new. Refuses one that belongs to another user. */
+  openConversation(id: string, userId: string, now: string): { private: boolean } {
+    this.db
+      .prepare("insert or ignore into conversations (id, user_id, created_at) values (?, ?, ?)")
+      .run(id, userId, now);
+    const row = ConversationRow.parse(this.db.prepare("select id, user_id, private from conversations where id = ?").get(id));
+    if (row.user_id !== userId) throw new ConversationOwnerError();
+    return { private: row.private === 1 };
+  }
+
+  /** Once a conversation has touched private text, it stays private. */
+  markConversationPrivate(id: string): void {
+    this.db.prepare("update conversations set private = 1 where id = ?").run(id);
+  }
+
+  startTurn(turn: {
+    id: string;
+    conversationId: string;
+    userId: string;
+    createdAt: string;
+    model: Model;
+    routeReason: string;
+    request: string;
+  }): void {
+    this.db
+      .prepare(
+        "insert into turns (id, conversation_id, user_id, created_at, model, route_reason, request) values (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(turn.id, turn.conversationId, turn.userId, turn.createdAt, turn.model, turn.routeReason, turn.request);
+  }
+
+  finishTurn(turn: {
+    id: string;
+    finishedAt: string;
+    answer: string;
+    stopReason: string;
+    private: boolean;
+    toolCalls: number;
+    durationMs: number;
+    costUsd: number | undefined;
+  }): void {
+    this.db
+      .prepare(
+        "update turns set finished_at = ?, answer = ?, stop_reason = ?, private = ?, tool_calls = ?, duration_ms = ?, cost_usd = ? where id = ?",
+      )
+      .run(
+        turn.finishedAt,
+        turn.answer,
+        turn.stopReason,
+        turn.private ? 1 : 0,
+        turn.toolCalls,
+        turn.durationMs,
+        turn.costUsd ?? null,
+        turn.id,
+      );
+  }
+
+  getTurn(id: string): StoredTurn | undefined {
+    const row = this.db.prepare(`${TURN_SELECT} where id = ?`).get(id);
+    return row ? toTurn(row) : undefined;
+  }
+
+  /** Finished turns of a conversation, oldest first. `limit` keeps the newest ones. */
+  turns(conversationId: string, limit = 200): StoredTurn[] {
+    return this.db
+      .prepare(`${TURN_SELECT} where conversation_id = ? and finished_at is not null order by created_at desc, rowid desc limit ?`)
+      .all(conversationId, limit)
+      .map(toTurn)
+      .reverse();
+  }
+
+  conversationOwner(id: string): string | undefined {
+    const row = this.db.prepare("select id, user_id, private from conversations where id = ?").get(id);
+    return row ? ConversationRow.parse(row).user_id : undefined;
+  }
+
+  // ── Tool calls, draft events, feedback ────────────────────────────────────
+
+  recordToolCall(call: {
+    turnId: string;
+    at: string;
+    tool: string;
+    ok: boolean;
+    errorCode: string | undefined;
+    privacy: string;
+    input: unknown;
+    output: unknown;
+    durationMs: number;
+  }): void {
+    this.db
+      .prepare(
+        "insert into tool_calls (turn_id, created_at, tool, ok, error_code, privacy, input, output, duration_ms) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        call.turnId,
+        call.at,
+        call.tool,
+        call.ok ? 1 : 0,
+        call.errorCode ?? null,
+        call.privacy,
+        JSON.stringify(call.input ?? null),
+        JSON.stringify(call.output ?? null),
+        call.durationMs,
+      );
+  }
+
+  /** Edits, approvals and rejections, with the full draft. Later: training pairs. */
+  recordDraftEvent(event: { draftId: string; type: string; at: string; byUser: string | undefined; draft: Draft }): void {
+    this.db
+      .prepare("insert into draft_events (draft_id, type, at, by_user, data) values (?, ?, ?, ?, ?)")
+      .run(event.draftId, event.type, event.at, event.byUser ?? null, JSON.stringify(event.draft));
+  }
+
+  addFeedback(feedback: { turnId: string; userId: string; rating: "up" | "down"; note: string | undefined; at: string }): void {
+    this.db
+      .prepare("insert into feedback (turn_id, user_id, rating, note, created_at) values (?, ?, ?, ?, ?)")
+      .run(feedback.turnId, feedback.userId, feedback.rating, feedback.note ?? null, feedback.at);
+  }
+
+  // ── Claude usage ──────────────────────────────────────────────────────────
+
+  recordClaudeRun(run: { day: string; at: string; turnId: string; costUsd: number }): void {
+    this.db
+      .prepare("insert into claude_usage (day, at, turn_id, cost_usd) values (?, ?, ?, ?)")
+      .run(run.day, run.at, run.turnId, run.costUsd);
+  }
+
+  claudeUsage(day: string): { runs: number; costUsd: number } {
+    const row = z
+      .object({ runs: z.number(), cost: z.number() })
+      .parse(this.db.prepare("select count(*) as runs, coalesce(sum(cost_usd), 0) as cost from claude_usage where day = ?").get(day));
+    return { runs: row.runs, costUsd: row.cost };
+  }
+
+  // ── Cloud outbox ──────────────────────────────────────────────────────────
+
+  enqueueCloud(row: unknown, now: string): void {
+    this.db.prepare("insert into cloud_outbox (created_at, row) values (?, ?)").run(now, JSON.stringify(row));
+  }
+
+  pendingCloud(limit = 100): Array<{ id: number; row: unknown }> {
+    return z
+      .array(z.object({ id: z.number(), row: z.string() }))
+      .parse(this.db.prepare("select id, row from cloud_outbox where sent_at is null order by id limit ?").all(limit))
+      .map((r) => ({ id: r.id, row: JSON.parse(r.row) as unknown }));
+  }
+
+  markCloudSent(ids: number[], now: string): void {
+    const stmt = this.db.prepare("update cloud_outbox set sent_at = ? where id = ?");
+    for (const id of ids) stmt.run(now, id);
+  }
+}
+
+const TURN_SELECT =
+  "select id, conversation_id, user_id, created_at, model, request, answer, stop_reason, private from turns";
+
+function toTurn(raw: unknown): StoredTurn {
+  const row = TurnRow.parse(raw);
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    userId: row.user_id,
+    createdAt: row.created_at,
+    model: row.model,
+    request: row.request,
+    answer: row.answer,
+    stopReason: row.stop_reason,
+    private: row.private === 1,
+  };
+}
+
+const DraftRow = z.object({ data: z.string() });
+
+class SqliteDraftStore implements DraftStore {
+  constructor(private readonly db: DatabaseSync) {}
+
+  async insert(draft: Draft): Promise<void> {
+    this.db
+      .prepare("insert into drafts (id, status, created_at, data) values (?, ?, ?, ?)")
+      .run(draft.id, draft.status, draft.createdAt, JSON.stringify(draft));
+  }
+
+  async get(id: string): Promise<Draft | undefined> {
+    return this.read(id);
+  }
+
+  async list(filter?: { status?: DraftStatus }): Promise<Draft[]> {
+    const rows = filter?.status
+      ? this.db.prepare("select data from drafts where status = ? order by created_at, rowid").all(filter.status)
+      : this.db.prepare("select data from drafts order by created_at, rowid").all();
+    return rows.map(parseDraft);
+  }
+
+  async transition(id: string, expect: DraftExpectation, patch: Partial<Draft>): Promise<Draft | undefined> {
+    // node:sqlite is synchronous, so nothing can run between this read and write.
+    const current = this.read(id);
+    if (!current || current.status !== expect.status) return undefined;
+    if (expect.payloadHash !== undefined && current.payloadHash !== expect.payloadHash) return undefined;
+    const next = DraftSchema.parse({ ...current, ...patch, id: current.id });
+    const changed = this.db
+      .prepare("update drafts set status = ?, data = ? where id = ? and status = ?")
+      .run(next.status, JSON.stringify(next), id, expect.status);
+    return Number(changed.changes) === 1 ? next : undefined;
+  }
+
+  private read(id: string): Draft | undefined {
+    const row = this.db.prepare("select data from drafts where id = ?").get(id);
+    return row ? parseDraft(row) : undefined;
+  }
+}
+
+function parseDraft(raw: unknown): Draft {
+  return DraftSchema.parse(JSON.parse(DraftRow.parse(raw).data));
+}
