@@ -234,10 +234,10 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 
 | Wave | Lane | Model | Effort | Done when | Status |
 | --- | --- | --- | --- | --- | --- |
-| 0, start now | Foundation: monorepo, MCP server skeleton and the read, draft and approve contract, brain service with the Qwen loop, the "ask Claude" router and the headless Claude Code adapter, assistant schema and log table | Fable 5.2 (or Opus 5.5) | High | The contract and the brain's API are fixed and one dummy tool works end to end | Not started |
+| 0, start now | Foundation: monorepo, MCP server skeleton and the read, draft and approve contract, brain service with the Qwen loop, the "ask Claude" router and the headless Claude Code adapter, assistant schema and log table | Fable 5.2 (or Opus 5.5) | High | The contract and the brain's API are fixed and one dummy tool works end to end | In progress |
 | 0, start now | Eval set: write the 60 test requests and their passes | Sonnet 5.5 drafts, I review | Medium | 60 cases saved, none used for training | Not started |
-| 0, start now | System prompt about me | Sonnet 5.5 drafts, I edit | Medium | Prompt checked into the repo | Not started |
-| 0, start now | Open decisions: test the BAU Teams sign-in, check Anthropic's terms on headless Claude Code, pick the Gmail account, say where my notes live | Me | — | Every open decision below answered | Not started |
+| 0, start now | System prompt about me | Sonnet 5.5 drafts, I edit | Medium | Prompt checked into the repo | In progress |
+| 0, start now | Open decisions: test the BAU Teams sign-in, check Anthropic's terms on headless Claude Code, pick the Gmail account, say where my notes live | Me | — | Every open decision below answered | Done |
 | 1, six lanes in parallel | Kagu OS panel: chat, approvals inbox, push to my devices, tunnel with the service token, admin gate (in the KaguOS repo) | Opus 5.5 | High | I chat from my phone and approve a draft | Not started |
 | 1 | Calendar and mail: Swift EventKit helper, Gmail tools | Sonnet 5.5 | Medium | "What's on tomorrow?" is right, and an approved reply sends | Not started |
 | 1 | Memory and web: ingest, bge-m3 embeddings, hybrid search with RRF, SearXNG web search and fetch | Sonnet 5.5 | Medium | Notes questions pass recall@5 in the eval set | Not started |
@@ -283,7 +283,7 @@ Five phases, each ending with something I use every day. Each phase is roughly o
 - [ ] Swift helper using EventKit for Apple Calendar, called from Node, plus Google OAuth for Gmail
 - [ ] Read tools: list\_events, find\_free\_slots, search\_mail, read\_thread
 - [ ] Write tools as drafts: draft\_event, draft\_reply, plus the approval card
-- [ ] Step cap, daily Claude usage limit and a log table in Supabase that records every request, answer, edit, rejection and thumbs up or down, with private message text kept in the local SQLite file
+- [ ] Step cap (no daily Claude cap; see Open decisions) and a log table in Supabase that records every request, answer, edit, rejection and thumbs up or down, with private message text kept in the local SQLite file
 - [ ] Ollama with Qwen3 8B (qwen3:8b) as the default brain; "ask Claude" or "tell Claude" switches to Claude Code; thinking off for quick lookups
 - [ ] One local MCP server holding every tool, used by both the Qwen loop and Claude Code
 - [ ] Test setup: Vitest, fakes, contract and safety tests, CI on every PR, and `pnpm doctor`
@@ -346,9 +346,15 @@ The eval questions are never used as fine-tuning data, or the scores stop meanin
 
 ## Open decisions
 
-- [ ] Where do my notes live today (Notion, Apple Notes, Google Drive, markdown files)? That decides the ingest code in phase 2.
-- [ ] Which events count as urgent and send an instant push notification?
-- [ ] Which Gmail account (personal, BAU, Kagu, or several), and which iCloud calendars to include?
-- [ ] Always-on hosting for the local model later: managed host, rented GPU, or a Mac mini at home?
-- [ ] How much of my Claude subscription usage the assistant may use per day before it stops calling Claude
+- [x] Where do my notes live today (Notion, Apple Notes, Google Drive, markdown files)? That decides the ingest code in phase 2.
+  **Answer:** I have no notes yet. Start fresh in Apple Notes so I can read them on my phone. Phase 2 ingests Apple Notes, and the assistant can also draft new notes there (a write tool, so drafts need approval like any other write).
+- [x] Which events count as urgent and send an instant push notification?
+  **Answer:** A meeting starting soon (within 15 minutes), a BAU deadline due within 24 hours, and anything I mark as urgent myself, such as a task status change. Coworkers can also send me an urgent push through Kagu OS. Pushes still go only to my own devices.
+- [x] Which Gmail account (personal, BAU, Kagu, or several), and which iCloud calendars to include?
+  **Answer:** All three Gmail accounts (personal, BAU, Kagu) and all iCloud calendars.
+- [x] Always-on hosting for the local model later: managed host, rented GPU, or a Mac mini at home?
+  **Answer:** The MacBook for now. Revisit later.
+- [x] How much of my Claude subscription usage the assistant may use per day before it stops calling Claude
+  **Answer:** No daily cap. Claude only runs when I ask for it. Keep the per-request step cap as a guard against runaway loops.
 - [ ] Does BAU's Microsoft account allow my own app to read Teams, or does it need IT approval? Test the sign-in early.
+  **Status:** Not tested yet. Decide before the Wave 2 Teams lane starts; nothing before then depends on it.
