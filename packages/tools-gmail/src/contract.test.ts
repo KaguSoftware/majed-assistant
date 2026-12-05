@@ -1,5 +1,13 @@
-import { describeToolContract, fakeHost } from "@assistant/mcp-server/testing";
-import { createToolPackage } from "./index.js";
+import { describeToolContract } from "@assistant/mcp-server/testing";
+import { fakeGoogle, INBOX } from "./fake-gmail.js";
+import { createGmailPackage } from "./index.js";
 
-// Every tool in this package needs a sample input here.
-describeToolContract(() => createToolPackage(fakeHost()), { samples: {} });
+const google = fakeGoogle({ personal: INBOX });
+
+describeToolContract(() => createGmailPackage(google.host()), {
+  samples: {
+    gmail_search_mail: { query: "invoice", account: "personal" },
+    gmail_read_thread: { account: "personal", threadId: "1a2b3c" },
+    gmail_draft_reply: { account: "personal", threadId: "1a2b3c", body: "Will do." },
+  },
+});

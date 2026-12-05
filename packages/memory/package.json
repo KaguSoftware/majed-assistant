@@ -8,10 +8,13 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "reindex": "tsx src/reindex-cli.ts",
+    "recall": "tsx src/recall-cli.ts"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",
+    "pdfjs-dist": "^6.5.438",
     "zod": "^4.6.7"
   },
   "devDependencies": {

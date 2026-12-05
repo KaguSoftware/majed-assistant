@@ -235,15 +235,15 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | Wave | Lane | Model | Effort | Done when | Status |
 | --- | --- | --- | --- | --- | --- |
 | 0, start now | Foundation: monorepo, MCP server skeleton and the read, draft and approve contract, brain service with the Qwen loop, the "ask Claude" router and the headless Claude Code adapter, assistant schema and log table | Fable 5.2 (or Opus 5.5) | High | The contract and the brain's API are fixed and one dummy tool works end to end | Done |
-| 0, start now | Eval set: write the 60 test requests and their passes | Sonnet 5.5 drafts, I review | Medium | 60 cases saved, none used for training | In progress |
-| 0, start now | System prompt about me | Sonnet 5.5 drafts, I edit | Medium | Prompt checked into the repo | In progress |
+| 0, start now | Eval set: write the 60 test requests and their passes | Sonnet 5.5 drafts, I review | Medium | 60 cases saved, none used for training | Done |
+| 0, start now | System prompt about me | Sonnet 5.5 drafts, I edit | Medium | Prompt checked into the repo | Done |
 | 0, start now | Open decisions: test the BAU Teams sign-in, check Anthropic's terms on headless Claude Code, pick the Gmail account, say where my notes live | Me | — | Every open decision below answered | Done |
-| 1, six lanes in parallel | Kagu OS panel: chat, approvals inbox, push to my devices, mark anything as urgent (such as a task status) and urgent pushes from coworkers, tunnel with the service token, admin gate (in the KaguOS repo) | Opus 5.5 | High | I chat from my phone and approve a draft | Not started |
-| 1 | Calendar and mail: Swift EventKit helper, Gmail tools | Sonnet 5.5 | Medium | "What's on tomorrow?" is right, and an approved reply sends | Not started |
-| 1 | Memory and web: ingest, bge-m3 embeddings, hybrid search with RRF, SearXNG web search and fetch | Sonnet 5.5 | Medium | Notes questions pass recall@5 in the eval set | Not started |
-| 1 | Kagu OS and GitHub tools with the table allowlist | Opus 5.5 | High | Project status matches Kagu OS and GitHub; off-limits tables refused | Not started |
-| 1 | WhatsApp: reader, drafts, all-chats watcher, priority list | Sonnet 5.5 | Medium | A priority message pushes to my phone within a minute | Not started |
-| 1 | Claude Code tasks: worktree, branch, PR, report back | Opus 5.5 | High | A test task opens a PR and never touches main | Not started |
+| 1, six lanes in parallel | Kagu OS panel: chat, approvals inbox, push to my devices, mark anything as urgent (such as a task status) and urgent pushes from coworkers, tunnel with the service token, admin gate (in the KaguOS repo) | Opus 5.5 | High | I chat from my phone and approve a draft | In progress |
+| 1 | Calendar and mail: Swift EventKit helper, Gmail tools | Sonnet 5.5 | Medium | "What's on tomorrow?" is right, and an approved reply sends | In progress |
+| 1 | Memory and web: ingest, bge-m3 embeddings, hybrid search with RRF, SearXNG web search and fetch | Sonnet 5.5 | Medium | Notes questions pass recall@5 in the eval set | In progress |
+| 1 | Kagu OS and GitHub tools with the table allowlist | Opus 5.5 | High | Project status matches Kagu OS and GitHub; off-limits tables refused | In progress |
+| 1 | WhatsApp: reader, drafts, all-chats watcher, priority list | Sonnet 5.5 | Medium | A priority message pushes to my phone within a minute | In progress |
+| 1 | Claude Code tasks: worktree, branch, PR, report back | Opus 5.5 | High | A test task opens a PR and never touches main | In progress |
 | 2, whichever lane frees up | Teams tools, or the email fallback if BAU blocks the sign-in | Sonnet 5.5 | Medium | Assignments and posts show up for a fixed week | Not started |
 | 2 | Voice: Whisper, macOS voices, push-to-talk, the Mac hotkey | Sonnet 5.5 | Medium | I ask by voice on my phone and hear the answer | Not started |
 | 3, after waves 1 and 2 | Morning summary, Qwen vs Claude comparison on the eval set, tune the "I don't know" fallback | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | Summary arrives each morning; all 60 evals run | Not started |

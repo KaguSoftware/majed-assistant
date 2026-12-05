@@ -1,0 +1,16 @@
+#!/bin/sh
+# Builds the helper and signs it ad hoc. Binary: .build/release/eventkit-helper.
+# Also wraps it in .build/EventKitHelper.app, which is what macOS can show the
+# calendar permission prompt for (a bare command-line binary often gets none).
+set -e
+cd "$(dirname "$0")"
+swift build -c release
+codesign --force --sign - --identifier com.majed.assistant.eventkit-helper .build/release/eventkit-helper
+APP=.build/EventKitHelper.app
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS"
+cp .build/release/eventkit-helper "$APP/Contents/MacOS/eventkit-helper"
+cp Sources/eventkit-helper/Info.plist "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string eventkit-helper" -c "Add :CFBundlePackageType string APPL" -c "Add :LSUIElement bool true" "$APP/Contents/Info.plist"
+codesign --force --sign - --identifier com.majed.assistant.eventkit-helper "$APP"
+echo "built $(pwd)/.build/release/eventkit-helper and $(pwd)/$APP"
