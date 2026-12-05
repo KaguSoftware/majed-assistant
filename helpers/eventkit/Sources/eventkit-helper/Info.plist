@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.majed.assistant.eventkit-helper</string>
+    <key>CFBundleName</key>
+    <string>eventkit-helper</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Majed's assistant reads your calendars and, only after you approve a draft, adds events.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Majed's assistant reads your calendars and, only after you approve a draft, adds events.</string>
+</dict>
+</plist>
