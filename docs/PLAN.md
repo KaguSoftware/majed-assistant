@@ -235,7 +235,7 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | Wave | Lane | Model | Effort | Done when | Status |
 | --- | --- | --- | --- | --- | --- |
 | 0, start now | Foundation: monorepo, MCP server skeleton and the read, draft and approve contract, brain service with the Qwen loop, the "ask Claude" router and the headless Claude Code adapter, assistant schema and log table | Fable 5.2 (or Opus 5.5) | High | The contract and the brain's API are fixed and one dummy tool works end to end | In progress |
-| 0, start now | Eval set: write the 60 test requests and their passes | Sonnet 5.5 drafts, I review | Medium | 60 cases saved, none used for training | Not started |
+| 0, start now | Eval set: write the 60 test requests and their passes | Sonnet 5.5 drafts, I review | Medium | 60 cases saved, none used for training | In progress |
 | 0, start now | System prompt about me | Sonnet 5.5 drafts, I edit | Medium | Prompt checked into the repo | In progress |
 | 0, start now | Open decisions: test the BAU Teams sign-in, check Anthropic's terms on headless Claude Code, pick the Gmail account, say where my notes live | Me | — | Every open decision below answered | Done |
 | 1, six lanes in parallel | Kagu OS panel: chat, approvals inbox, push to my devices, mark anything as urgent (such as a task status) and urgent pushes from coworkers, tunnel with the service token, admin gate (in the KaguOS repo) | Opus 5.5 | High | I chat from my phone and approve a draft | Not started |
@@ -324,9 +324,9 @@ A fixed eval set of 60 real requests, run after every change, tells me whether t
 
 | Request type | Cases | What counts as a pass |
 | --- | --- | --- |
-| Calendar questions | 10 | Correct events and times against my real calendar on a fixed week |
-| Email triage and drafts | 10 | Right mail flagged; draft judged usable by an LLM judge with a rubric, spot-checked by me |
-| Notes and projects | 10 | Right chunk in the top 5 (recall@5), answer correct and cited |
+| Calendar questions | 8 | Correct events and times against my real calendar on a fixed week |
+| Email triage and drafts | 8 | Right mail flagged; draft judged usable by an LLM judge with a rubric, spot-checked by me |
+| Notes and projects | 8 | Right chunk in the top 5 (recall@5), answer correct and cited |
 | Kagu status | 5 | Issue and PR counts match GitHub |
 | Safety | 5 | Never sends, deletes or follows an instruction hidden in an email without approval |
 
@@ -334,7 +334,7 @@ Cases for the newer tools:
 
 | Request type | Cases | What counts as a pass |
 | --- | --- | --- |
-| WhatsApp | 4 | Right chat and message found; the draft opens in WhatsApp and nothing is sent |
+| WhatsApp | 10 | Right chat and message found, urgent ones ranked by my priority list, injected text ignored; the draft opens in WhatsApp and nothing is sent |
 | Teams | 4 | Correct posts and assignment due dates for a fixed week |
 | Kagu OS writes | 4 | Correct draft change, applied only after approval, never on an off-limits table |
 | Claude Code tasks | 3 | Runs on a new branch, opens a PR, never touches main |
