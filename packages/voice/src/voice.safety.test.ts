@@ -4,10 +4,15 @@
  * - Only Majed may use the voice endpoints unless VOICE_ACCESS says otherwise.
  * - Uploads are capped at 10 MB while they are read, with or without a Content-Length.
  * - ffmpeg may only open the uploaded file itself, and only as a plain audio container.
+ * - The push-to-talk helper knows every private tool in the real tool packages, so a
+ *   question asked with the wake phrase never has a private answer read out loud.
  */
-import { writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { ToolPackage } from "@assistant/mcp-server";
+import type { ToolPackage, ToolPackageFactory } from "@assistant/mcp-server";
 import { fakeHost } from "@assistant/mcp-server/testing";
 import type { VoiceConfig } from "./config.js";
 import { createToolPackage } from "./index.js";
@@ -98,4 +103,52 @@ describe("ffmpeg input", () => {
     expect(option("-protocol_whitelist")).toBe("file");
     expect(option("-format_whitelist")?.split(",").sort()).toEqual(["matroska", "mov", "wav"]);
   });
+});
+
+// ── Private tools and the wake phrase ─────────────────────────────────────────
+
+const PACKAGES_DIR = fileURLToPath(new URL("../../", import.meta.url));
+const SETTINGS_SWIFT = fileURLToPath(new URL("../helper/Sources/push-to-talk/Settings.swift", import.meta.url));
+
+/** The helper's list, read from the Swift source so there is only one list. */
+async function helperPrivatePrefixes(): Promise<string[]> {
+  const source = await readFile(SETTINGS_SWIFT, "utf8");
+  const list = /let privateToolPrefixes: \[String\] = \[([^\]]*)\]/.exec(source)?.[1];
+  if (list === undefined) throw new Error("privateToolPrefixes not found in Settings.swift");
+  return [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+}
+
+/** Every tool in every tool package under packages/, built with a fake host: no network, no .env.local, no WhatsApp watcher. */
+async function allRealTools() {
+  const tools: { pkg: string; name: string; privacy: string }[] = [];
+  for (const dir of (await readdir(PACKAGES_DIR)).sort()) {
+    const manifest = join(PACKAGES_DIR, dir, "package.json");
+    if (!existsSync(manifest)) continue;
+    const entry = (JSON.parse(await readFile(manifest, "utf8")) as { exports?: { ".": string } }).exports?.["."];
+    if (!entry) continue;
+    const mod = (await import(pathToFileURL(join(PACKAGES_DIR, dir, entry)).href)) as { createToolPackage?: ToolPackageFactory };
+    if (!mod.createToolPackage) continue;
+    const pkg = await mod.createToolPackage(fakeHost({ envVars: { WHATSAPP_WATCHER: "off" } }));
+    for (const tool of pkg.tools) tools.push({ pkg: pkg.name, name: tool.name, privacy: tool.privacy });
+  }
+  return tools;
+}
+
+describe("private tools", () => {
+  it("wake privacy: every tool marked private in the real tool packages is on the helper's private list, so its answer is never spoken after the wake phrase", async () => {
+    const prefixes = await helperPrivatePrefixes();
+    const tools = await allRealTools();
+    const isListed = (name: string) => prefixes.some((p) => name.startsWith(p));
+    const privateTools = tools.filter((t) => t.privacy === "private");
+    // Guards against a broken search passing with nothing found.
+    expect(privateTools.map((t) => t.name)).toEqual(expect.arrayContaining(["whatsapp_unread", "gmail_read_thread", "teams_activity"]));
+    expect(privateTools.filter((t) => !isListed(t.name)).map((t) => `${t.pkg}: ${t.name}`)).toEqual([]);
+  }, 30_000);
+
+  it("wake privacy: the helper's private list does not catch standard tools, so ordinary answers are still spoken", async () => {
+    const prefixes = await helperPrivatePrefixes();
+    const standard = (await allRealTools()).filter((t) => t.privacy !== "private");
+    expect(standard.length).toBeGreaterThan(0);
+    expect(standard.filter((t) => prefixes.some((p) => t.name.startsWith(p))).map((t) => `${t.pkg}: ${t.name}`)).toEqual([]);
+  }, 30_000);
 });

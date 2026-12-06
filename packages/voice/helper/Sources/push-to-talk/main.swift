@@ -2,14 +2,20 @@
 // and one global hotkey. Hold the key, speak, let go. The recording goes to the
 // brain on this Mac, the transcript goes into the chat like a typed message,
 // and the answer is read back sentence by sentence while it is still being
-// written. Nothing is recorded unless the key is held, and nothing leaves
-// 127.0.0.1.
+// written.
+//
+// The optional wake phrase (off unless VOICE_WAKE=on or the menu turns it on)
+// keeps the microphone open and recognises the phrase on this Mac; the last
+// 15 seconds of audio sit in memory while it waits. The helper only sends audio
+// to the brain on 127.0.0.1. The question's text is then logged like a typed
+// question, which includes the brain's cloud log unless the turn is private.
+// A wake-started answer that reads private data is not spoken or shown.
 //
 //   push-to-talk                              run the menu bar helper
 //   push-to-talk --check                      print what it found (hotkey, token, brain), no secrets
 //   push-to-talk --ask q.m4a [--out a.m4a]    send a recorded question, no microphone or hotkey needed
 //   push-to-talk --demo                       show each state of the status panel for a few seconds
-//   push-to-talk --self-test                  check the parsing code
+//   push-to-talk --self-test                  check the parsing code and the wake-phrase rules
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
@@ -70,8 +76,15 @@ struct BrainApi {
         return text
     }
 
-    /// Sends a chat message and reads the answer as it streams. `onText` gets each piece as it is written.
-    func chat(_ message: String, conversationId: String?, onText: @escaping (String) -> Void) async throws -> ChatReply {
+    /// How a chat turn ended for the helper.
+    enum ChatOutcome {
+        case answered(ChatReply)
+        /// The gate stopped the answer (a wake-started turn read private data). The stream was closed there.
+        case withheld
+    }
+
+    /// Sends a chat message and reads the answer as it streams. `onText` gets each piece the gate lets through, as it is written.
+    func chat(_ message: String, conversationId: String?, gate: AnswerGate, onText: @escaping (String) -> Void) async throws -> ChatOutcome {
         var body: [String: Any] = ["message": message]
         if let conversationId { body["conversationId"] = conversationId }
         let request = try request("v1/chat", contentType: "application/json", body: JSONSerialization.data(withJSONObject: body))
@@ -89,11 +102,17 @@ struct BrainApi {
             for try await byte in bytes { data.append(byte) }
             throw refusal(http.statusCode, data)
         }
+        var gate = gate
         for try await line in bytes.lines {
-            switch parseChatLine(line) {
-            case .delta(let text): onText(text)
-            case .finished(let reply): return reply
-            case nil: continue
+            guard let event = parseChatLine(line) else { continue }
+            if case .finished(let reply) = event { return .answered(reply) }
+            switch gate.pass(event) {
+            case .say(let text): onText(text)
+            case .withhold:
+                // Nothing more of this answer is read.
+                bytes.task.cancel()
+                return .withheld
+            case .nothing: continue
             }
         }
         throw ApiFailure(message: "The assistant stopped before it answered")
@@ -121,8 +140,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private var work: Task<Void, Never>?
     private var wake: WakeListener?
     private let wakeItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    /// Follow-up questions stay in one conversation until "New conversation" is chosen.
-    private var conversationId: String?
+    /// Follow-up questions stay in one conversation until "New conversation" is chosen. Wake-phrase questions keep their own.
+    private var conversations = Conversations()
 
     /// A press shorter than this is treated as a slip, not a question.
     private let shortestRecording: TimeInterval = 0.4
@@ -212,7 +231,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
     /// The menu item's last choice if there is one, otherwise the VOICE_WAKE setting.
     private var wakeEnabled: Bool {
-        UserDefaults.standard.object(forKey: "wakeEnabled") as? Bool ?? settings.wake
+        wakeStartsOn(saved: UserDefaults.standard.object(forKey: "wakeEnabled") as? Bool, setting: settings.wake)
     }
 
     @objc private func toggleWake() {
@@ -245,6 +264,11 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             self.work = Task { @MainActor in await self.ask(audio, afterWake: true) }
         }
         listener.onNothing = { [weak self] in self?.nothingAsked() }
+        listener.onDropped = { [weak self] in
+            guard let self else { return }
+            self.show(.idle, "The microphone changed", detail: "The question was dropped. Say “\(self.wakeName)” and ask again.", stayFor: 3)
+            self.setMenu(.idle, "Ready")
+        }
         listener.onProblem = { [weak self] message in
             guard let self else { return }
             self.wake = nil
@@ -262,8 +286,23 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         wake?.resume()
     }
 
+    /// The phrase was heard on this Mac, but Whisper's transcript does not have it, so nothing was sent: what it caught may be someone else.
+    private func noQuestionCaught() {
+        show(.idle, "Heard “\(wakeName)”, but no question was caught", detail: "Nothing was sent. Say “\(wakeName)” and ask again, or hold \(settings.hotkey.label).", stayFor: 3.5)
+        setMenu(.idle, "Ready")
+        wake?.resume()
+    }
+
+    /// A wake-started answer read private data: it is not spoken or shown.
+    private func privateWithheld() {
+        speaker.stop()
+        show(.idle, "Private answers need the hotkey", detail: "That answer used your messages, so it is not read out after “\(wakeName)”. Hold \(settings.hotkey.label) and ask again.", stayFor: 5)
+        setMenu(.idle, "Ready")
+        wake?.resume()
+    }
+
     @objc private func newConversation() {
-        conversationId = nil
+        conversations.reset()
         show(.idle, "New conversation", detail: "The next question starts fresh.", stayFor: 2)
         setMenu(.idle, "Ready (new conversation)")
     }
@@ -371,8 +410,18 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             show(.working, "Transcribing…")
             let transcript = try await api.transcribe(audio)
             try Task.checkCancellation()
-            // A recording that began with the wake phrase starts with it; the question is what follows.
-            let heard = afterWake ? stripWakePhrase(transcript, phrase: settings.wakePhrase) : transcript
+            let heard: String
+            if afterWake {
+                // A wake-started recording begins a little before the phrase. Only what follows the phrase is sent;
+                // if Whisper's transcript does not have the phrase, nothing is.
+                guard let question = textAfterWakePhrase(transcript, phrase: settings.wakePhrase) else {
+                    noQuestionCaught()
+                    return
+                }
+                heard = question
+            } else {
+                heard = transcript
+            }
             guard !heard.isEmpty else {
                 nothingAsked()
                 return
@@ -381,7 +430,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
             speaker.begin()
             let turn = work
-            let reply = try await api.chat(heard, conversationId: conversationId) { [weak self] text in
+            let outcome = try await api.chat(heard, conversationId: conversations.id(afterWake: afterWake), gate: AnswerGate(afterWake: afterWake)) { [weak self] text in
                 // Streamed pieces arrive off the main thread. Each whole sentence is spoken as soon as it is written.
                 DispatchQueue.main.async {
                     guard let self, self.work == turn else { return }
@@ -389,7 +438,16 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 }
             }
             try Task.checkCancellation()
-            conversationId = reply.conversationId
+            guard case .answered(let reply) = outcome else {
+                conversations.forgetWake()
+                // Queued behind any pieces still landing, so nothing starts speaking again after it stops.
+                DispatchQueue.main.async {
+                    guard self.work == turn else { return }
+                    self.privateWithheld()
+                }
+                return
+            }
+            conversations.record(reply.conversationId, afterWake: afterWake)
             // Queued behind the streamed pieces above, so the answer is closed only after the last of them has landed.
             DispatchQueue.main.async {
                 guard self.work == turn else { return }
@@ -436,7 +494,7 @@ func runCheck(_ settings: Settings) -> Bool {
     print("panel       \(settings.hud ? "on" : "off (VOICE_HUD)")")
     print("sounds      \(settings.sounds ? "on" : "off (VOICE_SOUNDS)")")
     let chosen = UserDefaults.standard.object(forKey: "wakeEnabled") as? Bool
-    print("wake phrase \"\(settings.wakePhrase)\", \((chosen ?? settings.wake) ? "on" : "off")\(chosen == nil ? "" : " (set from the menu)")")
+    print("wake phrase \"\(settings.wakePhrase)\", \(wakeStartsOn(saved: chosen, setting: settings.wake) ? "on" : "off")\(chosen == nil ? " (VOICE_WAKE)" : " (set from the menu)")")
     return settings.token != nil && reachable
 }
 
@@ -455,7 +513,9 @@ func runAsk(_ settings: Settings, audioPath: String, outPath: String?) -> Never 
             print("heard       \(heard)  (\(seconds(clock.now - mark)))")
             mark = clock.now
             var firstText: Duration?
-            let reply = try await api.chat(heard, conversationId: nil) { _ in if firstText == nil { firstText = clock.now - mark } }
+            guard case .answered(let reply) = try await api.chat(heard, conversationId: nil, gate: AnswerGate(afterWake: false), onText: { _ in if firstText == nil { firstText = clock.now - mark } }) else {
+                throw ApiFailure(message: "the answer was withheld")
+            }
             print("answer      \(reply.answer)  (first words after \(firstText.map(seconds) ?? "-"), all of it after \(seconds(clock.now - mark)))")
             if let outPath {
                 mark = clock.now
