@@ -99,6 +99,83 @@ func parseChatStream(_ body: String) -> ChatReply? {
     return nil
 }
 
+/// One event from the brain's chat stream.
+enum ChatEvent: Equatable {
+    /// A piece of the answer as it is written.
+    case delta(String)
+    case finished(ChatReply)
+}
+
+/// Reads one `data: {...}` line of the chat stream. Other lines (event names, blanks, tool calls) give nil.
+func parseChatLine(_ line: String) -> ChatEvent? {
+    guard line.hasPrefix("data: "),
+          let json = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any],
+          let type = json["type"] as? String
+    else { return nil }
+    if type == "text.delta", let text = json["text"] as? String { return .delta(text) }
+    if type == "turn.finished", let answer = json["answer"] as? String, let conversationId = json["conversationId"] as? String {
+        return .finished(ChatReply(answer: answer, conversationId: conversationId, stopReason: json["stopReason"] as? String ?? "answered"))
+    }
+    return nil
+}
+
+/// Collects streamed text and hands back whole sentences, so speaking can start before the answer is finished.
+struct SentenceBuffer {
+    private var pending = ""
+    /// Shorter pieces wait for more text, so "1." or "e.g." is not spoken on its own.
+    private let shortest = 12
+
+    /// Adds streamed text and returns the sentences that are now complete.
+    mutating func add(_ text: String) -> [String] {
+        pending += text
+        var out: [String] = []
+        var start = pending.startIndex
+        var index = pending.startIndex
+        while index < pending.endIndex {
+            let ch = pending[index]
+            let next = pending.index(after: index)
+            let endsLine = ch == "\n"
+            // A full stop only ends a sentence once the following space has arrived, so "3.5" stays whole.
+            let endsSentence = ".!?؟…".contains(ch) && next < pending.endIndex && pending[next].isWhitespace
+            if endsLine || endsSentence {
+                let piece = pending[start...index].trimmingCharacters(in: .whitespacesAndNewlines)
+                if piece.count >= shortest {
+                    out.append(piece)
+                    start = next
+                }
+            }
+            index = next
+        }
+        pending = String(pending[start...])
+        return out
+    }
+
+    /// Whatever is left when the answer ends.
+    mutating func flush() -> String? {
+        let rest = pending.trimmingCharacters(in: .whitespacesAndNewlines)
+        pending = ""
+        return rest.isEmpty ? nil : rest
+    }
+}
+
+/// Makes written text fit to be read aloud: no markdown marks, bullets, links or code fences.
+func cleanForSpeech(_ text: String) -> String {
+    var out = text
+    out = out.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression) // [title](link) -> title
+    out = out.replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
+    out = out.replacingOccurrences(of: #"(?m)^\s*(?:[-*•]|\d+[.)])\s+"#, with: "", options: .regularExpression) // bullets and "1."
+    out = out.replacingOccurrences(of: #"[*_`#>|]+"#, with: "", options: .regularExpression)
+    out = out.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    return out.trimmingCharacters(in: .whitespaces)
+}
+
+/// Which of the three voices fits a piece of text: "ar" for Arabic script, "tr" for Turkish letters, otherwise "en". The same rule the brain uses.
+func speechLanguage(_ text: String) -> String {
+    if text.unicodeScalars.contains(where: { (0x0600...0x06FF).contains($0.value) || (0x0750...0x077F).contains($0.value) }) { return "ar" }
+    if text.contains(where: { "ğĞşŞıİ".contains($0) }) { return "tr" }
+    return "en"
+}
+
 /// The message in the brain's error body, `{ "error": { "code", "message" } }`, or nil.
 func parseApiError(_ data: Data) -> String? {
     guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -124,6 +201,10 @@ struct Settings {
     var hotkey: Hotkey
     /// Set when VOICE_HOTKEY was given but could not be read; the default is used instead.
     var hotkeyProblem: String?
+    /** Short sounds when listening starts and stops. VOICE_SOUNDS=off turns them off. */
+    var sounds: Bool = true
+    /** The floating status panel. VOICE_HUD=off leaves only the menu bar icon. */
+    var hud: Bool = true
     var envFile: URL?
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
@@ -141,7 +222,8 @@ struct Settings {
             if let parsed = parseHotkey(text) { hotkey = parsed } else { problem = "VOICE_HOTKEY \"\(text)\" is not a hotkey; using \(hotkey.label)" }
         }
         let port = value("BRAIN_PORT").flatMap { Int($0) }.flatMap { (1...65535).contains($0) ? $0 : nil } ?? 8787
-        return Settings(token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem, envFile: envFile)
+        let on = { (name: String) -> Bool in !["off", "false", "0", "no"].contains((value(name) ?? "on").lowercased()) }
+        return Settings(token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem, sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), envFile: envFile)
     }
 
     /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
@@ -209,6 +291,30 @@ func runSelfTest() -> Bool {
     let cut = textToSpeak(long)
     check("speak text: long answers are cut to the limit at a sentence end", cut.count <= 2000 && cut.hasSuffix("."))
     check("speak text: text with no sentence end is cut at the limit", textToSpeak(String(repeating: "a", count: 3000)).count == 2000)
+
+    check("settings: sounds and the status panel are on unless switched off", empty.sounds && empty.hud)
+    let quiet = Settings.from(environment: ["VOICE_SOUNDS": "off", "VOICE_HUD": "0"], file: [:], envFile: nil)
+    check("settings: VOICE_SOUNDS=off and VOICE_HUD=0 switch them off", !quiet.sounds && !quiet.hud)
+
+    check("chat line: a text.delta line gives its text", parseChatLine("data: {\"type\":\"text.delta\",\"text\":\"Hi \"}") == .delta("Hi "))
+    check("chat line: a turn.finished line gives the reply", parseChatLine("data: {\"type\":\"turn.finished\",\"conversationId\":\"c1\",\"answer\":\"Done.\",\"stopReason\":\"answered\"}") == .finished(ChatReply(answer: "Done.", conversationId: "c1", stopReason: "answered")))
+    check("chat line: event names, tool calls and junk give nothing", parseChatLine("event: text.delta") == nil && parseChatLine("data: {\"type\":\"tool.call\"}") == nil && parseChatLine("data: nope") == nil)
+
+    var buffer = SentenceBuffer()
+    check("sentences: nothing is spoken until a sentence is complete", buffer.add("It is sunny in Istan") == [])
+    check("sentences: a sentence is released once the space after its full stop arrives", buffer.add("bul today. Tomor") == ["It is sunny in Istanbul today."])
+    check("sentences: the rest comes out when the answer ends", buffer.flush() == "Tomor")
+    var numbers = SentenceBuffer()
+    check("sentences: a decimal point does not split a number", numbers.add("The high is 3.5 degrees today. ") == ["The high is 3.5 degrees today."])
+    var list = SentenceBuffer()
+    check("sentences: a list number is not spoken on its own", list.add("1. Buy milk and bread\n2. Call Parsa back\n") == ["1. Buy milk and bread", "2. Call Parsa back"])
+    var arabic = SentenceBuffer()
+    check("sentences: the Arabic question mark ends a sentence", arabic.add("هل لديك موعد غدا صباحا؟ نعم") == ["هل لديك موعد غدا صباحا؟"])
+
+    check("speech text: markdown marks, bullets and links are removed", cleanForSpeech("**Two** things:\n- see [the plan](https://x.test/a)\n- `code` at https://y.test") == "Two things: see the plan code at")
+    check("speech language: Arabic script picks the Arabic voice", speechLanguage("مرحبا بك") == "ar")
+    check("speech language: Turkish letters pick the Turkish voice", speechLanguage("Bugün hava güneşli") == "tr")
+    check("speech language: anything else picks the English voice", speechLanguage("It is sunny today") == "en")
 
     for name in failures { print("FAILED  \(name)") }
     print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")

@@ -1,12 +1,14 @@
-// Push to talk for Majed's assistant: a menu bar icon and one global hotkey.
-// Hold the key, speak, let go. The recording goes to the brain on this Mac,
-// the transcript goes into the chat like a typed message, and the answer is
-// read back. Nothing is recorded unless the key is held, and nothing leaves
+// Push to talk for Majed's assistant: a menu bar icon, a floating status panel
+// and one global hotkey. Hold the key, speak, let go. The recording goes to the
+// brain on this Mac, the transcript goes into the chat like a typed message,
+// and the answer is read back sentence by sentence while it is still being
+// written. Nothing is recorded unless the key is held, and nothing leaves
 // 127.0.0.1.
 //
 //   push-to-talk                              run the menu bar helper
 //   push-to-talk --check                      print what it found (hotkey, token, brain), no secrets
 //   push-to-talk --ask q.m4a [--out a.m4a]    send a recorded question, no microphone or hotkey needed
+//   push-to-talk --demo                       show each state of the status panel for a few seconds
 //   push-to-talk --self-test                  check the parsing code
 import AppKit
 import AVFoundation
@@ -16,7 +18,7 @@ struct ApiFailure: Error {
     var message: String
 }
 
-/// The three calls the helper makes, all to the brain on this Mac.
+/// The calls the helper makes, all to the brain on this Mac.
 struct BrainApi {
     let settings: Settings
     let session: URLSession
@@ -40,18 +42,23 @@ struct BrainApi {
         return request
     }
 
+    private func refusal(_ status: Int, _ data: Data) -> ApiFailure {
+        ApiFailure(message: parseApiError(data) ?? "The assistant said \(status)")
+    }
+
     private func send(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
+            if Task.isCancelled { throw CancellationError() }
             throw ApiFailure(message: "The assistant is not running on port \(settings.port)")
         }
         guard let http = response as? HTTPURLResponse else { throw ApiFailure(message: "The assistant gave no answer") }
-        guard (200..<300).contains(http.statusCode) else {
-            throw ApiFailure(message: parseApiError(data) ?? "The assistant said \(http.statusCode)")
-        }
+        guard (200..<300).contains(http.statusCode) else { throw refusal(http.statusCode, data) }
         return data
     }
 
@@ -63,38 +70,46 @@ struct BrainApi {
         return text
     }
 
-    func chat(_ message: String, conversationId: String?) async throws -> ChatReply {
+    /// Sends a chat message and reads the answer as it streams. `onText` gets each piece as it is written.
+    func chat(_ message: String, conversationId: String?, onText: @escaping (String) -> Void) async throws -> ChatReply {
         var body: [String: Any] = ["message": message]
         if let conversationId { body["conversationId"] = conversationId }
-        let data = try await send(request("v1/chat", contentType: "application/json", body: JSONSerialization.data(withJSONObject: body)))
-        guard let reply = parseChatStream(String(decoding: data, as: UTF8.self)) else {
-            throw ApiFailure(message: "The assistant stopped before it answered")
+        let request = try request("v1/chat", contentType: "application/json", body: JSONSerialization.data(withJSONObject: body))
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await session.bytes(for: request)
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw ApiFailure(message: "The assistant is not running on port \(settings.port)")
         }
-        return reply
+        guard let http = response as? HTTPURLResponse else { throw ApiFailure(message: "The assistant gave no answer") }
+        guard (200..<300).contains(http.statusCode) else {
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            throw refusal(http.statusCode, data)
+        }
+        for try await line in bytes.lines {
+            switch parseChatLine(line) {
+            case .delta(let text): onText(text)
+            case .finished(let reply): return reply
+            case nil: continue
+            }
+        }
+        throw ApiFailure(message: "The assistant stopped before it answered")
     }
 
+    /// The spoken answer as an audio file, made by the brain. The hotkey speaks on this Mac instead; this is for `--ask --out` and the phone.
     func speak(_ text: String) async throws -> Data {
         try await send(request("v1/voice/speak", contentType: "application/json", body: JSONSerialization.data(withJSONObject: ["text": text])))
     }
 }
 
-enum Phase {
-    case idle, recording, working, speaking, problem
-
-    var symbol: String {
-        switch self {
-        case .idle: return "mic"
-        case .recording: return "mic.fill"
-        case .working: return "ellipsis.circle"
-        case .speaking: return "speaker.wave.2.fill"
-        case .problem: return "exclamationmark.triangle"
-        }
-    }
-}
-
-final class PushToTalk: NSObject, NSApplicationDelegate, AVAudioPlayerDelegate {
+final class PushToTalk: NSObject, NSApplicationDelegate {
     private let settings: Settings
     private let api: BrainApi
+    private let speaker = Speaker()
+    private var hud: Hud?
     private var statusItem: NSStatusItem!
     private let stateLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let hintLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -102,7 +117,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate, AVAudioPlayerDelegate {
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
     private var recordingStarted: Date?
-    private var player: AVAudioPlayer?
+    private var meter: Timer?
     private var work: Task<Void, Never>?
     /// Follow-up questions stay in one conversation until "New conversation" is chosen.
     private var conversationId: String?
@@ -118,6 +133,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate, AVAudioPlayerDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if settings.hud { hud = Hud() }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.addItem(stateLine)
@@ -131,24 +147,31 @@ final class PushToTalk: NSObject, NSApplicationDelegate, AVAudioPlayerDelegate {
         statusItem.menu = menu
         hintLine.title = "Hold \(settings.hotkey.label) and speak"
 
+        speaker.onSentence = { [weak self] sentence in self?.show(.speaking, "Speaking…", detail: sentence) }
+        speaker.onDone = { [weak self] in self?.finished() }
+
         if settings.token == nil {
-            show(.problem, "BRAIN_LOCAL_TOKEN is not set in .env.local")
+            show(.problem, "BRAIN_LOCAL_TOKEN is not set in .env.local", stayFor: 8)
         } else if !registerHotKey() {
-            show(.problem, "\(settings.hotkey.label) is taken by another app. Set VOICE_HOTKEY in .env.local")
-        } else if let problem = settings.hotkeyProblem {
-            show(.idle, problem)
+            show(.problem, "\(settings.hotkey.label) is taken by another app", detail: "Set VOICE_HOTKEY in .env.local, then open Push to Talk again.", stayFor: 8)
         } else {
-            show(.idle, "Ready")
+            // Shown briefly at launch, so it is clear the helper is running and which key to hold.
+            show(.idle, "Push to talk is ready", detail: settings.hotkeyProblem ?? "Hold \(settings.hotkey.label) and speak.", stayFor: 3)
+            setMenu(.idle, "Ready")
         }
         // Ask for the microphone at launch, so the prompt does not appear mid-sentence.
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
-                if !granted { self.show(.problem, "Microphone is off. Allow it in System Settings > Privacy & Security > Microphone") }
+                if !granted { self.microphoneOff() }
             }
         }
     }
 
-    private func show(_ phase: Phase, _ text: String) {
+    // ── What is on screen ─────────────────────────────────────────────────────
+
+    private var lastDetail: String?
+
+    private func setMenu(_ phase: Phase, _ text: String) {
         stateLine.title = text
         let image = NSImage(systemSymbolName: phase.symbol, accessibilityDescription: text)
         image?.isTemplate = phase != .recording
@@ -156,9 +179,31 @@ final class PushToTalk: NSObject, NSApplicationDelegate, AVAudioPlayerDelegate {
         statusItem.button?.contentTintColor = phase == .recording ? .systemRed : nil
     }
 
+    /// Updates the menu bar icon and the floating panel together.
+    private func show(_ phase: Phase, _ text: String, detail: String? = nil, keepDetail: Bool = false, stayFor: TimeInterval? = nil) {
+        if !keepDetail { lastDetail = detail }
+        setMenu(phase, text)
+        hud?.show(phase, text, detail: lastDetail, stayFor: stayFor)
+    }
+
+    private func microphoneOff() {
+        show(.problem, "The microphone is switched off", detail: "Allow Push to Talk in System Settings > Privacy & Security > Microphone.", stayFor: 8)
+    }
+
+    /// The answer has been spoken (or there was nothing to say): back to idle.
+    private func finished() {
+        setMenu(.idle, "Ready")
+        hud?.hide(after: 1.2)
+    }
+
     @objc private func newConversation() {
         conversationId = nil
-        show(.idle, "Ready (new conversation)")
+        show(.idle, "New conversation", detail: "The next question starts fresh.", stayFor: 2)
+        setMenu(.idle, "Ready (new conversation)")
+    }
+
+    private func play(_ name: String) {
+        if settings.sounds { NSSound(named: name)?.play() }
     }
 
     // ── Hotkey ────────────────────────────────────────────────────────────────
@@ -189,14 +234,13 @@ final class PushToTalk: NSObject, NSApplicationDelegate, AVAudioPlayerDelegate {
     private func keyDown() {
         guard recorder == nil else { return }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            show(.problem, "Microphone is off. Allow it in System Settings > Privacy & Security > Microphone")
+            microphoneOff()
             return
         }
         // Pressing the key while it is thinking or talking cuts it off and starts a new question.
         work?.cancel()
         work = nil
-        player?.stop()
-        player = nil
+        speaker.stop()
 
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("push-to-talk-\(UUID().uuidString).m4a")
         let format: [String: Any] = [
@@ -205,26 +249,44 @@ final class PushToTalk: NSObject, NSApplicationDelegate, AVAudioPlayerDelegate {
             AVNumberOfChannelsKey: 1,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
         ]
-        guard let made = try? AVAudioRecorder(url: url, settings: format), made.record(forDuration: longestRecording) else {
-            show(.problem, "Could not start recording")
+        guard let made = try? AVAudioRecorder(url: url, settings: format) else {
+            show(.problem, "Could not start recording", stayFor: 5)
+            return
+        }
+        made.isMeteringEnabled = true
+        // The sound comes first, so it is not in the recording.
+        play("Tink")
+        guard made.record(forDuration: longestRecording) else {
+            show(.problem, "Could not start recording", stayFor: 5)
             return
         }
         recorder = made
         recordingURL = url
         recordingStarted = Date()
-        show(.recording, "Listening…")
+        show(.recording, "Listening…", detail: "Let go of \(settings.hotkey.label) when you are done.")
+        meter = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
+            guard let self, let recorder = self.recorder else { return }
+            recorder.updateMeters()
+            // averagePower runs from about -60 dB (silence) to 0 dB (loud).
+            let power = recorder.averagePower(forChannel: 0)
+            self.hud?.setLevel(CGFloat(max(0, min(1, (power + 50) / 50))))
+        }
     }
 
     private func keyUp() {
         guard let recorder, let url = recordingURL, let started = recordingStarted else { return }
+        meter?.invalidate()
+        meter = nil
         recorder.stop()
         self.recorder = nil
         recordingURL = nil
         recordingStarted = nil
+        play("Pop")
         let length = Date().timeIntervalSince(started)
         guard length >= shortestRecording, let audio = try? Data(contentsOf: url) else {
             try? FileManager.default.removeItem(at: url)
-            show(.idle, "Hold \(settings.hotkey.label) while you speak")
+            show(.idle, "Too short", detail: "Hold \(settings.hotkey.label) while you speak.", stayFor: 2.5)
+            setMenu(.idle, "Ready")
             return
         }
         // The recording is private. It is sent to the brain on this Mac and deleted here straight away.
@@ -240,36 +302,34 @@ final class PushToTalk: NSObject, NSApplicationDelegate, AVAudioPlayerDelegate {
             show(.working, "Transcribing…")
             let heard = try await api.transcribe(audio)
             try Task.checkCancellation()
-            show(.working, "Thinking…")
-            let reply = try await api.chat(heard, conversationId: conversationId)
+            show(.working, "Thinking…", detail: "You: \(heard)")
+
+            speaker.begin()
+            let turn = work
+            let reply = try await api.chat(heard, conversationId: conversationId) { [weak self] text in
+                // Streamed pieces arrive off the main thread. Each whole sentence is spoken as soon as it is written.
+                DispatchQueue.main.async {
+                    guard let self, self.work == turn else { return }
+                    self.speaker.add(text)
+                }
+            }
             try Task.checkCancellation()
             conversationId = reply.conversationId
-            let text = textToSpeak(reply.answer)
-            guard !text.isEmpty else {
-                show(.idle, "Ready")
-                return
+            // Queued behind the streamed pieces above, so the answer is closed only after the last of them has landed.
+            DispatchQueue.main.async {
+                guard self.work == turn else { return }
+                // If nothing was streamed (an error message, or the daily Claude limit), the final answer is spoken instead.
+                self.speaker.finish(fallback: textToSpeak(reply.answer))
             }
-            show(.working, "Preparing the voice…")
-            let speech = try await api.speak(text)
-            try Task.checkCancellation()
-            let made = try AVAudioPlayer(data: speech)
-            made.delegate = self
-            player = made
-            show(.speaking, "Speaking…")
-            made.play()
         } catch is CancellationError {
             // A new press took over; it sets the status itself.
         } catch let failure as ApiFailure {
-            show(.problem, failure.message)
+            speaker.stop()
+            show(.problem, failure.message, stayFor: 6)
+            setMenu(.problem, failure.message)
         } catch {
-            show(.problem, "Something went wrong. Try again")
-        }
-    }
-
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        if self.player === player {
-            self.player = nil
-            show(.idle, "Ready")
+            speaker.stop()
+            show(.problem, "Something went wrong. Try again.", stayFor: 6)
         }
     }
 }
@@ -296,23 +356,34 @@ func runCheck(_ settings: Settings) -> Bool {
     default: microphone = "not asked yet; the prompt appears on first launch"
     }
     print("microphone  \(microphone)")
+    print("panel       \(settings.hud ? "on" : "off (VOICE_HUD)")")
+    print("sounds      \(settings.sounds ? "on" : "off (VOICE_SOUNDS)")")
     return settings.token != nil && reachable
 }
 
-/// Sends one recorded question through the same three calls the hotkey uses, and optionally saves the spoken answer.
-/// For checking the helper against the brain without a microphone. The text is printed to this terminal only.
+/// Sends one recorded question through the same calls the hotkey uses, with the time each step took,
+/// and optionally saves a spoken answer. For checking the helper against the brain without a microphone.
+/// The text is printed to this terminal only.
 func runAsk(_ settings: Settings, audioPath: String, outPath: String?) -> Never {
     let api = BrainApi(settings: settings)
     Task {
         do {
             let audio = try Data(contentsOf: URL(fileURLWithPath: audioPath))
+            let clock = ContinuousClock()
+            let seconds = { (d: Duration) in String(format: "%.1fs", Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18) }
+            var mark = clock.now
             let heard = try await api.transcribe(audio)
-            print("heard       \(heard)")
-            let reply = try await api.chat(heard, conversationId: nil)
-            print("answer      \(reply.answer)")
-            let speech = try await api.speak(textToSpeak(reply.answer))
-            if let outPath { try speech.write(to: URL(fileURLWithPath: outPath)) }
-            print("speech      \(speech.count) bytes\(outPath.map { ", saved to \($0)" } ?? "")")
+            print("heard       \(heard)  (\(seconds(clock.now - mark)))")
+            mark = clock.now
+            var firstText: Duration?
+            let reply = try await api.chat(heard, conversationId: nil) { _ in if firstText == nil { firstText = clock.now - mark } }
+            print("answer      \(reply.answer)  (first words after \(firstText.map(seconds) ?? "-"), all of it after \(seconds(clock.now - mark)))")
+            if let outPath {
+                mark = clock.now
+                let speech = try await api.speak(textToSpeak(reply.answer))
+                try speech.write(to: URL(fileURLWithPath: outPath))
+                print("speech      \(speech.count) bytes, saved to \(outPath)  (\(seconds(clock.now - mark)))")
+            }
             exit(0)
         } catch let failure as ApiFailure {
             print("failed      \(failure.message)")
@@ -325,12 +396,36 @@ func runAsk(_ settings: Settings, audioPath: String, outPath: String?) -> Never 
     dispatchMain()
 }
 
+/// Walks the status panel through its states, with no microphone, hotkey or brain, so the look can be checked.
+func runDemo() -> Never {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    let hud = Hud()
+    var tick = 0.0
+    let levels = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { _ in
+        tick += 0.35
+        hud.setLevel(CGFloat(0.45 + 0.4 * sin(tick)))
+    }
+    let steps: [(TimeInterval, () -> Void)] = [
+        (0, { hud.show(.recording, "Listening…", detail: "Let go of ⌃⌥Space when you are done.") }),
+        (3, { levels.invalidate(); hud.show(.working, "Transcribing…") }),
+        (5, { hud.show(.working, "Thinking…", detail: "You: What is on my calendar tomorrow?") }),
+        (7.5, { hud.show(.speaking, "Speaking…", detail: "Tomorrow you have Software Verification at 10:00 and a call with Parsa at 15:30. Nothing else is on the calendar.") }),
+        (10.5, { hud.show(.problem, "The assistant is not running on port 8787", stayFor: 2) }),
+        (13.5, { exit(0) }),
+    ]
+    for (delay, step) in steps { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: step) }
+    application.run()
+    exit(0)
+}
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 func value(after flag: String) -> String? {
     guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
     return arguments[index + 1]
 }
 if arguments.contains("--self-test") { exit(runSelfTest() ? 0 : 1) }
+if arguments.contains("--demo") { runDemo() }
 let settings = Settings.load()
 if arguments.contains("--check") { exit(runCheck(settings) ? 0 : 1) }
 if arguments.contains("--ask") {
