@@ -1,0 +1,25 @@
+# LiveKit server for phase A: this Mac only. Run with
+#   livekit-server --config livekit.yaml
+# Signalling and media both stay on the loopback interface, and the TCP media
+# fallback is off, so nothing listens on Wi-Fi or the tailnet.
+port: 7880
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  tcp_port: 0
+  udp_port: 7882
+  node_ip: 127.0.0.1
+  use_external_ip: false
+  # WebRTC skips the loopback interface unless told to use it.
+  enable_loopback_candidate: true
+  interfaces:
+    includes:
+      - lo0
+  ips:
+    includes:
+      - 127.0.0.1/32
+# The --dev key pair, safe only because the server is reachable from this Mac alone.
+keys:
+  devkey: secret
+logging:
+  level: info

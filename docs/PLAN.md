@@ -249,7 +249,7 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | 2, whichever lane frees up | Teams tools, or the email fallback if BAU blocks the sign-in | Sonnet 5.5 | Medium | Assignments and posts show up for a fixed week | In progress |
 | 2 | Voice: Whisper, macOS voices, push-to-talk, the Mac hotkey | Sonnet 5.5 | Medium | I ask by voice on my phone and hear the answer | In progress |
 | 3, after waves 1 and 2 | Morning summary, Qwen vs Claude comparison on the eval set, tune the "I don't know" fallback | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | Summary arrives each morning; all 60 evals run | In progress |
-| 3, after push-to-talk works | Live conversation: Pipecat or LiveKit Agents, voice activity detection, streaming replies, interrupting, WebRTC from the Kagu OS app | Opus 5.5 | High | I hold a hands-free conversation from my phone and can cut it off mid-sentence | Not started |
+| 3, after push-to-talk works | Live conversation: Pipecat or LiveKit Agents, voice activity detection, streaming replies, interrupting, WebRTC from the Kagu OS app | Opus 5.5 | High | I hold a hands-free conversation from my phone and can cut it off mid-sentence | In progress |
 | 4, after about 3 weeks of use | Fine-tune: corrections to training pairs, LoRA on Qwen3 8B with mlx-lm | Opus 5.5 | High | Tuned model beats base on the eval set without forgetting | Not started |
 | Any time | Review a lane before merge | Opus 5.5 | High | No open findings | Not started |
 | Any time | Small chores: renames, docs, config | Haiku 5.5 | Low | Done | Not started |
