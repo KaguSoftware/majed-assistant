@@ -11,5 +11,7 @@ describeToolContract(() => createCalendarPackage(fakeHost(), { eventkit: client 
     calendar_list_events: { from: "tomorrow" },
     calendar_find_free_slots: { from: "tomorrow", durationMinutes: 30 },
     calendar_draft_event: { title: "Lunch with Parsa", start: "2026-12-08T13:00", durationMinutes: 60 },
+    calendar_draft_delete_events: { refs: ["Standup|2026-12-06T07:00:00Z"] },
+    calendar_draft_update_event: { ref: "Standup|2026-12-06T07:00:00Z", title: "Standup (moved)" },
   },
 });

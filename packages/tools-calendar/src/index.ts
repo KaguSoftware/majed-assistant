@@ -64,12 +64,14 @@ function range(host: HostServices, fromSpec: string, toSpec: string | undefined)
 }
 
 const EventSchema = z.object({
+  ref: z.string().describe("Names this event for calendar_draft_delete_events and calendar_draft_update_event. Copy it exactly"),
   title: z.string(),
   start: z.string().describe("Local time YYYY-MM-DDTHH:mm, or YYYY-MM-DD for an all-day event"),
   end: z.string().describe("Local time YYYY-MM-DDTHH:mm, or the last day YYYY-MM-DD for an all-day event"),
   allDay: z.boolean(),
   calendar: z.string(),
   busy: z.boolean().describe("False for events marked free, declined or cancelled"),
+  recurring: z.boolean().describe("One occurrence of a repeating event"),
   location: z.string().optional(),
   notes: z.string().optional(),
 });
@@ -78,6 +80,7 @@ function present(event: RawEvent, tz: string): z.infer<typeof EventSchema> {
   const start = new Date(event.start);
   const end = new Date(event.end);
   const out: z.infer<typeof EventSchema> = {
+    ref: refOf(event),
     title: event.title,
     start: event.allDay ? formatDate(localDateOf(start, tz)) : formatLocal(start, tz),
     // EventKit ends an all-day event on its last day, or at midnight after it.
@@ -87,6 +90,7 @@ function present(event: RawEvent, tz: string): z.infer<typeof EventSchema> {
     allDay: event.allDay,
     calendar: event.calendar,
     busy: event.busy,
+    recurring: event.recurring ?? false,
   };
   if (event.location) out.location = event.location;
   if (event.notes) out.notes = event.notes.slice(0, MAX_NOTES);
@@ -103,6 +107,63 @@ const CreatePayloadSchema = z.object({
   calendarName: z.string().min(1),
   location: z.string().max(300).optional(),
   notes: z.string().max(5_000).optional(),
+});
+
+// ── Naming one occurrence ───────────────────────────────────────────────────
+// A repeating event shares one id across every occurrence, so a ref is the id
+// plus the occurrence's start instant.
+
+function refOf(event: Pick<RawEvent, "id" | "start">): string {
+  return `${event.id}|${event.start}`;
+}
+
+function parseRef(ref: string): { id: string; start: string } {
+  const at = ref.lastIndexOf("|");
+  const id = ref.slice(0, at);
+  const start = ref.slice(at + 1);
+  if (at <= 0 || !z.iso.datetime().safeParse(start).success) {
+    throw new Error("That is not an event ref. Call calendar_list_events and copy the event's `ref` exactly.");
+  }
+  return { id, start };
+}
+
+const RefField = z
+  .string()
+  .min(3)
+  .max(500)
+  .describe("The event's `ref` from calendar_list_events, copied exactly");
+
+const OccurrenceSchema = z.object({
+  id: z.string().min(1),
+  start: z.iso.datetime(),
+  end: z.iso.datetime(),
+  allDay: z.boolean(),
+  /** For the approval card only. */
+  title: z.string().max(200),
+  calendarName: z.string(),
+  recurring: z.boolean(),
+});
+
+const DeletePayloadSchema = z.object({
+  timeZone: z.string().refine(isValidTimeZone, "not a time zone"),
+  events: z.array(OccurrenceSchema).min(1).max(20),
+});
+
+const UpdatePayloadSchema = z.object({
+  timeZone: z.string().refine(isValidTimeZone, "not a time zone"),
+  /** The occurrence as it was when drafted; shown on the card, never written back. */
+  before: OccurrenceSchema.extend({ location: z.string().max(300).optional(), notes: z.string().max(500).optional() }),
+  /** Only what changes. "" clears location or notes. */
+  changes: z
+    .object({
+      title: z.string().min(1).max(200).optional(),
+      start: z.iso.datetime().optional(),
+      end: z.iso.datetime().optional(),
+      allDay: z.boolean().optional(),
+      location: z.string().max(300).optional(),
+      notes: z.string().max(5_000).optional(),
+    })
+    .refine((c) => Object.keys(c).length > 0, "nothing changes"),
 });
 
 export interface CalendarOptions {
@@ -267,6 +328,165 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
     },
   });
 
+  /** The occurrence a ref names, from EventKit now, in a calendar Majed can change. */
+  async function lookup(ref: string): Promise<RawEvent> {
+    const { id, start } = parseRef(ref);
+    const at = new Date(start);
+    const nearby = await eventkit.events(new Date(at.getTime() - 1000), new Date(at.getTime() + 2 * 86_400_000));
+    const found = nearby.find((e) => e.id === id && new Date(e.start).getTime() === at.getTime());
+    if (!found) throw new Error("That event is no longer in the calendar at that time. Call calendar_list_events again.");
+    const calendar = (await eventkit.calendars()).find((c) => c.id === found.calendarId);
+    if (!calendar?.writable) throw new Error(`The calendar "${found.calendar}" is read-only, so its events can't be changed or deleted.`);
+    return found;
+  }
+
+  const occurrenceOf = (e: RawEvent): z.infer<typeof OccurrenceSchema> => ({
+    id: e.id,
+    start: e.start,
+    end: e.end,
+    allDay: e.allDay,
+    title: e.title.slice(0, 200),
+    calendarName: e.calendar,
+    recurring: e.recurring ?? false,
+  });
+
+  const when = (o: { start: string; end: string; allDay: boolean }, tz: string) =>
+    describeRange(new Date(o.start), new Date(o.end), o.allDay, tz);
+
+  const deleteEvents = defineDraftTool({
+    name: "calendar_draft_delete_events",
+    description:
+      "Drafts deleting one or more events (up to 20) from Majed's calendar, for him to approve. Nothing is deleted until he approves. " +
+      "First call calendar_list_events, then pass the `ref` of each event to delete. " +
+      "For a repeating event only that one occurrence is deleted, never the whole series.",
+    audience: "owner",
+    privacy: "standard",
+    input: z.object({ refs: z.array(RefField).min(1).max(20) }),
+    payload: DeletePayloadSchema,
+    result: z.object({ deleted: z.number().int() }),
+    async prepare(input) {
+      const events: RawEvent[] = [];
+      for (const ref of new Set(input.refs)) events.push(await lookup(ref));
+      return { timeZone: timeZoneOf(host), events: events.map(occurrenceOf) };
+    },
+    preview: (payload) => {
+      const [first] = payload.events;
+      const single = payload.events.length === 1 && first;
+      return {
+        title: single ? `Delete from calendar: ${first.title}` : `Delete ${payload.events.length} calendar events`,
+        body: payload.events
+          .map((e) => `${e.title}\n${when(e, payload.timeZone)} · ${e.calendarName}${e.recurring ? " · only this occurrence" : ""}`)
+          .join("\n\n"),
+        fields: [{ label: "Undo", value: "Deleted events can't be brought back from here." }],
+      };
+    },
+    async execute(payload) {
+      return eventkit.remove(payload.events.map((e) => ({ id: e.id, start: e.start })));
+    },
+  });
+
+  const updateEvent = defineDraftTool({
+    name: "calendar_draft_update_event",
+    description:
+      "Drafts a change to one event on Majed's calendar, for him to approve: its title, time, location or notes. Nothing changes until he approves. " +
+      "First call calendar_list_events and pass the event's `ref`, plus only what changes. " +
+      "Give a new `start` as local time YYYY-MM-DDTHH:mm (YYYY-MM-DD for all-day); the length stays the same unless you give `end` or `durationMinutes`. " +
+      "An empty location or notes clears it. For a repeating event only that one occurrence changes.",
+    audience: "owner",
+    privacy: "standard",
+    input: z.object({
+      ref: RefField,
+      title: z.string().min(1).max(200).optional(),
+      start: z.string().min(1).max(40).optional(),
+      end: z.string().min(1).max(40).optional(),
+      durationMinutes: z.number().int().min(5).max(1440).optional(),
+      allDay: z.boolean().optional(),
+      location: z.string().max(300).optional(),
+      notes: z.string().max(5_000).optional(),
+    }),
+    payload: UpdatePayloadSchema,
+    result: z.object({ eventId: z.string(), calendar: z.string() }),
+    async prepare(input) {
+      const tz = timeZoneOf(host);
+      const current = await lookup(input.ref);
+      const changes: z.infer<typeof UpdatePayloadSchema>["changes"] = {};
+      if (input.title !== undefined && input.title.trim() !== current.title) changes.title = input.title.trim();
+      if (input.location !== undefined && input.location !== (current.location ?? "")) changes.location = input.location;
+      if (input.notes !== undefined && input.notes !== (current.notes ?? "")) changes.notes = input.notes;
+
+      const allDay = input.allDay ?? current.allDay;
+      if (allDay !== current.allDay && input.start === undefined) {
+        throw new Error("Give `start` too when switching an event between all-day and timed.");
+      }
+      const timing = input.start !== undefined || input.end !== undefined || input.durationMinutes !== undefined || allDay !== current.allDay;
+      if (timing) {
+        const oldStart = new Date(current.start);
+        const oldEnd = new Date(current.end);
+        let start: Date;
+        let end: Date;
+        if (allDay) {
+          // All-day events run from the first day's midnight; `end` is the last day, as in calendar_draft_event.
+          const oldFirst = localDateOf(oldStart, tz);
+          const oldLast = localDateOf(new Date(Math.max(oldStart.getTime(), oldEnd.getTime() - 1000)), tz);
+          const first = input.start !== undefined ? parseDate(input.start) : oldFirst;
+          if (!first) throw new Error("An all-day event needs `start` as YYYY-MM-DD.");
+          const spanDays = Math.round((startOfDay(oldLast, tz).getTime() - startOfDay(oldFirst, tz).getTime()) / 86_400_000);
+          const last = input.end !== undefined ? parseDate(input.end) : addDays(first, current.allDay ? spanDays : 0);
+          if (!last) throw new Error("An all-day event needs `end` as YYYY-MM-DD.");
+          if (formatDate(last) < formatDate(first)) throw new Error("The end day is before the start day.");
+          start = startOfDay(first, tz);
+          end = startOfDay(last, tz);
+        } else {
+          start = input.start !== undefined ? parseDateTime(input.start, tz) : oldStart;
+          const length = current.allDay ? 60 * 60_000 : oldEnd.getTime() - oldStart.getTime();
+          end =
+            input.end !== undefined
+              ? parseDateTime(input.end, tz)
+              : new Date(start.getTime() + (input.durationMinutes !== undefined ? input.durationMinutes * 60_000 : length));
+          if (end.getTime() <= start.getTime()) throw new Error("The event must end after it starts.");
+        }
+        if (allDay !== current.allDay) changes.allDay = allDay;
+        if (start.getTime() !== oldStart.getTime() || end.getTime() !== oldEnd.getTime() || changes.allDay !== undefined) {
+          changes.start = start.toISOString();
+          changes.end = end.toISOString();
+        }
+      }
+      if (Object.keys(changes).length === 0) throw new Error("That is how the event already is; nothing would change.");
+      return {
+        timeZone: tz,
+        before: {
+          ...occurrenceOf(current),
+          ...(current.location ? { location: current.location.slice(0, 300) } : {}),
+          ...(current.notes ? { notes: current.notes.slice(0, 500) } : {}),
+        },
+        changes,
+      };
+    },
+    preview: ({ before, changes, timeZone }) => {
+      const after = { start: changes.start ?? before.start, end: changes.end ?? before.end, allDay: changes.allDay ?? before.allDay };
+      const fields: Array<{ label: string; value: string }> = [];
+      if (changes.title !== undefined) fields.push({ label: "Title", value: `${before.title} → ${changes.title}` });
+      if (changes.start !== undefined) fields.push({ label: "When", value: `${when(before, timeZone)} → ${when(after, timeZone)}` });
+      if (changes.location !== undefined) {
+        fields.push({ label: "Where", value: changes.location === "" ? `remove "${before.location ?? ""}"` : `${before.location ?? "none"} → ${changes.location}` });
+      }
+      if (changes.notes !== undefined) {
+        fields.push({ label: "Notes", value: changes.notes === "" ? "remove the notes" : changes.notes.slice(0, 2_000) });
+      }
+      fields.push({ label: "Calendar", value: before.calendarName });
+      if (before.recurring) fields.push({ label: "Repeats", value: "Only this occurrence changes, not the rest of the series." });
+      return {
+        title: `Change calendar event: ${before.title}`,
+        body: when(after, timeZone),
+        fields,
+      };
+    },
+    async execute({ before, changes }) {
+      const saved = await eventkit.update({ id: before.id, occurrenceStart: before.start, ...changes });
+      return { eventId: saved.id, calendar: saved.calendar };
+    },
+  });
+
   const doctor: DoctorCheck[] = [
     {
       name: "eventkit",
@@ -296,7 +516,7 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
     },
   ];
 
-  return { name: "calendar", tools: [listEvents, findSlots, draftEvent], doctor };
+  return { name: "calendar", tools: [listEvents, findSlots, draftEvent, deleteEvents, updateEvent], doctor };
 }
 
 async function chooseCalendar(calendars: readonly CalendarInfo[], name: string | undefined): Promise<CalendarInfo> {

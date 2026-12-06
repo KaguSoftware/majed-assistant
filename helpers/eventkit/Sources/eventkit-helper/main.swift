@@ -1,10 +1,17 @@
-// EventKit helper: reads Apple Calendar and creates events, as JSON on stdout.
+// EventKit helper: reads Apple Calendar and creates, changes and deletes
+// events, as JSON on stdout.
 //
 //   eventkit-helper status                       permission state, never prompts
 //   eventkit-helper request-access               asks macOS for calendar access
 //   eventkit-helper calendars                    every calendar, all accounts
 //   eventkit-helper events --from ISO --to ISO   events overlapping the window
 //   eventkit-helper create                       reads one event as JSON on stdin
+//   eventkit-helper update                       changes one occurrence (JSON on stdin)
+//   eventkit-helper delete                       deletes occurrences (JSON on stdin)
+//
+// An occurrence is named by its event id plus its start: a repeating event
+// shares one id across every occurrence. Changes and deletes only ever touch
+// that one occurrence (span .thisEvent), never the whole series.
 //
 // Errors are one JSON object on stderr, {"error": "..."}, and exit code 1.
 // Dates in and out are ISO 8601 instants. The Node side owns time zones.
@@ -101,6 +108,7 @@ func describe(_ event: EKEvent) -> [String: Any] {
         "calendarId": event.calendar.calendarIdentifier,
         "calendar": event.calendar.title,
         "busy": busy,
+        "recurring": event.hasRecurrenceRules,
     ]
     if let location = event.location, !location.isEmpty { out["location"] = location }
     if let notes = event.notes, !notes.isEmpty { out["notes"] = notes }
@@ -111,6 +119,25 @@ func arg(_ name: String) -> String? {
     let args = CommandLine.arguments
     guard let index = args.firstIndex(of: name), index + 1 < args.count else { return nil }
     return args[index + 1]
+}
+
+/// The occurrence of event `id` that starts at `startText`, in a writable calendar.
+func occurrence(_ id: String, _ startText: String) -> EKEvent {
+    let start = parseDate(startText, "start")
+    let predicate = store.predicateForEvents(withStart: start.addingTimeInterval(-1), end: start.addingTimeInterval(2 * 86_400), calendars: nil)
+    guard let event = store.events(matching: predicate).first(where: {
+        $0.eventIdentifier == id && abs($0.startDate.timeIntervalSince(start)) < 1
+    }) else {
+        fail("that event is no longer in the calendar at \(startText); list the events again")
+    }
+    if !event.calendar.allowsContentModifications { fail("calendar \"\(event.calendar.title)\" is read-only") }
+    return event
+}
+
+func readJSON() -> [String: Any] {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    guard let json = try? JSONSerialization.jsonObject(with: input) as? [String: Any] else { fail("expected a JSON object on stdin") }
+    return json
 }
 
 let command = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
@@ -179,6 +206,45 @@ case "create":
     }
     emit(["id": event.eventIdentifier ?? "", "calendarId": event.calendar.calendarIdentifier, "calendar": event.calendar.title])
 
+case "update":
+    requireFullAccess()
+    let json = readJSON()
+    guard let id = json["id"] as? String, let occurrenceStart = json["occurrenceStart"] as? String
+    else { fail("update needs id and occurrenceStart") }
+    let event = occurrence(id, occurrenceStart)
+    // Only the keys that are present change. An empty location or notes clears it.
+    if let title = json["title"] as? String { event.title = title }
+    if let allDay = json["allDay"] as? Bool { event.isAllDay = allDay }
+    if let startText = json["start"] as? String { event.startDate = parseDate(startText, "start") }
+    if let endText = json["end"] as? String { event.endDate = parseDate(endText, "end") }
+    if event.endDate < event.startDate { fail("end is before start") }
+    if let location = json["location"] as? String { event.location = location.isEmpty ? nil : location }
+    if let notes = json["notes"] as? String { event.notes = notes.isEmpty ? nil : notes }
+    do {
+        try store.save(event, span: .thisEvent)
+    } catch {
+        fail("could not save the event: \(error.localizedDescription)")
+    }
+    emit(["id": event.eventIdentifier ?? "", "calendarId": event.calendar.calendarIdentifier, "calendar": event.calendar.title])
+
+case "delete":
+    requireFullAccess()
+    let json = readJSON()
+    guard let items = json["events"] as? [[String: Any]], !items.isEmpty else { fail("delete needs a non-empty events list") }
+    // Find every occurrence first, so a missing one deletes nothing.
+    let events = items.map { item -> EKEvent in
+        guard let id = item["id"] as? String, let start = item["start"] as? String else { fail("each event needs id and start") }
+        return occurrence(id, start)
+    }
+    do {
+        for event in events { try store.remove(event, span: .thisEvent, commit: false) }
+        try store.commit()
+    } catch {
+        store.reset()
+        fail("could not delete the events: \(error.localizedDescription)")
+    }
+    emit(["deleted": events.count])
+
 default:
-    fail("unknown command \"\(command)\"; use status, request-access, calendars, events or create")
+    fail("unknown command \"\(command)\"; use status, request-access, calendars, events, create, update or delete")
 }

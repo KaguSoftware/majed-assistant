@@ -27,6 +27,8 @@ export const RawEventSchema = z.object({
   calendarId: z.string(),
   calendar: z.string(),
   busy: z.boolean(),
+  /** True for one occurrence of a repeating event. Helpers built before this field send nothing. */
+  recurring: z.boolean().optional(),
   location: z.string().optional(),
   notes: z.string().optional(),
 });
@@ -38,6 +40,25 @@ export interface NewEvent {
   end: string;
   allDay: boolean;
   calendarId: string;
+  location?: string | undefined;
+  notes?: string | undefined;
+}
+
+/** One occurrence: a repeating event shares its id, so the start tells them apart. */
+export interface Occurrence {
+  id: string;
+  /** ISO instant, exactly as the helper reported it. */
+  start: string;
+}
+
+/** What changes on one occurrence. Absent keeps the current value; "" clears location or notes. */
+export interface EventChange {
+  id: string;
+  occurrenceStart: string;
+  title?: string | undefined;
+  start?: string | undefined;
+  end?: string | undefined;
+  allDay?: boolean | undefined;
   location?: string | undefined;
   notes?: string | undefined;
 }
@@ -145,6 +166,10 @@ export interface EventKitClient {
   calendars(): Promise<CalendarInfo[]>;
   events(from: Date, to: Date): Promise<RawEvent[]>;
   create(event: NewEvent): Promise<{ id: string; calendarId: string; calendar: string }>;
+  /** Changes one occurrence only, never the rest of a series. */
+  update(change: EventChange): Promise<{ id: string; calendarId: string; calendar: string }>;
+  /** Deletes these occurrences, all or none. */
+  remove(occurrences: readonly Occurrence[]): Promise<{ deleted: number }>;
 }
 
 export function createEventKitClient(run: HelperRunner): EventKitClient {
@@ -160,6 +185,12 @@ export function createEventKitClient(run: HelperRunner): EventKitClient {
     },
     async create(event) {
       return parse(CreatedSchema, await run(["create"], JSON.stringify(event)));
+    },
+    async update(change) {
+      return parse(CreatedSchema, await run(["update"], JSON.stringify(change)));
+    },
+    async remove(occurrences) {
+      return parse(z.object({ deleted: z.number().int() }), await run(["delete"], JSON.stringify({ events: occurrences })));
     },
   };
 }
