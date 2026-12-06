@@ -26,6 +26,8 @@ export interface ChatRequest {
   tools?: OllamaTool[];
   think: boolean;
   numCtx?: number;
+  /** Stop after this many tokens. The warm-up asks for one. */
+  maxTokens?: number;
   signal?: AbortSignal;
   /** Called with each piece of the answer as it streams. */
   onDelta?: (text: string) => void;
@@ -79,7 +81,15 @@ const ChunkSchema = z.object({
 
 const TagsSchema = z.object({ models: z.array(z.object({ name: z.string() })) });
 
-export function createOllamaClient(options: { host: string; fetch?: typeof fetch }): OllamaClient {
+/** Used when the caller does not pass a context size. Must hold the system prompt, every tool and the conversation. */
+export const DEFAULT_NUM_CTX = 16384;
+
+/**
+ * `keepAlive` is how long Ollama keeps the model loaded after a request. While
+ * it stays loaded, Ollama remembers the prompt and tool list it already read;
+ * once it unloads, the next question waits for all of it to be read again.
+ */
+export function createOllamaClient(options: { host: string; fetch?: typeof fetch; keepAlive?: string }): OllamaClient {
   const doFetch = options.fetch ?? fetch;
 
   async function request(path: string, init?: RequestInit): Promise<Response> {
@@ -119,7 +129,8 @@ export function createOllamaClient(options: { host: string; fetch?: typeof fetch
           ...(req.tools && req.tools.length > 0 ? { tools: req.tools } : {}),
           think: req.think,
           stream: true,
-          options: { num_ctx: req.numCtx ?? 8192 },
+          keep_alive: options.keepAlive ?? "24h",
+          options: { num_ctx: req.numCtx ?? DEFAULT_NUM_CTX, ...(req.maxTokens ? { num_predict: req.maxTokens } : {}) },
         }),
         ...(req.signal ? { signal: req.signal } : {}),
       });

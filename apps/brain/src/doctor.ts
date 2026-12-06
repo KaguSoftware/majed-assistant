@@ -30,6 +30,37 @@ const ok = (detail: string): DoctorResult => ({ status: "ok", detail });
 const fail = (detail: string, fix: string): DoctorResult => ({ status: "fail", detail, fix });
 const skip = (detail: string, fix?: string): DoctorResult => ({ status: "skip", detail, ...(fix ? { fix } : {}) });
 
+/**
+ * A rough token count from a character count. On 6 Dec 2026 the real prompt and
+ * tool list measured 3.9 characters per token on qwen3:8b; 3.5 leaves a margin.
+ */
+export const estimateTokens = (chars: number): number => Math.ceil(chars / 3.5);
+
+/** Tokens kept free for the conversation, tool results and the answer. */
+export const CONTEXT_RESERVE_TOKENS = 3000;
+
+/**
+ * Fails when the system prompt and the tool list no longer fit Qwen's context
+ * window with room to spare. Ollama does not report this: it silently cuts the
+ * start of the prompt, so the model loses the system prompt and the first
+ * tools, and re-reads what is left on every turn.
+ */
+export function contextCheck(input: { systemPrompt: string; tools: readonly unknown[]; numCtx: number }): DoctorCheck {
+  return {
+    name: "qwen context",
+    async run() {
+      const prompt = estimateTokens(input.systemPrompt.length + JSON.stringify(input.tools).length);
+      const needed = prompt + CONTEXT_RESERVE_TOKENS;
+      return needed <= input.numCtx
+        ? ok(`the prompt and ${input.tools.length} tools take about ${prompt} of ${input.numCtx} tokens`)
+        : fail(
+            `the prompt and ${input.tools.length} tools take about ${prompt} tokens, too many for a context of ${input.numCtx}; Ollama cuts the prompt and the model loses tools`,
+            `set QWEN_NUM_CTX to at least ${Math.ceil(needed / 1024) * 1024} in .env.local, or shorten tool descriptions`,
+          );
+    },
+  };
+}
+
 /** The foundation's own checks. Each tool package adds its own through `doctor`. */
 export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
   const { config } = deps;

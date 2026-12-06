@@ -37,9 +37,26 @@ describe("ollama client", () => {
           messages: [{ role: "user", content: "hi" }],
           think: false,
           stream: true,
-          options: { num_ctx: 8192 },
+          keep_alive: "24h",
+          options: { num_ctx: 16384 },
         },
       ],
+    ]);
+  });
+
+  it("ollama client: sends the configured keep-alive and context size, and a token limit when asked", async () => {
+    const sent: unknown[] = [];
+    const client = createOllamaClient({
+      host: "http://ollama.test",
+      keepAlive: "10m",
+      fetch: ollamaHttp((_path, body) => {
+        sent.push(body);
+        return { chunks: [line({ message: { content: "" }, done: true })] };
+      }),
+    });
+    await client.chat({ model: "qwen3:8b", messages: [{ role: "user", content: "hi" }], think: false, numCtx: 4096, maxTokens: 1 });
+    expect(sent).toEqual([
+      { model: "qwen3:8b", messages: [{ role: "user", content: "hi" }], think: false, stream: true, keep_alive: "10m", options: { num_ctx: 4096, num_predict: 1 } },
     ]);
   });
 

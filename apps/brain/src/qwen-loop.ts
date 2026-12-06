@@ -1,5 +1,5 @@
 /** The agent loop on Qwen3 through Ollama. */
-import type { ToolContext, ToolGateway } from "@assistant/mcp-server";
+import type { Caller, ToolContext, ToolGateway } from "@assistant/mcp-server";
 import { sourcesFrom, withSources } from "./sources.js";
 import type { OllamaClient, OllamaMessage, OllamaTool } from "./ollama.js";
 
@@ -26,11 +26,16 @@ export interface QwenTurnResult {
   stopReason: "answered" | "step_cap";
 }
 
-export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult> {
-  const tools: OllamaTool[] = input.gateway.describeTools(input.ctx.caller).map((tool) => {
+/** The tool list as Ollama wants it. The warm-up and the doctor use the same list, so they measure what a real turn sends. */
+export function ollamaTools(gateway: ToolGateway, caller: Caller): OllamaTool[] {
+  return gateway.describeTools(caller).map((tool) => {
     const { $schema: _unused, ...parameters } = tool.inputSchema;
     return { type: "function", function: { name: tool.name, description: tool.description, parameters } };
   });
+}
+
+export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult> {
+  const tools = ollamaTools(input.gateway, input.ctx.caller);
 
   const messages: OllamaMessage[] = [
     { role: "system", content: input.systemPrompt },

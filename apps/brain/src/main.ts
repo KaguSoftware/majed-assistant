@@ -29,6 +29,9 @@ host.log.info(`brain listening on http://127.0.0.1:${config.port} (MCP on ${conf
 await doctor();
 process.stderr.write(`${formatDoctor(brain.health?.checks ?? [])}\n`);
 
+// In the background: Qwen reads the prompt and tools once now, so the first question does not wait for it.
+void brain.warmUp().then((ready) => host.log.info(ready ? "qwen: prompt and tools read, ready for the first question" : "qwen: warm-up skipped, Ollama did not answer"));
+
 const timers = [
   setInterval(() => void doctor().catch(() => {}), DOCTOR_EVERY_MS),
   setInterval(() => void cloud.flush().catch(() => {}), FLUSH_EVERY_MS),

@@ -4,7 +4,17 @@ import path from "node:path";
 import type { DoctorCheck, ToolPackage } from "@assistant/mcp-server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig, type Config } from "./config.js";
-import { coreChecks, formatDoctor, packageChecks, runDoctor, type DoctorDeps, type NamedResult } from "./doctor.js";
+import {
+  CONTEXT_RESERVE_TOKENS,
+  contextCheck,
+  coreChecks,
+  estimateTokens,
+  formatDoctor,
+  packageChecks,
+  runDoctor,
+  type DoctorDeps,
+  type NamedResult,
+} from "./doctor.js";
 import { KAGUOS_REFRESH_TOKEN } from "./host.js";
 import { OllamaError } from "./ollama.js";
 import { fakeOllama } from "./testing/fakes.js";
@@ -209,5 +219,33 @@ describe("config", () => {
   it("config: Claude's built-in tools can be turned off entirely", () => {
     expect(loadConfig({ CLAUDE_BUILTIN_TOOLS: "" }).claude.builtinTools).toEqual([]);
     expect(loadConfig({ CLAUDE_BUILTIN_TOOLS: "WebSearch, WebFetch" }).claude.builtinTools).toEqual(["WebSearch", "WebFetch"]);
+  });
+});
+
+describe("doctor: qwen context", () => {
+  const tools = (count: number, chars: number) => Array.from({ length: count }, (_, i) => ({ name: `tool_${i}`, description: "x".repeat(chars) }));
+
+  it("qwen context: a prompt and tool list that fit, with room for the conversation, pass", async () => {
+    const result = await contextCheck({ systemPrompt: "s".repeat(5000), tools: tools(40, 600), numCtx: 16384 }).run();
+    expect(result).toMatchObject({ status: "ok" });
+    expect(result.detail).toContain("40 tools");
+  });
+
+  it("qwen context: a prompt and tool list bigger than the context fail, because Ollama would cut the prompt and the model would lose tools", async () => {
+    const result = await contextCheck({ systemPrompt: "s".repeat(5000), tools: tools(40, 600), numCtx: 8192 }).run();
+    expect(result).toMatchObject({ status: "fail" });
+    expect(result.fix).toContain("QWEN_NUM_CTX");
+  });
+
+  it("qwen context: the room kept for the conversation counts, so a prompt that only just fits still fails", async () => {
+    const chars = 5000 + JSON.stringify(tools(10, 100)).length;
+    const exactly = estimateTokens(chars);
+    expect((await contextCheck({ systemPrompt: "s".repeat(5000), tools: tools(10, 100), numCtx: exactly + CONTEXT_RESERVE_TOKENS - 1 }).run()).status).toBe("fail");
+    expect((await contextCheck({ systemPrompt: "s".repeat(5000), tools: tools(10, 100), numCtx: exactly + CONTEXT_RESERVE_TOKENS }).run()).status).toBe("ok");
+  });
+
+  it("qwen context: the default context size is big enough for the real size measured on 6 Dec 2026 (4,889 characters of prompt, 27,809 of tools)", async () => {
+    const result = await contextCheck({ systemPrompt: "s".repeat(4889), tools: [{ blob: "t".repeat(27_790) }], numCtx: config().qwenNumCtx }).run();
+    expect(result.status).toBe("ok");
   });
 });

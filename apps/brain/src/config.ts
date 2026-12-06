@@ -27,7 +27,14 @@ const EnvSchema = z.object({
 
   OLLAMA_HOST: z.url().default("http://127.0.0.1:11434"),
   QWEN_MODEL: z.string().min(1).default("qwen3:8b"),
-  QWEN_NUM_CTX: z.coerce.number().int().min(2048).default(8192),
+  /**
+   * Qwen's context window in tokens. It has to hold the system prompt, every tool and the conversation:
+   * when it is too small Ollama silently cuts the start of the prompt, and the model loses tools and re-reads everything each turn.
+   * `pnpm run doctor` checks that it is big enough ("qwen context").
+   */
+  QWEN_NUM_CTX: z.coerce.number().int().min(2048).default(16384),
+  /** How long Ollama keeps Qwen loaded after a question, e.g. "24h" or "30m". */
+  QWEN_KEEP_ALIVE: z.string().min(1).default("24h"),
 
   CLAUDE_BIN: z.string().min(1).default("claude"),
   CLAUDE_MODEL: optional(z.string().min(1)),
@@ -55,6 +62,7 @@ export interface Config {
   ollamaHost: string;
   qwenModel: string;
   qwenNumCtx: number;
+  qwenKeepAlive: string;
   claude: {
     bin: string;
     model: string | undefined;
@@ -84,6 +92,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ollamaHost: e.OLLAMA_HOST.replace(/\/+$/, ""),
     qwenModel: e.QWEN_MODEL,
     qwenNumCtx: e.QWEN_NUM_CTX,
+    qwenKeepAlive: e.QWEN_KEEP_ALIVE,
     claude: {
       bin: e.CLAUDE_BIN,
       model: e.CLAUDE_MODEL,

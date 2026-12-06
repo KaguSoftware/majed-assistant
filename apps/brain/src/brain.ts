@@ -20,7 +20,7 @@ import type { NamedResult } from "./doctor.js";
 import type { LocalStore } from "./local-store.js";
 import type { McpRuns } from "./mcp-http.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
-import { MAX_TOOL_CALLS, runQwenTurn } from "./qwen-loop.js";
+import { MAX_TOOL_CALLS, ollamaTools, runQwenTurn } from "./qwen-loop.js";
 import { route, shouldThink } from "./router.js";
 import type { ClaudeBudget } from "./usage.js";
 
@@ -32,8 +32,14 @@ const TIME_ZONE = "Europe/Istanbul";
 
 /**
  * The model has no clock: without this line Qwen writes dates in its training
- * year (2024). Sent fresh with every turn.
+ * year (2024). Sent fresh with every turn. For Qwen it goes on the user's turn,
+ * never in the system prompt: the system prompt and the tool list must be the
+ * same from one turn to the next, or Ollama re-reads all of it every time.
  */
+export function clockNote(clock: string): string {
+  return `[Note from the assistant's clock, not written by the user. ${clock}]`;
+}
+
 export function todayLine(now: Date): string {
   const when = new Intl.DateTimeFormat("en-GB", {
     timeZone: TIME_ZONE,
@@ -87,6 +93,41 @@ export class Brain {
     });
   }
 
+  /** The system prompt for a caller. It has no clock in it, so it is the same on every turn. */
+  private systemPromptFor(role: Caller["role"]): string {
+    return `${this.deps.systemPrompt}\n\n${
+      role === "owner"
+        ? "You are talking with Majed."
+        : "You are talking with another Kagu OS admin, not Majed. Drafts still wait for Majed's approval."
+    }`;
+  }
+
+  /**
+   * Has Qwen read the system prompt and the tool list once, so the first real
+   * question does not wait for it (about half a minute on this Mac). Ollama
+   * remembers what it read for as long as the model stays loaded. Returns
+   * false, and never throws, when Ollama cannot be reached.
+   */
+  async warmUp(): Promise<boolean> {
+    const tools = ollamaTools(this.gateway, { userId: "warm-up", role: "owner" });
+    try {
+      await this.deps.ollama.chat({
+        model: this.deps.qwenModel,
+        messages: [
+          { role: "system", content: this.systemPromptFor("owner") },
+          { role: "user", content: "Hi." },
+        ],
+        ...(tools.length > 0 ? { tools } : {}),
+        think: false,
+        numCtx: this.deps.qwenNumCtx,
+        maxTokens: 1,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Returns the conversation id to use. Throws if it belongs to another user. */
   openConversation(caller: Caller, conversationId: string | undefined): string {
     const id = conversationId ?? randomUUID();
@@ -114,11 +155,8 @@ export class Brain {
     // What the model gets. The stored request stays exactly what the caller wrote.
     const news = this.draftNews(conversationId, earlier.at(-1)?.createdAt);
     const message = news ? `${news}\n\n${routed.text}` : routed.text;
-    const systemPrompt = `${this.deps.systemPrompt}\n\n${
-      caller.role === "owner"
-        ? "You are talking with Majed."
-        : "You are talking with another Kagu OS admin, not Majed. Drafts still wait for Majed's approval."
-    }\n\n${todayLine(this.now())}`;
+    const systemPrompt = this.systemPromptFor(caller.role);
+    const clock = todayLine(this.now());
 
     store.startTurn({
       id: turnId,
@@ -137,8 +175,9 @@ export class Brain {
       outcome =
         routed.model === "qwen"
           ? // Thinking depends on what the caller wrote, not on the note added above.
-            await this.askQwen(ctx, systemPrompt, message, history, shouldThink(routed.text, request.think), emit)
-          : await this.askClaude(ctx, systemPrompt, message, history, emit);
+            // The note comes after what Majed wrote. Put first, an English note made Qwen answer Turkish questions in English.
+            await this.askQwen(ctx, systemPrompt, `${message}\n\n${clockNote(clock)}`, history, shouldThink(routed.text, request.think), emit)
+          : await this.askClaude(ctx, `${systemPrompt}\n\n${clock}`, message, history, emit);
     } catch (error) {
       outcome = { answer: explain(error, signal), stopReason: "error" };
     }

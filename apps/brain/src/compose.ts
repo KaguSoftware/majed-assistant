@@ -1,17 +1,18 @@
 /** Builds the brain from its config. Shared by the service and `pnpm doctor`. */
 import path from "node:path";
-import type { HostServices, ToolPackage } from "@assistant/mcp-server";
+import { InMemoryDraftStore, ToolGateway, type HostServices, type ToolPackage } from "@assistant/mcp-server";
 import { anyOf, localTokenAuthenticator, supabaseAuthenticator, type Authenticator } from "./auth.js";
 import { Brain } from "./brain.js";
 import { createClaudeCode } from "./claude-code.js";
 import { CloudLog, supabaseCloudLog } from "./cloud-log.js";
 import type { Config } from "./config.js";
-import { coreChecks, packageChecks, runDoctor, type NamedResult } from "./doctor.js";
+import { contextCheck, coreChecks, packageChecks, runDoctor, type NamedResult } from "./doctor.js";
 import { createHost } from "./host.js";
 import { LocalStore } from "./local-store.js";
 import { McpRuns } from "./mcp-http.js";
 import { createOllamaClient } from "./ollama.js";
 import { loadSystemPrompt } from "./prompt.js";
+import { ollamaTools } from "./qwen-loop.js";
 import { loadToolPackages } from "./tool-packages.js";
 import { ClaudeBudget } from "./usage.js";
 
@@ -25,9 +26,15 @@ export async function composeDoctor(
   const checks = [
     ...coreChecks({
       config,
-      ollama: createOllamaClient({ host: config.ollamaHost }),
+      ollama: createOllamaClient({ host: config.ollamaHost, keepAlive: config.qwenKeepAlive }),
       secrets: host.secrets,
       promptFromFile: prompt.fromFile,
+    }),
+    contextCheck({
+      systemPrompt: prompt.prompt,
+      // The same list a real turn sends for Majed, built from a gateway that is only used to describe the tools.
+      tools: ollamaTools(new ToolGateway({ packages, store: new InMemoryDraftStore() }), { userId: "doctor", role: "owner" }),
+      numCtx: config.qwenNumCtx,
     }),
     ...packageChecks(packages),
   ];
@@ -61,7 +68,7 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     packages,
     store,
     cloud,
-    ollama: createOllamaClient({ host: config.ollamaHost }),
+    ollama: createOllamaClient({ host: config.ollamaHost, keepAlive: config.qwenKeepAlive }),
     claude: createClaudeCode(config.claude),
     budget: new ClaudeBudget(store, {
       maxRuns: config.claude.dailyMaxRuns,

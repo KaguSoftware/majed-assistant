@@ -111,10 +111,10 @@ describe("brain api: chat", () => {
     const first = await t.chat("what's on Thursday?");
     await t.chat("and Friday?", { conversationId: first.finished!.conversationId });
     expect(t.ollama.requests[1]?.messages.map((m) => m.content)).toEqual([
-      expect.stringMatching(/^You are a test assistant\.\n\nYou are talking with Majed\.\n\nRight now it is /),
+      "You are a test assistant.\n\nYou are talking with Majed.",
       "what's on Thursday?",
       "Nothing on Thursday.",
-      "and Friday?",
+      expect.stringMatching(/^and Friday\?\n\n\[Note from the assistant's clock, not written by the user\. Right now it is [^\]]*\]$/),
     ]);
   });
 
@@ -135,14 +135,16 @@ describe("brain api: chat", () => {
     await t.chat("what's in the notebook now?", { conversationId });
     const sent = t.ollama.requests[2]?.messages.at(-1)?.content ?? "";
     expect(sent).toContain('The draft "Add a note to the dummy notebook" was approved and has run.');
-    expect(sent.endsWith("what's in the notebook now?")).toBe(true);
+    // Order: the note about drafts, then what Majed wrote, then the clock note.
+    expect(sent).toMatch(/has run\.[\s\S]*\n\nwhat's in the notebook now\?\n\n\[Note from the assistant's clock[^\]]*\]$/);
     // The note makes the prompt longer, but a short question is still a quick lookup.
     expect(sent.length).toBeGreaterThan(280);
     expect(t.ollama.requests[2]?.think).toBe(false);
 
     // Told once, not on every later turn, and never stored as part of what Majed wrote.
     await t.chat("anything else?", { conversationId });
-    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toBe("anything else?");
+    // Only the clock note is added to the question: no note about drafts.
+    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toMatch(/^anything else\?\n\n\[Note from the assistant's clock[^\]]*\]$/);
     expect(t.store.turns(conversationId).map((turn) => turn.request)).toEqual([
       "add a note: call Parsa",
       "what's in the notebook now?",
@@ -251,7 +253,8 @@ describe("brain api: chat", () => {
     const draft = drafting.drafts[0]!;
     await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
     await t.chat("hi again", { conversationId: other.finished!.conversationId });
-    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toBe("hi again");
+    // Only the clock note is added to the question: no note about the other conversation's draft.
+    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toMatch(/^hi again\n\n\[Note from the assistant's clock[^\]]*\]$/);
   });
 
   it("chat: the model is told whether it is talking with Majed or another admin", async () => {
@@ -275,11 +278,56 @@ describe("brain api: chat", () => {
     });
     await t.chat("delete my events this week");
     await t.chat("ask Claude delete my events this week");
-    const qwenSystem = t.ollama.requests[0]?.messages[0]?.content ?? "";
-    expect(qwenSystem).toContain("Sunday, 6 December 2026");
-    expect(qwenSystem).toContain("12:34");
-    expect(qwenSystem).toContain("Europe/Istanbul");
+    const qwenTurn = t.ollama.requests[0]?.messages.at(-1);
+    expect(qwenTurn?.role).toBe("user");
+    expect(qwenTurn?.content).toContain("Sunday, 6 December 2026");
+    expect(qwenTurn?.content).toContain("12:34");
+    expect(qwenTurn?.content).toContain("Europe/Istanbul");
+    // What Majed wrote comes first and the note after it, so the model answers in the language he wrote in.
+    expect(qwenTurn?.content.startsWith("delete my events this week\n\n[Note from the assistant's clock")).toBe(true);
     expect(t.claude.runs[0]?.systemPrompt).toContain("Sunday, 6 December 2026");
+  });
+
+  it("chat: Qwen's system prompt is identical from one minute to the next, so Ollama does not re-read the prompt and tool list every turn", async () => {
+    let clock = new Date("2026-12-06T09:34:00Z");
+    const t = testBrain({ now: () => clock, ollama: [{ content: "one" }, { content: "two" }] });
+    await t.chat("first question");
+    clock = new Date("2026-12-06T09:47:00Z");
+    await t.chat("second question");
+    const system = (n: number) => t.ollama.requests[n]?.messages[0];
+    expect(system(0)?.role).toBe("system");
+    expect(system(0)?.content).not.toContain("2026");
+    expect(system(1)).toEqual(system(0));
+    expect(t.ollama.requests[1]?.messages.at(-1)?.content).toContain("12:47");
+  });
+
+  it("chat: the clock note goes to the model only; the saved request is exactly what Majed wrote", async () => {
+    const t = testBrain({ now: () => new Date("2026-12-06T09:34:00Z"), ollama: [{ content: "one" }, { content: "two" }] });
+    const first = await t.chat("first question");
+    const id = first.finished!.conversationId;
+    await t.chat("second question", { conversationId: id });
+    const saved = ConversationResponseSchema.parse((await t.call("GET", `/v1/conversations/${id}`)).json);
+    expect(saved.turns.map((turn) => turn.request)).toEqual(["first question", "second question"]);
+    // The earlier turn is replayed to the model as Majed wrote it, without an old clock note.
+    const replayed = t.ollama.requests[1]?.messages.filter((m) => m.role === "user").map((m) => m.content);
+    expect(replayed?.[0]).toBe("first question");
+  });
+
+  it("warm-up: reads exactly the system prompt and tools a real turn sends, and asks for one token", async () => {
+    const t = testBrain({ ollama: [{}, { content: "hi" }] });
+    expect(await t.brain.warmUp()).toBe(true);
+    await t.chat("hello");
+    const [warm, real] = t.ollama.requests;
+    expect(warm?.messages[0]).toEqual(real?.messages[0]);
+    expect(warm?.tools).toEqual(real?.tools);
+    expect(warm?.tools?.length).toBeGreaterThan(0);
+    expect(warm?.numCtx).toBe(real?.numCtx);
+    expect(warm?.maxTokens).toBe(1);
+  });
+
+  it("warm-up: when Ollama is down it reports false and does not throw, so the brain still starts", async () => {
+    const t = testBrain({ ollama: [] });
+    expect(await t.brain.warmUp()).toBe(false);
   });
 
   it("chat: when Ollama is down the turn ends with a plain explanation", async () => {
