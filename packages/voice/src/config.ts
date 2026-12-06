@@ -3,11 +3,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-/** Who may use voice. One setting, one place to flip it: VOICE_ACCESS=owner. */
+/** Who may use voice. Only Majed unless VOICE_ACCESS=admin opens it to every Kagu OS admin, since uploads run ffmpeg on this Mac. */
 export const VoiceAccessSchema = z.enum(["admin", "owner"]);
 
 export const VoiceConfigSchema = z.object({
-  access: VoiceAccessSchema.default("admin"),
+  access: VoiceAccessSchema.default("owner"),
   whisperCli: z.string().min(1).default("whisper-cli"),
   ffmpeg: z.string().min(1).default("ffmpeg"),
   model: z.string().min(1),

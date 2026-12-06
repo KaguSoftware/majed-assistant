@@ -41,8 +41,8 @@ describe("reply language", () => {
 
 describe("config", () => {
   const host = (env: Record<string, string>) => ({ env: (n: string) => env[n], dataDir: "/data" });
-  it("defaults voice access to admin", () => expect(loadVoiceConfig(host({})).access).toBe("admin"));
-  it("reads VOICE_ACCESS=owner", () => expect(loadVoiceConfig(host({ VOICE_ACCESS: "owner" })).access).toBe("owner"));
+  it("config: voice access defaults to owner only", () => expect(loadVoiceConfig(host({})).access).toBe("owner"));
+  it("config: VOICE_ACCESS=admin opens voice to other admins", () => expect(loadVoiceConfig(host({ VOICE_ACCESS: "admin" })).access).toBe("admin"));
   it("rejects a mistyped VOICE_ACCESS instead of opening access", () => expect(() => loadVoiceConfig(host({ VOICE_ACCESS: "owners" }))).toThrow());
   it("puts the default model under the data dir", () => expect(loadVoiceConfig(host({})).model).toBe("/data/models/ggml-large-v3-turbo.bin"));
 });

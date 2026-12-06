@@ -44,7 +44,7 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 | `VOICE_WAKE_PHRASE` | `hey bro` | The wake phrase. "Hey bro" is everyday speech, so it can wake by accident; set something rarer (such as `hey kagu`) if it does. |
 | `VOICE_HUD` | `on` | The floating status panel. `off` leaves only the menu bar icon. |
 | `VOICE_SOUNDS` | `on` | The short sounds when listening starts and stops. `off` silences them. |
-| `VOICE_ACCESS` | `admin` | Who may use the voice endpoints: `admin` (same as chat) or `owner` (only me). |
+| `VOICE_ACCESS` | `owner` | Who may use the voice endpoints: `owner` (only me) or `admin` (every Kagu OS admin, same as chat). Uploads are run through ffmpeg on this Mac, so it stays `owner` unless there is a reason. |
 
 Checks that need no microphone:
 

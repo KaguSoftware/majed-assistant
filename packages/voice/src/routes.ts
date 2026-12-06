@@ -27,6 +27,31 @@ const ERROR_STATUS: Record<VoiceError["code"], number> = {
   engine_failed: 500,
 };
 
+/** Reads a request body, stopping as soon as it passes `limit` bytes. Returns undefined when it is too big. */
+export async function readAtMost(request: Request, limit: number): Promise<Uint8Array | undefined> {
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const pieces: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    pieces.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const piece of pieces) {
+    out.set(piece, at);
+    at += piece.byteLength;
+  }
+  return out;
+}
+
 export interface VoiceEngines {
   transcribe: Transcriber;
   speak: Synthesizer;
@@ -54,8 +79,9 @@ export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: 
         if (!AUDIO_TYPES.has(type)) return json(415, "unsupported_media", "Send audio/m4a, audio/mp4, audio/webm or audio/wav.");
         const declared = Number(request.headers.get("content-length") ?? 0);
         if (declared > MAX_AUDIO_BYTES) return json(413, "too_long", "Audio is over 10 MB.");
-        const audio = new Uint8Array(await request.arrayBuffer());
-        if (audio.byteLength > MAX_AUDIO_BYTES) return json(413, "too_long", "Audio is over 10 MB.");
+        // Content-Length can be missing or wrong, so the cap is also enforced while the body is read.
+        const audio = await readAtMost(request, MAX_AUDIO_BYTES);
+        if (!audio) return json(413, "too_long", "Audio is over 10 MB.");
         const hintParam = new URL(request.url).searchParams.get("language");
         const hint = hintParam === null ? undefined : LanguageSchema.safeParse(hintParam);
         if (hint && !hint.success) return json(422, "unsupported_language", "language must be en, ar or tr.");
