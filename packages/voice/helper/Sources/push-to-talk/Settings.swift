@@ -252,47 +252,62 @@ func textAfterWakePhrase(_ text: String, phrase: String = defaultWakePhrase) -> 
 
 // ── Answers to wake-phrase questions ─────────────────────────────────────────
 
-/// Tools whose results are private ("private" in the shared contract's PrivacySchema): mail, WhatsApp and Teams.
-/// The chat stream names each tool that ran but not its privacy, so the helper keeps this list of name prefixes.
-/// packages/voice/src/voice.safety.test.ts fails if a tool marked private in the real tool packages is not covered,
-/// or if a standard tool is caught by mistake.
-let privateToolPrefixes: [String] = ["whatsapp_", "gmail_", "teams_"]
+/// The tools a wake-started answer may use and still be spoken: web search and web fetch, which read nothing of Majed's
+/// and change nothing. VOICE_WAKE_TOOLS replaces the list. packages/voice/src/voice.safety.test.ts checks that these
+/// names exist in the real tool packages and are standard read tools.
+let defaultWakeTools: [String] = ["web_search", "web_fetch"]
 
-func isPrivateTool(_ name: String) -> Bool {
-    privateToolPrefixes.contains { !name.isEmpty && name.hasPrefix($0) }
+/// Reads VOICE_WAKE_TOOLS: tool names or prefixes, comma-separated. Missing or empty gives the default list.
+func parseWakeTools(_ text: String?) -> [String] {
+    let entries = (text ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    return entries.isEmpty ? defaultWakeTools : entries
 }
 
-/// True when a stream event shows the turn has read private data: a private tool ran (even if it failed), a draft is
-/// private (the brain marks drafts private once a turn has read private data; a draft with no privacy counts as private),
-/// or an egress tool was blocked, which only happens after a private read.
-func showsPrivateRead(_ event: ChatEvent) -> Bool {
+/// True when a tool is on the wake allowlist. An entry ending in "_" or "*" is a prefix ("calendar_" or "calendar_*"),
+/// anything else must match the tool's name exactly.
+func wakeToolAllowed(_ name: String, allowlist: [String]) -> Bool {
+    guard !name.isEmpty else { return false }
+    return allowlist.contains { entry in
+        if entry.hasSuffix("*") { return name.hasPrefix(String(entry.dropLast())) && entry.count > 1 }
+        if entry.hasSuffix("_") { return name.hasPrefix(entry) }
+        return name == entry
+    }
+}
+
+/// True when a stream event means a wake-started answer needs the hotkey: any tool not on the allowlist ran (even if it
+/// failed), any draft was made, or an egress tool was blocked, which only happens after a private read.
+func needsHotkey(_ event: ChatEvent, allowlist: [String]) -> Bool {
     switch event {
-    case .toolCall(let tool, let errorCode): return isPrivateTool(tool) || errorCode == "egress_blocked"
-    case .draftCreated(let privacy): return privacy != "standard"
+    case .toolCall(let tool, let errorCode): return !wakeToolAllowed(tool, allowlist: allowlist) || errorCode == "egress_blocked"
+    case .draftCreated: return true
     case .delta, .finished: return false
     }
 }
 
 /// Decides, event by event, what may be spoken and shown. Anyone in the room can say the wake phrase, so a
-/// wake-started answer that read private data is never spoken or shown: from the event that shows the private read,
-/// nothing more is let through. Hotkey questions are spoken as before.
+/// wake-started answer is only spoken and shown while every tool it used is on the allowlist: from the first event
+/// that needs the hotkey, nothing more is let through. Hotkey questions are spoken as before.
 struct AnswerGate {
     enum Action: Equatable {
         /// Speak and show this piece of the answer.
         case say(String)
-        /// Stop: this answer read private data. Given once.
+        /// Stop: this answer used a tool off the allowlist or made a draft. Given once.
         case withhold
         case nothing
     }
 
     let afterWake: Bool
+    let allowlist: [String]
     private(set) var withheld = false
 
-    init(afterWake: Bool) { self.afterWake = afterWake }
+    init(afterWake: Bool, allowlist: [String] = defaultWakeTools) {
+        self.afterWake = afterWake
+        self.allowlist = allowlist
+    }
 
     mutating func pass(_ event: ChatEvent) -> Action {
         if withheld { return .nothing }
-        if afterWake && showsPrivateRead(event) {
+        if afterWake && needsHotkey(event, allowlist: allowlist) {
             withheld = true
             return .withhold
         }
@@ -385,6 +400,8 @@ struct Settings {
     var wake: Bool = false
     /** What to say to wake it. VOICE_WAKE_PHRASE, default "hey bro". */
     var wakePhrase: String = defaultWakePhrase
+    /** The tools a wake-started answer may use and still be spoken. VOICE_WAKE_TOOLS, default web search and web fetch. */
+    var wakeTools: [String] = defaultWakeTools
     var envFile: URL?
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
@@ -408,7 +425,8 @@ struct Settings {
         let phrase = wakeWords(value("VOICE_WAKE_PHRASE") ?? "").joined(separator: " ")
         return Settings(
             token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem,
-            sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: optIn("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase, envFile: envFile)
+            sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: optIn("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase,
+            wakeTools: parseWakeTools(value("VOICE_WAKE_TOOLS")), envFile: envFile)
     }
 
     /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
@@ -529,21 +547,30 @@ func runSelfTest() -> Bool {
     check("chat line: a tool.call line gives the tool's name and error code", parseChatLine("data: {\"type\":\"tool.call\",\"tool\":\"whatsapp_unread\",\"ok\":true,\"kind\":\"read\",\"errorCode\":null,\"durationMs\":5}") == .toolCall(tool: "whatsapp_unread", errorCode: nil))
     check("chat line: a draft.created line gives the draft's privacy", parseChatLine("data: {\"type\":\"draft.created\",\"draft\":{\"id\":\"d1\",\"privacy\":\"private\"}}") == .draftCreated(privacy: "private"))
 
-    check("private tools: WhatsApp, Gmail and Teams tools are private", isPrivateTool("whatsapp_unread") && isPrivateTool("gmail_read_thread") && isPrivateTool("teams_activity") && isPrivateTool("gmail_draft_reply"))
-    check("private tools: calendar, web and memory tools are not", !isPrivateTool("calendar_list_events") && !isPrivateTool("web_search") && !isPrivateTool("memory_search_notes") && !isPrivateTool(""))
+    check("wake tools: the default allowlist is web search and web fetch", defaultWakeTools == ["web_search", "web_fetch"] && empty.wakeTools == defaultWakeTools)
+    check("wake tools: VOICE_WAKE_TOOLS replaces the list, names and prefixes, spaces trimmed", Settings.from(environment: ["VOICE_WAKE_TOOLS": " web_search, calendar_ ,"], file: [:], envFile: nil).wakeTools == ["web_search", "calendar_"])
+    check("wake tools: an empty VOICE_WAKE_TOOLS keeps the default", parseWakeTools(" , ") == defaultWakeTools && parseWakeTools(nil) == defaultWakeTools)
+    check("wake tools: exact names match only themselves", wakeToolAllowed("web_search", allowlist: defaultWakeTools) && !wakeToolAllowed("web_search_more", allowlist: defaultWakeTools) && !wakeToolAllowed("", allowlist: defaultWakeTools))
+    check("wake tools: an entry ending in _ or * is a prefix", wakeToolAllowed("calendar_list_events", allowlist: ["calendar_"]) && wakeToolAllowed("calendar_list_events", allowlist: ["calendar*"]) && !wakeToolAllowed("calendarx", allowlist: ["calendar_"]) && !wakeToolAllowed("anything", allowlist: ["*"]))
 
-    func gate(_ afterWake: Bool, _ events: [ChatEvent]) -> [AnswerGate.Action] {
-        var g = AnswerGate(afterWake: afterWake)
+    func gate(_ afterWake: Bool, _ events: [ChatEvent], allow: [String] = defaultWakeTools) -> [AnswerGate.Action] {
+        var g = AnswerGate(afterWake: afterWake, allowlist: allow)
         return events.map { g.pass($0) }
     }
     let privateTurn: [ChatEvent] = [.delta("Let me look. "), .toolCall(tool: "whatsapp_chat", errorCode: nil), .delta("Sara said she is late.")]
     check("wake gate: after the wake phrase, an answer that read WhatsApp is withheld from the moment the tool ran", gate(true, privateTurn) == [.say("Let me look. "), .withhold, .nothing])
     check("wake gate: with the hotkey, the same answer is spoken as before", gate(false, privateTurn) == [.say("Let me look. "), .nothing, .say("Sara said she is late.")])
-    check("wake gate: after the wake phrase, an answer that only used the calendar is spoken", gate(true, [.toolCall(tool: "calendar_list_events", errorCode: nil), .delta("You have a class at 10.")]) == [.nothing, .say("You have a class at 10.")])
-    check("wake gate: a failed private tool call still withholds the answer", gate(true, [.toolCall(tool: "gmail_search_mail", errorCode: "tool_failed"), .delta("x")]) == [.withhold, .nothing])
-    check("wake gate: a private draft or a blocked egress tool withholds the answer", gate(true, [.draftCreated(privacy: "private"), .delta("x")]) == [.withhold, .nothing] && gate(true, [.toolCall(tool: "web_fetch", errorCode: "egress_blocked")]) == [.withhold])
-    check("wake gate: a draft with no privacy given is treated as private", gate(true, [.draftCreated(privacy: nil)]) == [.withhold])
-    check("wake gate: a standard draft does not withhold the answer", gate(true, [.draftCreated(privacy: "standard"), .delta("Drafted.")]) == [.nothing, .say("Drafted.")])
+    for tool in ["memory_search_notes", "kaguos_search", "kaguos_project_detail", "calendar_list_events", "list_issues", "list_prs", "code_task_result"] {
+        check("wake gate: after the wake phrase, an answer that used \(tool) is withheld", gate(true, [.toolCall(tool: tool, errorCode: nil), .delta("Here it is.")]) == [.withhold, .nothing])
+    }
+    check("wake gate: an unknown tool is withheld too", gate(true, [.toolCall(tool: "brand_new_tool", errorCode: nil)]) == [.withhold])
+    check("wake gate: after the wake phrase, an answer that only searched the web is spoken", gate(true, [.toolCall(tool: "web_search", errorCode: nil), .toolCall(tool: "web_fetch", errorCode: nil), .delta("It is 12 degrees.")]) == [.nothing, .nothing, .say("It is 12 degrees.")])
+    check("wake gate: an answer that used no tool is spoken", gate(true, [.delta("Hello.")]) == [.say("Hello.")])
+    check("wake gate: one tool off the list withholds the answer even after allowed ones", gate(true, [.toolCall(tool: "web_search", errorCode: nil), .delta("a "), .toolCall(tool: "calendar_list_events", errorCode: nil), .delta("b")]) == [.nothing, .say("a "), .withhold, .nothing])
+    check("wake gate: a failed tool call off the list still withholds the answer", gate(true, [.toolCall(tool: "gmail_search_mail", errorCode: "tool_failed"), .delta("x")]) == [.withhold, .nothing])
+    check("wake gate: any draft withholds the answer, standard or private", gate(true, [.draftCreated(privacy: "standard"), .delta("Drafted.")]) == [.withhold, .nothing] && gate(true, [.draftCreated(privacy: nil)]) == [.withhold])
+    check("wake gate: a blocked egress tool withholds the answer even when it is on the list", gate(true, [.toolCall(tool: "web_fetch", errorCode: "egress_blocked")]) == [.withhold])
+    check("wake gate: a widened list lets the calendar through", gate(true, [.toolCall(tool: "calendar_list_events", errorCode: nil), .delta("Class at 10.")], allow: ["web_search", "calendar_"]) == [.nothing, .say("Class at 10.")])
 
     var conversations = Conversations()
     conversations.record("hotkey-1", afterWake: false)

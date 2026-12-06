@@ -20,7 +20,7 @@ The helper can also listen for a wake phrase, so no key is needed: say "Hey bro"
 
 - Anyone in the room, or a video or call on the speakers, can say the phrase, so wake questions are kept apart from hotkey questions:
   - They have their own conversation and never join the hotkey's.
-  - If the answer reads private data (mail, WhatsApp or Teams), it is not spoken or shown, speech stops at once if it had started, and the panel says private answers need the hotkey. The next wake question starts a new conversation. Hotkey questions are answered as before.
+  - The answer is only spoken and shown if every tool it used is on the wake allowlist, `VOICE_WAKE_TOOLS`, which is web search and web fetch unless you change it. If it used any other tool (notes, calendar, Kagu OS, GitHub, code tasks, mail, WhatsApp, Teams), made a draft, or had a tool blocked, it is not spoken or shown, speech stops at once if it had started, and the panel says "That needs the hotkey". The next wake question starts a new conversation. Hotkey questions are answered as before.
 - The phrase is recognised on this Mac by Apple's on-device speech recognition; if that is not available the listener refuses to start rather than use Apple's servers.
 - Where the audio and text go: the helper only sends audio to the brain on this Mac (127.0.0.1), which transcribes it with Whisper on this Mac. The question's text then goes into the chat like a typed question and is logged the same way, which includes the brain's cloud log unless the turn is private.
 - The recording starts just before the phrase (up to 4 seconds before when the recogniser gives no timing), so only the words after the phrase in Whisper's transcript are sent. If the transcript does not have the phrase, nothing is sent and the panel says the phrase was heard but no question was caught.
@@ -46,6 +46,7 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 | `BRAIN_LOCAL_TOKEN` | none | How the helper signs in to the brain as me. Read at start, never stored in the app. |
 | `BRAIN_PORT` | `8787` | The brain's port. |
 | `VOICE_WAKE` | `off` | `on` makes the helper start out listening for the wake phrase. The menu item's saved choice overrides it. |
+| `VOICE_WAKE_TOOLS` | `web_search,web_fetch` | The tools a question asked with the wake phrase may use and still have its answer read out. Comma-separated tool names; an entry ending in `_` or `*` is a prefix, so `web_search,web_fetch,calendar_` adds the calendar. **Anything on this list can be heard by anyone who says the phrase**, including a video or a call on your speakers, so only add tools whose answers you are happy for the room to hear. |
 | `VOICE_WAKE_PHRASE` | `hey bro` | The wake phrase. "Hey bro" is everyday speech, so it can wake by accident; set something rarer (such as `hey kagu`) if it does. |
 | `VOICE_HUD` | `on` | The floating status panel. `off` leaves only the menu bar icon. |
 | `VOICE_SOUNDS` | `on` | The short sounds when listening starts and stops. `off` silences them. |

@@ -4,8 +4,8 @@
  * - Only Majed may use the voice endpoints unless VOICE_ACCESS says otherwise.
  * - Uploads are capped at 10 MB while they are read, with or without a Content-Length.
  * - ffmpeg may only open the uploaded file itself, and only as a plain audio container.
- * - The push-to-talk helper knows every private tool in the real tool packages, so a
- *   question asked with the wake phrase never has a private answer read out loud.
+ * - The helper's default wake allowlist only names real tools that read nothing personal and
+ *   change nothing, since anything on it can be heard by whoever says the wake phrase.
  */
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
@@ -105,22 +105,29 @@ describe("ffmpeg input", () => {
   });
 });
 
-// ── Private tools and the wake phrase ─────────────────────────────────────────
+// ── The wake phrase's tool allowlist ──────────────────────────────────────────
 
 const PACKAGES_DIR = fileURLToPath(new URL("../../", import.meta.url));
 const SETTINGS_SWIFT = fileURLToPath(new URL("../helper/Sources/push-to-talk/Settings.swift", import.meta.url));
 
-/** The helper's list, read from the Swift source so there is only one list. */
-async function helperPrivatePrefixes(): Promise<string[]> {
+/** The helper's default allowlist, read from the Swift source so there is only one list. */
+async function defaultWakeTools(): Promise<string[]> {
   const source = await readFile(SETTINGS_SWIFT, "utf8");
-  const list = /let privateToolPrefixes: \[String\] = \[([^\]]*)\]/.exec(source)?.[1];
-  if (list === undefined) throw new Error("privateToolPrefixes not found in Settings.swift");
+  const list = /let defaultWakeTools: \[String\] = \[([^\]]*)\]/.exec(source)?.[1];
+  if (list === undefined) throw new Error("defaultWakeTools not found in Settings.swift");
   return [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+}
+
+/** The same matching rule as the helper: an entry ending in "_" or "*" is a prefix, anything else an exact name. */
+function matches(entry: string, name: string): boolean {
+  if (entry.endsWith("*")) return name.startsWith(entry.slice(0, -1));
+  if (entry.endsWith("_")) return name.startsWith(entry);
+  return name === entry;
 }
 
 /** Every tool in every tool package under packages/, built with a fake host: no network, no .env.local, no WhatsApp watcher. */
 async function allRealTools() {
-  const tools: { pkg: string; name: string; privacy: string }[] = [];
+  const tools: { pkg: string; name: string; privacy: string; kind: string }[] = [];
   for (const dir of (await readdir(PACKAGES_DIR)).sort()) {
     const manifest = join(PACKAGES_DIR, dir, "package.json");
     if (!existsSync(manifest)) continue;
@@ -129,26 +136,27 @@ async function allRealTools() {
     const mod = (await import(pathToFileURL(join(PACKAGES_DIR, dir, entry)).href)) as { createToolPackage?: ToolPackageFactory };
     if (!mod.createToolPackage) continue;
     const pkg = await mod.createToolPackage(fakeHost({ envVars: { WHATSAPP_WATCHER: "off" } }));
-    for (const tool of pkg.tools) tools.push({ pkg: pkg.name, name: tool.name, privacy: tool.privacy });
+    for (const tool of pkg.tools) tools.push({ pkg: pkg.name, name: tool.name, privacy: tool.privacy, kind: tool.kind });
   }
   return tools;
 }
 
-describe("private tools", () => {
-  it("wake privacy: every tool marked private in the real tool packages is on the helper's private list, so its answer is never spoken after the wake phrase", async () => {
-    const prefixes = await helperPrivatePrefixes();
+describe("wake allowlist", () => {
+  it("wake allowlist: the default is the web search and web fetch tools only", async () => {
+    expect((await defaultWakeTools()).sort()).toEqual(["web_fetch", "web_search"]);
+  });
+
+  it("wake allowlist: every default entry names a tool that exists in the real tool packages", async () => {
     const tools = await allRealTools();
-    const isListed = (name: string) => prefixes.some((p) => name.startsWith(p));
-    const privateTools = tools.filter((t) => t.privacy === "private");
     // Guards against a broken search passing with nothing found.
-    expect(privateTools.map((t) => t.name)).toEqual(expect.arrayContaining(["whatsapp_unread", "gmail_read_thread", "teams_activity"]));
-    expect(privateTools.filter((t) => !isListed(t.name)).map((t) => `${t.pkg}: ${t.name}`)).toEqual([]);
+    expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(["whatsapp_unread", "calendar_list_events", "web_search"]));
+    const missing = (await defaultWakeTools()).filter((entry) => !tools.some((t) => matches(entry, t.name)));
+    expect(missing).toEqual([]);
   }, 30_000);
 
-  it("wake privacy: the helper's private list does not catch standard tools, so ordinary answers are still spoken", async () => {
-    const prefixes = await helperPrivatePrefixes();
-    const standard = (await allRealTools()).filter((t) => t.privacy !== "private");
-    expect(standard.length).toBeGreaterThan(0);
-    expect(standard.filter((t) => prefixes.some((p) => t.name.startsWith(p))).map((t) => `${t.pkg}: ${t.name}`)).toEqual([]);
+  it("wake allowlist: no default entry covers a private tool or a draft tool, since its answer can be heard by anyone who says the phrase", async () => {
+    const entries = await defaultWakeTools();
+    const covered = (await allRealTools()).filter((t) => entries.some((e) => matches(e, t.name)));
+    expect(covered.filter((t) => t.privacy !== "standard" || t.kind !== "read").map((t) => `${t.pkg}: ${t.name} (${t.privacy}, ${t.kind})`)).toEqual([]);
   }, 30_000);
 });

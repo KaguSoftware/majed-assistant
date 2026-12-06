@@ -9,7 +9,8 @@
 // 15 seconds of audio sit in memory while it waits. The helper only sends audio
 // to the brain on 127.0.0.1. The question's text is then logged like a typed
 // question, which includes the brain's cloud log unless the turn is private.
-// A wake-started answer that reads private data is not spoken or shown.
+// A wake-started answer is only spoken if every tool it used is on the
+// VOICE_WAKE_TOOLS allowlist (web search and web fetch by default).
 //
 //   push-to-talk                              run the menu bar helper
 //   push-to-talk --check                      print what it found (hotkey, token, brain), no secrets
@@ -79,7 +80,7 @@ struct BrainApi {
     /// How a chat turn ended for the helper.
     enum ChatOutcome {
         case answered(ChatReply)
-        /// The gate stopped the answer (a wake-started turn read private data). The stream was closed there.
+        /// The gate stopped the answer (a wake-started turn used a tool off the allowlist or made a draft). The stream was closed there.
         case withheld
     }
 
@@ -293,10 +294,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         wake?.resume()
     }
 
-    /// A wake-started answer read private data: it is not spoken or shown.
-    private func privateWithheld() {
+    /// A wake-started answer used a tool off the allowlist or made a draft: it is not spoken or shown.
+    private func answerNeedsHotkey() {
         speaker.stop()
-        show(.idle, "Private answers need the hotkey", detail: "That answer used your messages, so it is not read out after “\(wakeName)”. Hold \(settings.hotkey.label) and ask again.", stayFor: 5)
+        show(.idle, "That needs the hotkey", detail: "Anyone can say “\(wakeName)”, so answers that use your data or make drafts are not read out. Hold \(settings.hotkey.label) and ask again.", stayFor: 5)
         setMenu(.idle, "Ready")
         wake?.resume()
     }
@@ -430,7 +431,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
             speaker.begin()
             let turn = work
-            let outcome = try await api.chat(heard, conversationId: conversations.id(afterWake: afterWake), gate: AnswerGate(afterWake: afterWake)) { [weak self] text in
+            let outcome = try await api.chat(heard, conversationId: conversations.id(afterWake: afterWake), gate: AnswerGate(afterWake: afterWake, allowlist: settings.wakeTools)) { [weak self] text in
                 // Streamed pieces arrive off the main thread. Each whole sentence is spoken as soon as it is written.
                 DispatchQueue.main.async {
                     guard let self, self.work == turn else { return }
@@ -443,7 +444,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 // Queued behind any pieces still landing, so nothing starts speaking again after it stops.
                 DispatchQueue.main.async {
                     guard self.work == turn else { return }
-                    self.privateWithheld()
+                    self.answerNeedsHotkey()
                 }
                 return
             }
@@ -495,6 +496,7 @@ func runCheck(_ settings: Settings) -> Bool {
     print("sounds      \(settings.sounds ? "on" : "off (VOICE_SOUNDS)")")
     let chosen = UserDefaults.standard.object(forKey: "wakeEnabled") as? Bool
     print("wake phrase \"\(settings.wakePhrase)\", \(wakeStartsOn(saved: chosen, setting: settings.wake) ? "on" : "off")\(chosen == nil ? " (VOICE_WAKE)" : " (set from the menu)")")
+    print("wake tools  \(settings.wakeTools.joined(separator: ", "))\(settings.wakeTools == defaultWakeTools ? "" : " (VOICE_WAKE_TOOLS)")")
     return settings.token != nil && reachable
 }
 
