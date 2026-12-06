@@ -176,6 +176,62 @@ func speechLanguage(_ text: String) -> String {
     return "en"
 }
 
+let defaultWakePhrase = "hey kagu"
+
+/// The words of a phrase or transcript: lowercase, letters and digits only.
+func wakeWords(_ text: String) -> [String] {
+    text.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init)
+}
+
+/// Words the on-device recogniser writes when it hears "hey" before the name. Measured on 6 Dec 2026: "Hey Kagu" also came back as "Play Kagu".
+private let wakeOpeners: Set<String> = ["hey", "hay", "hi", "play", "pay", "ok", "okay", "hello", "yo", "ay", "eh"]
+
+/// True when a transcript holds the wake phrase. For a phrase that starts with "hey", any of the usual mishearings of "hey" count,
+/// but the name must be there and must follow it directly: "I work at Kagu" does not wake it.
+func heardWakePhrase(_ transcript: String, phrase: String = defaultWakePhrase) -> Bool {
+    let wanted = wakeWords(phrase)
+    let heard = wakeWords(transcript)
+    guard !wanted.isEmpty, heard.count >= wanted.count else { return false }
+    for start in 0...(heard.count - wanted.count) {
+        let window = Array(heard[start..<(start + wanted.count)])
+        if window == wanted { return true }
+        if wanted.count >= 2, wanted[0] == "hey", wakeOpeners.contains(window[0]), Array(window.dropFirst()) == Array(wanted.dropFirst()) { return true }
+    }
+    return false
+}
+
+/// The position, in words, where the wake phrase starts in a transcript, or nil. Used to find when the phrase was said.
+func wakePhraseIndex(_ words: [String], phrase: String = defaultWakePhrase) -> Int? {
+    let wanted = wakeWords(phrase)
+    guard !wanted.isEmpty, words.count >= wanted.count else { return nil }
+    for start in 0...(words.count - wanted.count) {
+        let window = Array(words[start..<(start + wanted.count)])
+        if window == wanted { return start }
+        if wanted.count >= 2, wanted[0] == "hey", wakeOpeners.contains(window[0]), Array(window.dropFirst()) == Array(wanted.dropFirst()) { return start }
+    }
+    return nil
+}
+
+/// Takes the wake phrase off the start of what Whisper wrote, leaving the question: "Hey Kagu, what's on tomorrow?" becomes "what's on tomorrow?".
+/// Whisper spells the name its own way, so the name is matched by sound, and in Arabic the whole phrase arrives as a short word before the first comma.
+func stripWakePhrase(_ text: String, phrase: String = defaultWakePhrase) -> String {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = wakeWords(phrase).last ?? "kagu"
+    // "hey" (or how it was heard), then the name as written or a word that sounds like "kagu", then punctuation.
+    let soundsLikeName = name == "kagu" ? "(?:kagu|[kcgq]h?a+[gkcq]+[aou]+h?)" : NSRegularExpression.escapedPattern(for: name)
+    // The recording starts a little before the phrase, so a few earlier words may come first; they go too.
+    let latin = "(?:^|[^\\p{L}])(?:hey|hay|hi|ok|okay|hello|play)[^\\p{L}]+\(soundsLikeName)\\b[\\s,.:;!?،-]*"
+    if let range = trimmed.range(of: latin, options: [.regularExpression, .caseInsensitive]) {
+        return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    // Arabic: one or two short words, then the Arabic comma.
+    let arabic = "^[\\u0600-\\u06FF]{2,8}(?:\\s[\\u0600-\\u06FF]{2,6})?\\s*،\\s*"
+    if let range = trimmed.range(of: arabic, options: .regularExpression) {
+        return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return trimmed
+}
+
 /// The message in the brain's error body, `{ "error": { "code", "message" } }`, or nil.
 func parseApiError(_ data: Data) -> String? {
     guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -205,6 +261,10 @@ struct Settings {
     var sounds: Bool = true
     /** The floating status panel. VOICE_HUD=off leaves only the menu bar icon. */
     var hud: Bool = true
+    /** Listening for the wake phrase. VOICE_WAKE=off starts with it off; the menu item switches it either way. */
+    var wake: Bool = true
+    /** What to say to wake it. VOICE_WAKE_PHRASE, default "hey kagu". */
+    var wakePhrase: String = defaultWakePhrase
     var envFile: URL?
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
@@ -223,7 +283,10 @@ struct Settings {
         }
         let port = value("BRAIN_PORT").flatMap { Int($0) }.flatMap { (1...65535).contains($0) ? $0 : nil } ?? 8787
         let on = { (name: String) -> Bool in !["off", "false", "0", "no"].contains((value(name) ?? "on").lowercased()) }
-        return Settings(token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem, sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), envFile: envFile)
+        let phrase = wakeWords(value("VOICE_WAKE_PHRASE") ?? "").joined(separator: " ")
+        return Settings(
+            token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem,
+            sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: on("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase, envFile: envFile)
     }
 
     /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
@@ -315,6 +378,27 @@ func runSelfTest() -> Bool {
     check("speech language: Arabic script picks the Arabic voice", speechLanguage("مرحبا بك") == "ar")
     check("speech language: Turkish letters pick the Turkish voice", speechLanguage("Bugün hava güneşli") == "tr")
     check("speech language: anything else picks the English voice", speechLanguage("It is sunny today") == "en")
+
+    check("wake: \"Hey Kagu\" wakes it", heardWakePhrase("Hey Kagu"))
+    check("wake: \"Play Kagu what is on my calendar tomorrow\", as the recogniser sometimes writes it, wakes it", heardWakePhrase("Play Kagu what is on my calendar tomorrow"))
+    check("wake: the phrase in the middle of other speech wakes it", heardWakePhrase("so anyway hey Kagu what time is it"))
+    check("wake: the name without hey does not wake it", !heardWakePhrase("I work at Kagu Software on Kagu OS"))
+    check("wake: similar sounding words do not wake it", !heardWakePhrase("Play car go what time is it I think the cargo ship is late") && !heardWakePhrase("OK so I was saying hey could you pass me that the kangaroo is hey KG"))
+    check("wake: a custom phrase is matched word for word", heardWakePhrase("okay computer what's up", phrase: "computer") && !heardWakePhrase("okay commuter", phrase: "computer"))
+    check("wake: VOICE_WAKE=off starts with it off and VOICE_WAKE_PHRASE changes the phrase", {
+        let s = Settings.from(environment: ["VOICE_WAKE": "off", "VOICE_WAKE_PHRASE": "Hey, Jarvis!"], file: [:], envFile: nil)
+        return !s.wake && s.wakePhrase == "hey jarvis" && empty.wake && empty.wakePhrase == "hey kagu"
+    }())
+
+    check("wake strip: the phrase is taken off the front of an English question", stripWakePhrase("Hey Kagu, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
+    check("wake strip: Whisper's own spellings of the name are taken off too", stripWakePhrase("Hey, Kago. What time is it?") == "What time is it?" && stripWakePhrase("Hey Cagu what time is it?") == "what time is it?")
+    check("wake strip: the phrase alone leaves nothing", stripWakePhrase(" Hey, Kagu.") == "")
+    check("wake strip: words caught from just before the phrase are dropped with it", stripWakePhrase("late. Hey Kagu, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
+    check("wake index: the phrase's position in a transcript is found, however hey was heard", wakePhraseIndex(["so", "anyway", "play", "kagu", "what", "time"]) == 2 && wakePhraseIndex(["at", "kagu"]) == nil)
+    check("wake strip: a Turkish question keeps its words", stripWakePhrase("Hey Kagu, yarın takvimimde ne var?") == "yarın takvimimde ne var?")
+    check("wake strip: in Arabic the short word before the first comma is taken off", stripWakePhrase("هيكدو، ما هي مواعدي غدا؟") == "ما هي مواعدي غدا؟")
+    check("wake strip: a question that only starts with hey is left alone", stripWakePhrase("Hey, can you check my mail?") == "Hey, can you check my mail?")
+    check("wake strip: a question without the phrase is left alone", stripWakePhrase("What time is it?") == "What time is it?")
 
     for name in failures { print("FAILED  \(name)") }
     print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")

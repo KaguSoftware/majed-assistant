@@ -119,6 +119,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private var recordingStarted: Date?
     private var meter: Timer?
     private var work: Task<Void, Never>?
+    private var wake: WakeListener?
+    private let wakeItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     /// Follow-up questions stay in one conversation until "New conversation" is chosen.
     private var conversationId: String?
 
@@ -139,6 +141,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         menu.addItem(stateLine)
         menu.addItem(hintLine)
         menu.addItem(.separator())
+        wakeItem.title = "Listen for “\(wakeName)”"
+        wakeItem.action = #selector(toggleWake)
+        wakeItem.target = self
+        menu.addItem(wakeItem)
         let fresh = NSMenuItem(title: "New conversation", action: #selector(newConversation), keyEquivalent: "")
         fresh.target = self
         menu.addItem(fresh)
@@ -155,9 +161,11 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         } else if !registerHotKey() {
             show(.problem, "\(settings.hotkey.label) is taken by another app", detail: "Set VOICE_HOTKEY in .env.local, then open Push to Talk again.", stayFor: 8)
         } else {
-            // Shown briefly at launch, so it is clear the helper is running and which key to hold.
-            show(.idle, "Push to talk is ready", detail: settings.hotkeyProblem ?? "Hold \(settings.hotkey.label) and speak.", stayFor: 3)
+            // Shown briefly at launch, so it is clear the helper is running and how to use it.
+            let how = wakeEnabled ? "Hold \(settings.hotkey.label) and speak, or say “\(wakeName)”." : "Hold \(settings.hotkey.label) and speak."
+            show(.idle, "Push to talk is ready", detail: settings.hotkeyProblem ?? how, stayFor: 3.5)
             setMenu(.idle, "Ready")
+            if wakeEnabled { startWake() }
         }
         // Ask for the microphone at launch, so the prompt does not appear mid-sentence.
         AVCaptureDevice.requestAccess(for: .audio) { granted in
@@ -194,6 +202,64 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private func finished() {
         setMenu(.idle, "Ready")
         hud?.hide(after: 1.2)
+        wake?.resume()
+    }
+
+    // ── The wake phrase ───────────────────────────────────────────────────────
+
+    /// The phrase as it is shown, e.g. "Hey Kagu".
+    private var wakeName: String { settings.wakePhrase.capitalized }
+
+    /// The menu item's last choice if there is one, otherwise the VOICE_WAKE setting.
+    private var wakeEnabled: Bool {
+        UserDefaults.standard.object(forKey: "wakeEnabled") as? Bool ?? settings.wake
+    }
+
+    @objc private func toggleWake() {
+        let on = !(wake?.isRunning ?? false)
+        UserDefaults.standard.set(on, forKey: "wakeEnabled")
+        if on {
+            startWake()
+            show(.idle, "Listening for “\(wakeName)”", detail: "Say it, then ask your question. Untick it in the menu to stop.", stayFor: 3)
+        } else {
+            wake?.stop()
+            wake = nil
+            wakeItem.state = .off
+            show(.idle, "“\(wakeName)” is off", detail: "The microphone is only used while you hold \(settings.hotkey.label).", stayFor: 3)
+        }
+        setMenu(.idle, "Ready")
+    }
+
+    private func startWake() {
+        let listener = WakeListener(phrase: settings.wakePhrase)
+        listener.onWake = { [weak self] in
+            guard let self else { return }
+            self.speaker.stop()
+            self.play("Tink")
+            self.show(.recording, "Listening…", detail: "Ask your question.")
+        }
+        listener.onLevel = { [weak self] level in self?.hud?.setLevel(level) }
+        listener.onQuestion = { [weak self] audio in
+            guard let self else { return }
+            self.play("Pop")
+            self.work = Task { @MainActor in await self.ask(audio, afterWake: true) }
+        }
+        listener.onNothing = { [weak self] in self?.nothingAsked() }
+        listener.onProblem = { [weak self] message in
+            guard let self else { return }
+            self.wake = nil
+            self.wakeItem.state = .off
+            self.show(.problem, "“\(self.wakeName)” could not start", detail: message, stayFor: 8)
+        }
+        wake = listener
+        wakeItem.state = .on
+        listener.start()
+    }
+
+    private func nothingAsked() {
+        show(.idle, "I didn't hear a question", detail: "Say “\(wakeName)” and then ask.", stayFor: 2.5)
+        setMenu(.idle, "Ready")
+        wake?.resume()
     }
 
     @objc private func newConversation() {
@@ -241,6 +307,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         work?.cancel()
         work = nil
         speaker.stop()
+        // The hotkey recording is the question now; the wake phrase waits until it is answered.
+        wake?.pause()
 
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("push-to-talk-\(UUID().uuidString).m4a")
         let format: [String: Any] = [
@@ -287,21 +355,28 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             try? FileManager.default.removeItem(at: url)
             show(.idle, "Too short", detail: "Hold \(settings.hotkey.label) while you speak.", stayFor: 2.5)
             setMenu(.idle, "Ready")
+            wake?.resume()
             return
         }
         // The recording is private. It is sent to the brain on this Mac and deleted here straight away.
         try? FileManager.default.removeItem(at: url)
-        work = Task { @MainActor in await self.ask(audio) }
+        work = Task { @MainActor in await self.ask(audio, afterWake: false) }
     }
 
     // ── Ask, answer, speak ────────────────────────────────────────────────────
 
     @MainActor
-    private func ask(_ audio: Data) async {
+    private func ask(_ audio: Data, afterWake: Bool) async {
         do {
             show(.working, "Transcribing…")
-            let heard = try await api.transcribe(audio)
+            let transcript = try await api.transcribe(audio)
             try Task.checkCancellation()
+            // A recording that began with the wake phrase starts with it; the question is what follows.
+            let heard = afterWake ? stripWakePhrase(transcript, phrase: settings.wakePhrase) : transcript
+            guard !heard.isEmpty else {
+                nothingAsked()
+                return
+            }
             show(.working, "Thinking…", detail: "You: \(heard)")
 
             speaker.begin()
@@ -327,9 +402,11 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             speaker.stop()
             show(.problem, failure.message, stayFor: 6)
             setMenu(.problem, failure.message)
+            wake?.resume()
         } catch {
             speaker.stop()
             show(.problem, "Something went wrong. Try again.", stayFor: 6)
+            wake?.resume()
         }
     }
 }
@@ -358,6 +435,8 @@ func runCheck(_ settings: Settings) -> Bool {
     print("microphone  \(microphone)")
     print("panel       \(settings.hud ? "on" : "off (VOICE_HUD)")")
     print("sounds      \(settings.sounds ? "on" : "off (VOICE_SOUNDS)")")
+    let chosen = UserDefaults.standard.object(forKey: "wakeEnabled") as? Bool
+    print("wake phrase \"\(settings.wakePhrase)\", \((chosen ?? settings.wake) ? "on" : "off")\(chosen == nil ? "" : " (set from the menu)")")
     return settings.token != nil && reachable
 }
 
@@ -426,6 +505,20 @@ func value(after flag: String) -> String? {
 }
 if arguments.contains("--self-test") { exit(runSelfTest() ? 0 : 1) }
 if arguments.contains("--demo") { runDemo() }
+if arguments.contains("--wake-test") {
+    guard let audioPath = value(after: "--wake-test") else {
+        print("usage: push-to-talk --wake-test clip.m4a [--out result.txt] [--question question.m4a]")
+        exit(2)
+    }
+    runWakeTest(audioPath: audioPath, phrase: Settings.load().wakePhrase, outPath: value(after: "--out"), questionPath: value(after: "--question"))
+}
+if arguments.contains("--hear") {
+    guard let audioPath = value(after: "--hear") else {
+        print("usage: push-to-talk --hear clip.m4a [--out heard.txt]")
+        exit(2)
+    }
+    runHear(audioPath: audioPath, outPath: value(after: "--out"))
+}
 let settings = Settings.load()
 if arguments.contains("--check") { exit(runCheck(settings) ? 0 : 1) }
 if arguments.contains("--ask") {
