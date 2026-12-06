@@ -243,7 +243,7 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | 1 | Memory and web: ingest, bge-m3 embeddings, hybrid search with RRF, SearXNG web search and fetch | Sonnet 5.5 | Medium | Notes questions pass recall@5 in the eval set | Done |
 | 1 | Kagu OS and GitHub tools with the table allowlist | Opus 5.5 | High | Project status matches Kagu OS and GitHub; off-limits tables refused | Done |
 | 1 | WhatsApp: reader, drafts, all-chats watcher, priority list | Sonnet 5.5 | Medium | A priority message pushes to my phone within a minute | Done |
-| 1 | Claude Code tasks: worktree, branch, PR, report back | Opus 5.5 | High | A test task opens a PR and never touches main | In progress |
+| 1 | Claude Code tasks: worktree, branch, PR, report back | Opus 5.5 | High | A test task opens a PR and never touches main | Done |
 | 2, whichever lane frees up | Teams tools, or the email fallback if BAU blocks the sign-in | Sonnet 5.5 | Medium | Assignments and posts show up for a fixed week | Not started |
 | 2 | Voice: Whisper, macOS voices, push-to-talk, the Mac hotkey | Sonnet 5.5 | Medium | I ask by voice on my phone and hear the answer | Not started |
 | 3, after waves 1 and 2 | Morning summary, Qwen vs Claude comparison on the eval set, tune the "I don't know" fallback | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | Summary arrives each morning; all 60 evals run | Not started |
@@ -301,7 +301,7 @@ Five phases, each ending with something I use every day. Each phase is roughly o
 - [ ] Index proposals and client docs, each tagged by client, plus Teams tools for BAU: activity, assignments, course files
 - [ ] Morning summary: today's events, mail that needs me, open client items, Teams posts and assignments due, unread WhatsApp
 - [ ] WhatsApp reader on the local database, read-only, plus drafts with an Open in WhatsApp button and the all-chats watcher with my priority contact list
-- [ ] Claude Code tasks: start a headless run in a worktree on a new branch, open a PR with gh, report back
+- [x] Claude Code tasks: start a headless run in a worktree on a new branch, open a PR with gh, report back
 - [ ] Push notifications to my own devices in the Kagu OS app, so the WhatsApp watcher and finished tasks can reach me
 
 **Phase 4: Voice.** Done when I can talk to it from my phone and it answers out loud in my language.
