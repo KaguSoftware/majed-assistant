@@ -111,7 +111,7 @@ describe("brain api: chat", () => {
     const first = await t.chat("what's on Thursday?");
     await t.chat("and Friday?", { conversationId: first.finished!.conversationId });
     expect(t.ollama.requests[1]?.messages.map((m) => m.content)).toEqual([
-      "You are a test assistant.\n\nYou are talking with Majed.",
+      expect.stringMatching(/^You are a test assistant\.\n\nYou are talking with Majed\.\n\nRight now it is /),
       "what's on Thursday?",
       "Nothing on Thursday.",
       "and Friday?",
@@ -264,6 +264,22 @@ describe("brain api: chat", () => {
     expect(system(1)).toContain("You are talking with another Kagu OS admin, not Majed.");
     expect(system(1)).not.toContain("You are talking with Majed.");
     expect(t.claude.runs[0]?.systemPrompt).toContain("You are talking with Majed.");
+  });
+
+  it("chat: the model is told today's date and time in Istanbul, so it doesn't write dates in its training year", async () => {
+    // 6 December 2026, 09:34 UTC is 12:34 in Istanbul.
+    const t = testBrain({
+      now: () => new Date("2026-12-06T09:34:00Z"),
+      ollama: [{ content: "hi" }],
+      claude: [{ answer: "hi" }],
+    });
+    await t.chat("delete my events this week");
+    await t.chat("ask Claude delete my events this week");
+    const qwenSystem = t.ollama.requests[0]?.messages[0]?.content ?? "";
+    expect(qwenSystem).toContain("Sunday, 6 December 2026");
+    expect(qwenSystem).toContain("12:34");
+    expect(qwenSystem).toContain("Europe/Istanbul");
+    expect(t.claude.runs[0]?.systemPrompt).toContain("Sunday, 6 December 2026");
   });
 
   it("chat: when Ollama is down the turn ends with a plain explanation", async () => {
