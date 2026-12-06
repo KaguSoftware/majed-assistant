@@ -26,6 +26,7 @@ The helper can also listen for a wake phrase, so no key is needed: say "Hey bro"
 - The recording starts just before the phrase (up to 4 seconds before when the recogniser gives no timing), so only the words after the phrase in Whisper's transcript are sent. If the transcript does not have the phrase, nothing is sent and the panel says the phrase was heard but no question was caught.
 - While it is on, the microphone is open all the time, so macOS shows its orange microphone dot. Nothing is written to disk while it waits, but the last 15 seconds of audio sit in memory, because the recogniser can report the phrase seconds after it was said.
 - It stops listening for the phrase while the assistant is thinking or speaking, so it cannot wake itself. The hotkey still cuts in at any time. Changing the microphone mid-question drops the question and says so.
+- The phrase only counts as "hey" (or how the recognisers mishear it, such as "hay") followed by the name. "Ok bro", "yo bro", "hi bro" or "hello bro" do not wake it.
 - Turn it on or off with "Listen for “Hey Bro”" in the helper's menu; the choice is remembered and wins over `.env.local`. With no choice saved, `VOICE_WAKE=on` in `.env.local` turns it on at start. `VOICE_WAKE_PHRASE` changes the phrase.
 - The first time, macOS asks to allow Speech Recognition for Push to Talk.
 

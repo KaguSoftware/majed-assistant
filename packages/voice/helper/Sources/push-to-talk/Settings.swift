@@ -189,8 +189,10 @@ func wakeWords(_ text: String) -> [String] {
     text.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init)
 }
 
-/// Words the on-device recogniser writes when it hears "hey" before the name. Measured on 6 Dec 2026: "Hey Kagu" also came back as "Play Kagu".
-private let wakeOpeners: Set<String> = ["hey", "hay", "hi", "play", "pay", "ok", "okay", "hello", "yo", "ay", "eh"]
+/// How the recognisers write "hey" before the name. Only real mishearings of "hey" count: greetings and fillers such as
+/// "hi", "ok", "yo" or "hello" are left out, because "ok bro" or "yo bro" is ordinary speech and must not wake it.
+/// (On 6 Dec 2026 "Hey Kagu" also came back as "Play Kagu"; that spelling no longer counts either.)
+let wakeOpeners: [String] = ["hey", "hay", "hei", "heyy"]
 
 /// How the recognisers also write the name. "Hey bro" comes back as "Hey bruh" or "Hey brah" often enough to count.
 private let nameSpellings: [String: Set<String>] = ["bro": ["bro", "bruh", "brah"]]
@@ -227,7 +229,7 @@ func textAfterWakePhrase(_ text: String, phrase: String = defaultWakePhrase) -> 
     let latinName: String
     let arabicName: String?
     switch name {
-    case "bro": latinName = "(?:bro|broh|bruh|brah)"; arabicName = "(?:برو|بروه|براه|بره)"
+    case "bro": latinName = "(?:bro|broh|bruh|brah)"; arabicName = "(?:برو|بروه|براه)"
     case "kagu": latinName = "(?:kagu|[kcgq]h?a+[gkcq]+[aou]+h?)"; arabicName = "(?:كاجو|كاغو|كاقو|كاكو)"
     default: latinName = NSRegularExpression.escapedPattern(for: name); arabicName = nil
     }
@@ -235,19 +237,25 @@ func textAfterWakePhrase(_ text: String, phrase: String = defaultWakePhrase) -> 
     var patterns: [String] = []
     if words.count >= 2 && words[0] == "hey" {
         // "hey" as the recognisers also hear it, then the name.
-        patterns.append("(?:^|[^\\p{L}])(?:hey|hay|hi|ok|okay|hello|play)[^\\p{L}]+\(latinName)\(end)")
-        // In Arabic, Whisper writes the phrase in Arabic letters: "هاي برو".
-        if let arabicName { patterns.append("(?:^|[^\\p{L}])(?:هاي|هي|هيه|هلا|يا)[^\\p{L}]+\(arabicName)\(end)") }
+        // "hey" as the recognisers mishear it, the same short list the on-device check uses, then the name.
+        patterns.append("(?:^|[^\\p{L}])(?:\(wakeOpeners.joined(separator: "|")))[^\\p{L}]+\(latinName)\(end)")
+        // In Arabic, Whisper writes the phrase in Arabic letters: "هاي برو". Not "هي" (she) or "يا", which are everyday words.
+        if let arabicName { patterns.append("(?:^|[^\\p{L}])(?:هاي|هاى|هيه)[^\\p{L}]+\(arabicName)\(end)") }
     } else {
         let all = (words.dropLast().map { NSRegularExpression.escapedPattern(for: $0) } + [latinName]).joined(separator: "[^\\p{L}]+")
         patterns.append("(?:^|[^\\p{L}])\(all)\(end)")
     }
+    // The last time the phrase was said is Majed's: an earlier "hey bro, ..." in the pre-roll may be someone else's.
+    var lastEnd: Int?
+    let whole = NSRange(trimmed.startIndex..., in: trimmed)
     for pattern in patterns {
-        if let range = trimmed.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
-            return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+        if let last = regex.matches(in: trimmed, range: whole).last {
+            lastEnd = max(lastEnd ?? 0, NSMaxRange(last.range))
         }
     }
-    return nil
+    guard let lastEnd, let from = Range(NSRange(location: lastEnd, length: 0), in: trimmed)?.lowerBound else { return nil }
+    return String(trimmed[from...]).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 // ── Answers to wake-phrase questions ─────────────────────────────────────────
