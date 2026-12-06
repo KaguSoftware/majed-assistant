@@ -9,7 +9,7 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Majed's assistant listens for "Hey Kagu" on this Mac. The words are recognised on the Mac itself and are not sent anywhere.</string>
+    <string>Majed's assistant listens for its wake phrase ("Hey bro") on this Mac. The words are recognised on the Mac itself and are not sent anywhere.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Majed's assistant records only while you hold the push-to-talk key, and sends the audio to the assistant on this Mac.</string>
 </dict>

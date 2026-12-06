@@ -1,7 +1,7 @@
 import AVFoundation
 import Speech
 
-/// Listens for the wake phrase ("Hey Kagu") and then records the question that follows, until you stop talking.
+/// Listens for the wake phrase ("Hey bro" unless VOICE_WAKE_PHRASE says otherwise) and then records the question that follows, until you stop talking.
 ///
 /// The phrase is recognised on this Mac by Apple's on-device recogniser: no audio or text leaves the machine,
 /// and if on-device recognition is not available the listener refuses to start rather than use Apple's servers.
@@ -198,7 +198,7 @@ final class WakeListener {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
-        // The name is not an English word; this tells the recogniser to expect it.
+        // This tells the recogniser to expect the phrase, which matters most for a name that is not an English word.
         request.contextualStrings = [phrase, phrase.split(separator: " ").last.map(String.init) ?? phrase].map { $0.capitalized }
         self.request = request
         taskStartedAt = ProcessInfo.processInfo.systemUptime
@@ -335,7 +335,7 @@ final class WakeListener {
 
     /// Writes the buffers to a small AAC file and returns its bytes. The file is deleted straight away.
     private static func encode(_ buffers: [AVAudioPCMBuffer], format: AVAudioFormat) -> Data? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hey-kagu-\(UUID().uuidString).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("wake-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         let settings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatMPEG4AAC),

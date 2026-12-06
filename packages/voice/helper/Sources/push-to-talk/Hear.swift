@@ -58,7 +58,7 @@ func runHear(audioPath: String, outPath: String?) -> Never {
         let request = SFSpeechURLRecognitionRequest(url: URL(fileURLWithPath: audioPath))
         request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
         request.shouldReportPartialResults = false
-        request.contextualStrings = ["Hey Kagu", "Kagu"]
+        request.contextualStrings = [defaultWakePhrase.capitalized, wakeWords(defaultWakePhrase).last?.capitalized ?? ""]
         recognizer.recognitionTask(with: request) { result, error in
             if let result, result.isFinal {
                 var lines = ["on-device: \(recognizer.supportsOnDeviceRecognition)"]

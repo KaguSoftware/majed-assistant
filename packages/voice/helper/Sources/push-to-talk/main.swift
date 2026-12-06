@@ -207,7 +207,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
     // ── The wake phrase ───────────────────────────────────────────────────────
 
-    /// The phrase as it is shown, e.g. "Hey Kagu".
+    /// The phrase as it is shown, e.g. "Hey Bro".
     private var wakeName: String { settings.wakePhrase.capitalized }
 
     /// The menu item's last choice if there is one, otherwise the VOICE_WAKE setting.

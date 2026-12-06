@@ -14,14 +14,14 @@ See docs/PLAN.md for the full spec.
 
 A floating panel near the bottom of the screen shows what it is doing: Listening (with a bar that follows your voice), Transcribing, Thinking (with what it heard), Speaking (with the sentence being said), or what went wrong. It never takes the keyboard or the mouse, and it hides when the assistant is done. A short sound marks the start and end of listening.
 
-### "Hey Kagu"
+### "Hey bro"
 
-The helper can also listen for a wake phrase, so no key is needed: say "Hey Kagu" and ask, in one breath or after a pause. It records until you stop talking, then answers like a push-to-talk question. The question can be in English, Arabic or Turkish; the phrase itself is said as in English.
+The helper can also listen for a wake phrase, so no key is needed: say "Hey bro" and ask, in one breath or after a pause. It records until you stop talking, then answers like a push-to-talk question. The question can be in English, Arabic or Turkish; the phrase itself is said as in English.
 
 - The phrase is recognised on this Mac by Apple's on-device speech recognition. No audio or text leaves the machine, and if on-device recognition is not available the listener refuses to start.
 - While it is on, the microphone is open all the time, so macOS shows its orange microphone dot. Nothing is stored while it waits: only the last few seconds sit in memory, so the start of a question is not lost.
 - It stops listening for the phrase while the assistant is thinking or speaking, so it cannot wake itself. The hotkey still cuts in at any time.
-- Turn it on or off with "Listen for “Hey Kagu”" in the helper's menu; the choice is remembered. `VOICE_WAKE=off` in `.env.local` makes off the starting state, and `VOICE_WAKE_PHRASE` changes the phrase.
+- Turn it on or off with "Listen for “Hey Bro”" in the helper's menu; the choice is remembered. `VOICE_WAKE=off` in `.env.local` makes off the starting state, and `VOICE_WAKE_PHRASE` changes the phrase.
 - The first time, macOS asks to allow Speech Recognition for Push to Talk.
 
 Build it and open it:
@@ -41,7 +41,7 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 | `BRAIN_LOCAL_TOKEN` | none | How the helper signs in to the brain as me. Read at start, never stored in the app. |
 | `BRAIN_PORT` | `8787` | The brain's port. |
 | `VOICE_WAKE` | `on` | Whether the helper starts out listening for the wake phrase. The menu item overrides it. |
-| `VOICE_WAKE_PHRASE` | `hey kagu` | The wake phrase. |
+| `VOICE_WAKE_PHRASE` | `hey bro` | The wake phrase. "Hey bro" is everyday speech, so it can wake by accident; set something rarer (such as `hey kagu`) if it does. |
 | `VOICE_HUD` | `on` | The floating status panel. `off` leaves only the menu bar icon. |
 | `VOICE_SOUNDS` | `on` | The short sounds when listening starts and stops. `off` silences them. |
 | `VOICE_ACCESS` | `admin` | Who may use the voice endpoints: `admin` (same as chat) or `owner` (only me). |
