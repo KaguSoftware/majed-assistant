@@ -241,7 +241,7 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | 1, six lanes in parallel | Kagu OS panel: chat, approvals inbox, push to my devices, mark anything as urgent (such as a task status) and urgent pushes from coworkers, tunnel with the service token, admin gate (in the KaguOS repo) | Opus 5.5 | High | I chat from my phone and approve a draft | In progress |
 | 1 | Calendar and mail: Swift EventKit helper, Gmail tools | Sonnet 5.5 | Medium | "What's on tomorrow?" is right, and an approved reply sends | In progress |
 | 1 | Memory and web: ingest, bge-m3 embeddings, hybrid search with RRF, SearXNG web search and fetch | Sonnet 5.5 | Medium | Notes questions pass recall@5 in the eval set | In progress |
-| 1 | Kagu OS and GitHub tools with the table allowlist | Opus 5.5 | High | Project status matches Kagu OS and GitHub; off-limits tables refused | In progress |
+| 1 | Kagu OS and GitHub tools with the table allowlist | Opus 5.5 | High | Project status matches Kagu OS and GitHub; off-limits tables refused | Done |
 | 1 | WhatsApp: reader, drafts, all-chats watcher, priority list | Sonnet 5.5 | Medium | A priority message pushes to my phone within a minute | Done |
 | 1 | Claude Code tasks: worktree, branch, PR, report back | Opus 5.5 | High | A test task opens a PR and never touches main | In progress |
 | 2, whichever lane frees up | Teams tools, or the email fallback if BAU blocks the sign-in | Sonnet 5.5 | Medium | Assignments and posts show up for a fixed week | Not started |
@@ -297,7 +297,7 @@ Five phases, each ending with something I use every day. Each phase is roughly o
 
 **Phase 3: Kagu work.** Done when it gives me a correct status of any client project.
 
-- [ ] Kagu OS tools (see Kagu OS tools above), then GitHub tools: list\_issues, list\_prs, repo\_summary across KaguSoftware
+- [x] Kagu OS tools (see Kagu OS tools above), then GitHub tools: list\_issues, list\_prs, repo\_summary across KaguSoftware
 - [ ] Index proposals and client docs, each tagged by client, plus Teams tools for BAU: activity, assignments, course files
 - [ ] Morning summary: today's events, mail that needs me, open client items, Teams posts and assignments due, unread WhatsApp
 - [ ] WhatsApp reader on the local database, read-only, plus drafts with an Open in WhatsApp button and the all-chats watcher with my priority contact list
