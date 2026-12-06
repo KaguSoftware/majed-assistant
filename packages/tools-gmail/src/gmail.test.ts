@@ -134,6 +134,13 @@ describe("gmail: draft_reply", () => {
     expect(d.payload).toMatchObject({ to: ["parsa@example.com"], subject: "Re: Hello" });
   });
 
+  it("draft_reply: a thread with no one but the account owner is replied to the owner", async () => {
+    const note: FakeMessage = { id: "n1", from: ADDRESSES.personal, to: ADDRESSES.personal, subject: "Status watcher armed", body: "armed", at: 1 };
+    const { gateway } = setup({ personal: { aa11: [note] } });
+    const d = await draft(gateway, { threadId: "aa11" });
+    expect(d.payload).toMatchObject({ to: [ADDRESSES.personal], cc: [], subject: "Re: Status watcher armed" });
+  });
+
   it("draft_reply: an account that is not signed in gives a message that says to sign in", async () => {
     const { gateway } = setup({ personal: INBOX }, { signedIn: [] });
     const result = await gateway.call("gmail_draft_reply", { account: "personal", threadId: "1a2b3c", body: "x" }, fakeContext());

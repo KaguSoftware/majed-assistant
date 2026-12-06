@@ -239,7 +239,7 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | 0, start now | System prompt about me | Sonnet 5.5 drafts, I edit | Medium | Prompt checked into the repo | Done |
 | 0, start now | Open decisions: test the BAU Teams sign-in, check Anthropic's terms on headless Claude Code, pick the Gmail account, say where my notes live | Me | — | Every open decision below answered | Done |
 | 1, six lanes in parallel | Kagu OS panel: chat, approvals inbox, push to my devices, mark anything as urgent (such as a task status) and urgent pushes from coworkers, tunnel with the service token, admin gate (in the KaguOS repo) | Opus 5.5 | High | I chat from my phone and approve a draft | In progress |
-| 1 | Calendar and mail: Swift EventKit helper, Gmail tools | Sonnet 5.5 | Medium | "What's on tomorrow?" is right, and an approved reply sends | In progress |
+| 1 | Calendar and mail: Swift EventKit helper, Gmail tools | Sonnet 5.5 | Medium | "What's on tomorrow?" is right, and an approved reply sends | Done |
 | 1 | Memory and web: ingest, bge-m3 embeddings, hybrid search with RRF, SearXNG web search and fetch | Sonnet 5.5 | Medium | Notes questions pass recall@5 in the eval set | Done |
 | 1 | Kagu OS and GitHub tools with the table allowlist | Opus 5.5 | High | Project status matches Kagu OS and GitHub; off-limits tables refused | Done |
 | 1 | WhatsApp: reader, drafts, all-chats watcher, priority list | Sonnet 5.5 | Medium | A priority message pushes to my phone within a minute | Done |

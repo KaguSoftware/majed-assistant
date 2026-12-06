@@ -229,8 +229,10 @@ export function createGmailPackage(host: HostServices, options: GmailOptions = {
           seen.add(key);
           return true;
         });
-      const to = pick(primary).map((a) => a.email);
+      const others = pick(primary).map((a) => a.email);
       const cc = pick(extra).map((a) => a.email);
+      // A note to self has no one else on it: reply to the address that is there.
+      const to = others.length ? others : primary.filter(isMine).slice(0, 1).map((a) => a.email);
       if (to.length === 0) throw new Error("Could not work out who to reply to.");
 
       const messageId = header(target.payload, "Message-ID");
