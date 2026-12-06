@@ -106,6 +106,8 @@ For BAU, the assistant connects to Teams through the Microsoft Graph API, signed
 | teams\_files: course files shared in class channels | Read | Indexed into my notes RAG, so I can ask about lecture material |
 | teams\_draft\_message: reply in a chat or channel | Write, needs approval | Never posts without my OK |
 
+Built path (6 Dec): `teams_assignments` reads the assignment events Teams already puts in my BAU calendar, since `EduAssignments.*` needs admin approval. `teams_activity` reads chats, and channel posts only if BAU approves `ChannelMessage.Read.All`; otherwise it reads Teams' missed-activity mail and says coverage is partial. Details in `packages/tools-teams/README.md`.
+
 University accounts are run by BAU's IT, and they can block outside apps from reading Teams data until an admin approves it. If sign-in asks for admin approval, the fallback is to forward Teams notification emails to Gmail and read those, and to add assignment deadlines to Apple Calendar.
 
 ## WhatsApp tools
@@ -357,4 +359,4 @@ The eval questions are never used as fine-tuning data, or the scores stop meanin
 - [x] How much of my Claude subscription usage the assistant may use per day before it stops calling Claude
   **Answer:** 50 Claude runs a day (updated 5 Dec, replacing "no daily cap"). Claude only runs when I ask for it, and the per-request step cap of 8 tool calls stays as a guard against runaway loops. The brain also keeps a cost ceiling of $5 a day and $2 per run, as Claude Code estimates it; change these with `CLAUDE_DAILY_MAX_RUNS`, `CLAUDE_DAILY_MAX_USD` and `CLAUDE_PER_RUN_MAX_USD`.
 - [ ] Does BAU's Microsoft account allow my own app to read Teams, or does it need IT approval? Test the sign-in early.
-  **Status:** Not tested yet. Decide before the Wave 2 Teams lane starts; nothing before then depends on it.
+  **Status (6 Dec):** Not confirmed yet; tick this when `pnpm --filter @assistant/tools-teams run login` has run. What is known without a test: by Microsoft's permissions reference, `EduAssignments.Read` and `ChannelMessage.Read.All` need admin approval on every tenant, so full channel posts need BAU IT. `Chat.Read`, `Calendars.Read`, `Mail.Read`, `Files.Read.All`, `Team.ReadBasic.All` and `Channel.ReadBasic.All` do not. Assignments are reachable anyway: Teams adds each one to the BAU Outlook calendar as an event (seen on my account by the orchestrating session). So the Teams lane builds the Graph path on the user-consentable scopes only, with the app registered in the BAU tenant. If BAU also blocks user consent or app registration, the sign-in command records the code and the lane falls back to forwarded notification mail. Still to confirm by running the sign-in: that BAU lets me register the app and consent to it.
