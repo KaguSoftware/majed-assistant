@@ -1,6 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { packageRouteProblems } from "@assistant/mcp-server";
 import { loadVoiceConfig, type VoiceConfig } from "./config.js";
+import { createToolPackage } from "./index.js";
 import { createDoctorChecks } from "./doctor.js";
 import { detectReplyLanguage } from "./language.js";
 import { createVoiceRoutes } from "./routes.js";
@@ -149,5 +151,14 @@ describe("doctor", () => {
     const run: Run = async () => ({ stdout: "Samantha en_US\nMajed ar_001\n", stderr: "" });
     const voices = createDoctorChecks(config, run).find((c) => c.name === "macos voices")!;
     expect(await voices.run()).toMatchObject({ status: "fail", detail: "missing voice: Yelda" });
+  });
+});
+
+describe("voice package", () => {
+  const host = { env: () => undefined, dataDir: "/data" } as never;
+  it("voice package: its routes pass the brain's route path rules", async () => {
+    const pkg = await createToolPackage(host);
+    expect(packageRouteProblems(pkg)).toEqual([]);
+    expect(pkg.routes?.map((r) => r.path)).toEqual(["/v1/voice/transcribe", "/v1/voice/speak"]);
   });
 });
