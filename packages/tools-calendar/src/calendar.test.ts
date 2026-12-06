@@ -41,6 +41,14 @@ describe("calendar tools: reading the diary", () => {
     ]);
   });
 
+  it("calendar_list_events: every event carries a ref (id and start) and whether it repeats", async () => {
+    const { gateway } = setup();
+    const result = await gateway.call("calendar_list_events", { from: "tomorrow" }, fakeContext());
+    if (!result.ok || result.kind !== "read") throw new Error("expected output");
+    const first = (result.output as { events: Array<{ ref: string; recurring: boolean }> }).events[0];
+    expect(first).toMatchObject({ ref: "Standup|2026-12-06T06:30:00Z", recurring: false });
+  });
+
   it("calendar_list_events: asks EventKit for exactly the local day's window", async () => {
     const { gateway, kit } = setup();
     await gateway.call("calendar_list_events", { from: "tomorrow" }, fakeContext());

@@ -27,6 +27,27 @@ import type { ClaudeBudget } from "./usage.js";
 /** How many earlier turns go back into the prompt. */
 const HISTORY_TURNS = 10;
 
+/** Majed's time zone, for "today" and every date the model writes. */
+const TIME_ZONE = "Europe/Istanbul";
+
+/**
+ * The model has no clock: without this line Qwen writes dates in its training
+ * year (2024). Sent fresh with every turn.
+ */
+export function todayLine(now: Date): string {
+  const when = new Intl.DateTimeFormat("en-GB", {
+    timeZone: TIME_ZONE,
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(now);
+  return `Right now it is ${when.replace(" at ", ", ")} in ${TIME_ZONE}. Use this for "today", "tomorrow", "this week" and every date you write. Never assume a different year.`;
+}
+
 export interface BrainDeps {
   packages: readonly ToolPackage[];
   store: LocalStore;
@@ -94,7 +115,7 @@ export class Brain {
       caller.role === "owner"
         ? "You are talking with Majed."
         : "You are talking with another Kagu OS admin, not Majed. Drafts still wait for Majed's approval."
-    }`;
+    }\n\n${todayLine(this.now())}`;
 
     store.startTurn({
       id: turnId,

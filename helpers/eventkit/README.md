@@ -1,6 +1,6 @@
 # EventKit helper
 
-A small Swift program that reads Apple Calendar and creates events through EventKit, called from Node by `packages/tools-calendar`. It covers every calendar on the Mac (all iCloud calendars, plus any other account in Calendar).
+A small Swift program that reads Apple Calendar and creates, changes and deletes events through EventKit, called from Node by `packages/tools-calendar`. It covers every calendar on the Mac (all iCloud calendars, plus any other account in Calendar).
 
 **Wave:** 1 · **Model:** Sonnet 5.5 · **Effort:** Medium
 
@@ -28,8 +28,10 @@ All output is JSON on stdout. Errors are `{"error": "..."}` on stderr with exit 
 | `status` | Permission state. Never prompts. |
 | `request-access` | Asks macOS for full calendar access. |
 | `calendars` | Every calendar: id, title, account, type, writable, default. |
-| `events --from ISO --to ISO` | Events overlapping the window, sorted. Each has `busy`: false for free, declined or cancelled events. |
+| `events --from ISO --to ISO` | Events overlapping the window, sorted. Each has `busy` (false for free, declined or cancelled events) and `recurring`. An event is named by `id` plus `start`, since a repeating event shares one id. |
 | `create` | Reads one event as JSON on stdin (`title`, `start`, `end`, `allDay`, optional `calendarId`, `location`, `notes`) and saves it. |
+| `update` | Reads `{id, occurrenceStart}` plus only the fields that change (`title`, `start`, `end`, `allDay`, `location`, `notes`; an empty location or notes clears it) and saves that one occurrence. |
+| `delete` | Reads `{events: [{id, start}]}` and deletes those occurrences, all or none. |
 
 Set `EVENTKIT_HELPER_PATH` to use a different app or binary. A path ending in `.app` is started with `open`; anything else is run directly (which only works if the caller itself has calendar access).
 
