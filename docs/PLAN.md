@@ -50,7 +50,7 @@ Everything builds on tools I already use at Kagu, so the new learning is the AI 
 
 | Layer | Choice | Why |
 | --- | --- | --- |
-| App and chat UI | A panel inside Kagu OS (website on Vercel and the mobile app), Vercel AI SDK; the brain runs as a launchd service on my Mac | My main stack; the AI SDK streams the chat from the brain. Kagu OS's server calls the brain through the tunnel with a Cloudflare Access service token and forwards my login, so the phone app never meets a Cloudflare login screen |
+| App and chat UI | A panel inside Kagu OS (website on Vercel and the mobile app), Vercel AI SDK; the brain runs as a launchd service on my Mac | My main stack; the AI SDK streams the chat from the brain. Kagu OS's server calls the brain through Tailscale Funnel and a small gate on my Mac that checks a secret key, and forwards my login, so the phone app never meets an extra login screen |
 | Strong model, on request | Claude through Claude Code in headless mode (claude -p) on my own subscription, the same way youtube-majed's worker does it; an API key only as a fallback | Hard reasoning, planning, long drafts. Personal use only. It shares usage limits with my own Claude Code sessions, and I check Anthropic's current terms before building on it |
 | Default model, local | Qwen3 8B through Ollama (qwen3:8b, 4-bit by default, about 5 GB; about 6 GB with context), later with my own LoRA. Backup: Llama 3.1 8B | Strong at tool calling and structured output, handles English, Turkish and Arabic, and leaves plenty of my 36 GB free for Claude Code agents running at the same time |
 | Database and memory | The existing Kagu OS Supabase project, in an assistant schema: Postgres + pgvector, full-text search | Same hybrid search pattern as TouchPadel |
@@ -137,13 +137,13 @@ The assistant lives inside Kagu OS: a chat panel on the Kagu OS website and in t
 It runs in two parts:
 
 - **The brain** is a background service on my Mac, started at login by launchd. It holds the agent loop, Qwen, Whisper and the tools, and runs whether or not any browser is open.
-- **The panel** in Kagu OS talks to the brain through Kagu OS's own server, which reaches my Mac through Cloudflare Tunnel, so it works from my phone, my Mac or any other laptop. On the Mac, I can install the Kagu OS site as an app from Safari or Chrome so it sits in the Dock.
+- **The panel** in Kagu OS talks to the brain through Kagu OS's own server, which reaches my Mac through Tailscale Funnel, so it works from my phone, my Mac or any other laptop. On the Mac, I can install the Kagu OS site as an app from Safari or Chrome so it sits in the Dock.
 
 Kagu OS is shared with Parsa and the team, so the panel is limited to admins:
 
 - **Access by the admin role.** Kagu OS already controls access with `profiles.is_admin`, enforced by row-level security through `private.is_admin()`. The panel and its routes show for admins only, so Parsa can see it and follow the updates; team members without admin never see it.
 - **My private sources stay mine.** Mail, WhatsApp, Teams and my personal calendar only appear when the logged-in user is me. Another admin sees the Kagu work: project status, Claude Code tasks and their PRs, and Kagu OS updates.
-- **The brain checks every request.** It verifies the Kagu OS login token and the admin role, and refuses anything else. Cloudflare Access adds a second lock on the tunnel.
+- **The brain checks every request.** It verifies the Kagu OS login token and the admin role, and refuses anything else. The gate on my Mac adds a second lock: it lets through only requests with its secret key, and only to /health and /v1/. (Tailscale in place of Cloudflare, because kagusoftware.com's DNS stays on Vercel.)
 - The assistant's own data (chats, memory, logs and my notes) lives in the existing Kagu OS Supabase project, in its own assistant schema, with row-level security locking the private tables to my user id. Anyone with dashboard access to that project can still read it, which I accept. The full text of mail, WhatsApp and Teams never goes there; it stays in the local SQLite file on my Mac.
 
 Three screens to start:
@@ -238,7 +238,7 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | 0, start now | Eval set: write the 60 test requests and their passes | Sonnet 5.5 drafts, I review | Medium | 60 cases saved, none used for training | Done |
 | 0, start now | System prompt about me | Sonnet 5.5 drafts, I edit | Medium | Prompt checked into the repo | Done |
 | 0, start now | Open decisions: test the BAU Teams sign-in, check Anthropic's terms on headless Claude Code, pick the Gmail account, say where my notes live | Me | — | Every open decision below answered | Done |
-| 1, six lanes in parallel | Kagu OS panel: chat, approvals inbox, push to my devices, mark anything as urgent (such as a task status) and urgent pushes from coworkers, tunnel with the service token, admin gate (in the KaguOS repo) | Opus 5.5 | High | I chat from my phone and approve a draft | In progress |
+| 1, six lanes in parallel | Kagu OS panel: chat, approvals inbox, push to my devices, mark anything as urgent (such as a task status) and urgent pushes from coworkers, Tailscale Funnel with the gate key, admin gate (in the KaguOS repo) | Opus 5.5 | High | I chat from my phone and approve a draft | In progress |
 | 1 | Calendar and mail: Swift EventKit helper, Gmail tools | Sonnet 5.5 | Medium | "What's on tomorrow?" is right, and an approved reply sends | Done |
 | 1 | Memory and web: ingest, bge-m3 embeddings, hybrid search with RRF, SearXNG web search and fetch | Sonnet 5.5 | Medium | Notes questions pass recall@5 in the eval set | Done |
 | 1 | Kagu OS and GitHub tools with the table allowlist | Opus 5.5 | High | Project status matches Kagu OS and GitHub; off-limits tables refused | Done |
@@ -279,7 +279,7 @@ Five phases, each ending with something I use every day. Each phase is roughly o
 
 **Phase 1: Agent loop with calendar and email.** Done when I can ask what's on tomorrow and get a correct answer, and approve a drafted reply that then sends.
 
-- [ ] Brain as a launchd service on my Mac; assistant panel in Kagu OS (web and app) with streaming chat and the approvals inbox, shown to the admin role, with my private sources limited to my own login, reaching the brain through Cloudflare Tunnel; an assistant schema in the Kagu OS Supabase project, with pgvector enabled
+- [ ] Brain as a launchd service on my Mac; assistant panel in Kagu OS (web and app) with streaming chat and the approvals inbox, shown to the admin role, with my private sources limited to my own login, reaching the brain through Tailscale Funnel and the gate; an assistant schema in the Kagu OS Supabase project, with pgvector enabled
 - [ ] Swift helper using EventKit for Apple Calendar, called from Node, plus Google OAuth for Gmail
 - [ ] Read tools: list\_events, find\_free\_slots, search\_mail, read\_thread
 - [ ] Write tools as drafts: draft\_event, draft\_reply, plus the approval card
