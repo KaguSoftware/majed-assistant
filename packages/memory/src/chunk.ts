@@ -15,7 +15,11 @@ export function chunkText(text: string, options: ChunkOptions = {}): string[] {
   if (size < 50) throw new Error("chunk size must be at least 50");
   if (overlap < 0 || overlap >= size / 2) throw new Error("overlap must be between 0 and half the chunk size");
 
-  const clean = text.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  // NUL bytes (from UTF-16 files, say) and lone surrogates are not valid in Postgres text.
+  const clean = text
+    .replace(/\u0000/g, "")
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd")
+    .replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   if (!clean) return [];
   if (clean.length <= size) return [clean];
 

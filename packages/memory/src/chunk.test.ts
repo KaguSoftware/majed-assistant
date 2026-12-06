@@ -40,6 +40,10 @@ describe("chunkText", () => {
     expect(chunks.join(" ")).toContain("رقم 29");
   });
 
+  it("chunk: NUL bytes and lone surrogates are removed so the text can be stored", () => {
+    expect(chunkText("he\u0000llo wor\ud800ld")).toEqual(["hello wor\ufffdld"]);
+  });
+
   it("chunk: rejects an overlap that would not make progress", () => {
     expect(() => chunkText("a".repeat(500), { size: 100, overlap: 80 })).toThrow();
   });

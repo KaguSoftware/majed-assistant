@@ -15,7 +15,7 @@ async function* walk(dir: string, depth: number): AsyncGenerator<string> {
     if (e.name.startsWith(".") && e.isDirectory()) continue;
     const full = join(dir, e.name);
     if (e.isDirectory()) {
-      if (depth > 0 && !SKIP_DIRS.has(e.name)) yield* walk(full, depth - 1);
+      if (depth > 0 && !SKIP_DIRS.has(e.name) && !e.name.endsWith("-worktrees")) yield* walk(full, depth - 1);
     } else if (e.isFile()) yield full;
   }
 }
