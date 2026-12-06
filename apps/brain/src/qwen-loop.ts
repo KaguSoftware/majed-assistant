@@ -1,5 +1,6 @@
 /** The agent loop on Qwen3 through Ollama. */
 import type { ToolContext, ToolGateway } from "@assistant/mcp-server";
+import { sourcesFrom, withSources } from "./sources.js";
 import type { OllamaClient, OllamaMessage, OllamaTool } from "./ollama.js";
 
 /** At most this many tool calls per message, for Qwen and Claude alike. In code, not in the prompt. */
@@ -54,10 +55,11 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
   // The cap counts tool calls, not rounds, so it means the same for Qwen and for Claude.
   let calls = 0;
   let rounds = 0;
+  const sources: string[] = [];
   while (calls < MAX_TOOL_CALLS) {
     const reply = await chat(true);
     if (reply.toolCalls.length === 0) {
-      return { answer: clean(reply.content), toolRounds: rounds, stopReason: "answered" };
+      return { answer: withSources(clean(reply.content), sources), toolRounds: rounds, stopReason: "answered" };
     }
     rounds += 1;
     messages.push({
@@ -83,6 +85,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
       }
       calls += 1;
       const result = await input.gateway.call(call.name, call.arguments, input.ctx);
+      sources.push(...sourcesFrom(result));
       messages.push({ role: "tool", tool_name: call.name, content: input.gateway.render(result) });
     }
   }
@@ -93,7 +96,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
     content: "You have used all your tool calls for this message. Answer now with what you have, and say what is missing.",
   });
   const final = await chat(false);
-  return { answer: clean(final.content), toolRounds: rounds, stopReason: "step_cap" };
+  return { answer: withSources(clean(final.content), sources), toolRounds: rounds, stopReason: "step_cap" };
 }
 
 function clean(content: string): string {
