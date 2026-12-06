@@ -45,6 +45,7 @@ func runWakeTest(audioPath: String, phrase: String, outPath: String?, questionPa
 }
 
 /// Runs Apple's on-device recogniser over a recorded file and writes what it heard, one alternative per line.
+/// It refuses to run when recognition cannot happen on this Mac.
 /// For checking how the wake phrase is heard, with no microphone. `push-to-talk --hear clip.m4a --out heard.txt`
 func runHear(audioPath: String, outPath: String?) -> Never {
     func finish(_ lines: [String], _ code: Int32) -> Never {
@@ -54,9 +55,14 @@ func runHear(audioPath: String, outPath: String?) -> Never {
     }
     SFSpeechRecognizer.requestAuthorization { status in
         guard status == .authorized else { finish(["not allowed: speech recognition permission is \(status.rawValue)"], 1) }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")), recognizer.isAvailable else { finish(["the en-US recogniser is not available"], 1) }
+        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        // Like the wake listener, it never falls back to Apple's servers.
+        if let problem = onDeviceProblem(available: recognizer?.isAvailable ?? false, onDevice: recognizer?.supportsOnDeviceRecognition ?? false) {
+            finish(["refused: \(problem)"], 1)
+        }
+        guard let recognizer else { finish(["refused: the en-US recogniser is not available"], 1) }
         let request = SFSpeechURLRecognitionRequest(url: URL(fileURLWithPath: audioPath))
-        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = false
         request.contextualStrings = [defaultWakePhrase.capitalized, wakeWords(defaultWakePhrase).last?.capitalized ?? ""]
         recognizer.recognitionTask(with: request) { result, error in

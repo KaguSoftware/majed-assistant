@@ -3,11 +3,12 @@ import Speech
 
 /// Listens for the wake phrase ("Hey bro" unless VOICE_WAKE_PHRASE says otherwise) and then records the question that follows, until you stop talking.
 ///
-/// The phrase is recognised on this Mac by Apple's on-device recogniser: no audio or text leaves the machine,
-/// and if on-device recognition is not available the listener refuses to start rather than use Apple's servers.
-/// Nothing is kept while it waits: only the last couple of seconds sit in memory, so the start of a question
-/// asked in the same breath as the phrase is not lost. The question itself goes to the brain on this Mac, like
-/// a push-to-talk recording.
+/// The phrase is recognised on this Mac by Apple's on-device recogniser, and if on-device recognition is not
+/// available the listener refuses to start rather than use Apple's servers. Nothing is written to disk while it
+/// waits, but the last 15 seconds of audio sit in memory, because the recogniser can report the phrase seconds
+/// after it was said and the recording starts where the phrase began. The question goes to the brain on this Mac
+/// (127.0.0.1), like a push-to-talk recording; only the words after the phrase in its transcript are sent on to
+/// the chat, where they are logged like a typed question.
 final class WakeListener {
     /// The phrase was heard and the question is being recorded.
     var onWake: (() -> Void)?
@@ -17,6 +18,8 @@ final class WakeListener {
     var onQuestion: ((Data) -> Void)?
     /// The phrase was heard but no question followed.
     var onNothing: (() -> Void)?
+    /// The microphone changed while a question was being recorded, so the question was dropped.
+    var onDropped: (() -> Void)?
     /// It could not start, with the reason in plain words.
     var onProblem: ((String) -> Void)?
 
@@ -34,10 +37,9 @@ final class WakeListener {
     private var refresh: Timer?
     private var configObserver: NSObjectProtocol?
 
-    private enum Mode { case stopped, waiting, capturing, paused }
-    private var mode: Mode = .stopped
+    private var mode: WakeMode = .stopped
 
-    /// The last couple of seconds of audio, kept while waiting.
+    /// The last `keepRecent` seconds of audio, kept in memory only while waiting.
     private var recent: [(buffer: AVAudioPCMBuffer, at: TimeInterval)] = []
     private var captured: [AVAudioPCMBuffer] = []
     private var wokeAt: TimeInterval = 0
@@ -89,8 +91,8 @@ final class WakeListener {
 
     private func startEngine() {
         guard mode == .stopped else { return }
-        guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
-            onProblem?("On-device speech recognition is not available on this Mac, so the wake phrase stays off.")
+        if let problem = onDeviceProblem(available: recognizer?.isAvailable ?? false, onDevice: recognizer?.supportsOnDeviceRecognition ?? false) {
+            onProblem?("\(problem) The wake phrase stays off.")
             return
         }
         let input = engine.inputNode
@@ -112,11 +114,16 @@ final class WakeListener {
         if configObserver == nil {
             // Plugging in headphones or changing the microphone stops the engine; start it again.
             configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-                guard let self, self.mode != .stopped else { return }
-                let was = self.mode
+                guard let self else { return }
+                let change = microphoneChange(self.mode)
+                if change == .ignore { return }
                 self.stop()
                 self.startEngine()
-                if was == .paused { self.pause() }
+                switch change {
+                case .restart(paused: true): self.pause()
+                case .restartAndDropQuestion: self.onDropped?()
+                default: break
+                }
             }
         }
         mode = .waiting
@@ -140,8 +147,8 @@ final class WakeListener {
     /// Plays a recorded clip into the listener at normal speed instead of the microphone, followed by a few seconds of silence.
     /// For `--wake-test`: the same recognition, pre-roll and end-of-speech rules run, with no microphone and no brain.
     func startFromFile(_ url: URL) throws {
-        guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
-            throw NSError(domain: "wake", code: 1, userInfo: [NSLocalizedDescriptionKey: "on-device speech recognition is not available"])
+        if let problem = onDeviceProblem(available: recognizer?.isAvailable ?? false, onDevice: recognizer?.supportsOnDeviceRecognition ?? false) {
+            throw NSError(domain: "wake", code: 1, userInfo: [NSLocalizedDescriptionKey: problem])
         }
         let file = try AVAudioFile(forReading: url)
         let format = file.processingFormat

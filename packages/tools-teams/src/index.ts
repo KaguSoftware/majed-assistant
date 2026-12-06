@@ -291,8 +291,9 @@ export function createTeamsPackage(host: HostServices, options: TeamsOptions = {
         return registrationFrom(host.env)
           ? { status: "ok", detail: `${CLIENT_ID_ENV} and ${TENANT_ID_ENV} are set` }
           : {
-              status: "fail",
-              detail: `${CLIENT_ID_ENV} or ${TENANT_ID_ENV} is missing`,
+              // Teams is parked until the app is registered, so this is a skip, not a failure that makes doctor exit 1 every time.
+              status: "skip",
+              detail: `not set up yet: ${CLIENT_ID_ENV} or ${TENANT_ID_ENV} is missing`,
               fix: "register the app in the Entra portal, then add both to .env.local (see packages/tools-teams/README.md)",
             };
       },
@@ -320,6 +321,7 @@ export function createTeamsPackage(host: HostServices, options: TeamsOptions = {
     {
       name: "teams: what the last sign-in found",
       async run() {
+        if (!registrationFrom(host.env)) return { status: "skip", detail: "app is not registered yet" };
         const raw = await host.secrets.get(CAPABILITIES_SECRET);
         const parsed = raw ? CapabilityReportSchema.safeParse(safeJson(raw)) : undefined;
         if (!parsed?.success) {

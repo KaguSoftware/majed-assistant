@@ -103,16 +103,22 @@ func parseChatStream(_ body: String) -> ChatReply? {
 enum ChatEvent: Equatable {
     /// A piece of the answer as it is written.
     case delta(String)
+    /// A tool has run. The stream names the tool but not its privacy.
+    case toolCall(tool: String, errorCode: String?)
+    /// A draft now waits for approval. `privacy` is the draft's own, "private" once the turn has read private data.
+    case draftCreated(privacy: String?)
     case finished(ChatReply)
 }
 
-/// Reads one `data: {...}` line of the chat stream. Other lines (event names, blanks, tool calls) give nil.
+/// Reads one `data: {...}` line of the chat stream. Other lines (event names, blanks, other events) give nil.
 func parseChatLine(_ line: String) -> ChatEvent? {
     guard line.hasPrefix("data: "),
           let json = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any],
           let type = json["type"] as? String
     else { return nil }
     if type == "text.delta", let text = json["text"] as? String { return .delta(text) }
+    if type == "tool.call", let tool = json["tool"] as? String { return .toolCall(tool: tool, errorCode: json["errorCode"] as? String) }
+    if type == "draft.created" { return .draftCreated(privacy: (json["draft"] as? [String: Any])?["privacy"] as? String) }
     if type == "turn.finished", let answer = json["answer"] as? String, let conversationId = json["conversationId"] as? String {
         return .finished(ChatReply(answer: answer, conversationId: conversationId, stopReason: json["stopReason"] as? String ?? "answered"))
     }
@@ -183,8 +189,10 @@ func wakeWords(_ text: String) -> [String] {
     text.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init)
 }
 
-/// Words the on-device recogniser writes when it hears "hey" before the name. Measured on 6 Dec 2026: "Hey Kagu" also came back as "Play Kagu".
-private let wakeOpeners: Set<String> = ["hey", "hay", "hi", "play", "pay", "ok", "okay", "hello", "yo", "ay", "eh"]
+/// How the recognisers write "hey" before the name. Only real mishearings of "hey" count: greetings and fillers such as
+/// "hi", "ok", "yo" or "hello" are left out, because "ok bro" or "yo bro" is ordinary speech and must not wake it.
+/// (On 6 Dec 2026 "Hey Kagu" also came back as "Play Kagu"; that spelling no longer counts either.)
+let wakeOpeners: [String] = ["hey", "hay", "hei", "heyy"]
 
 /// How the recognisers also write the name. "Hey bro" comes back as "Hey bruh" or "Hey brah" often enough to count.
 private let nameSpellings: [String: Set<String>] = ["bro": ["bro", "bruh", "brah"]]
@@ -209,29 +217,162 @@ func wakePhraseIndex(_ words: [String], phrase: String = defaultWakePhrase) -> I
     return nil
 }
 
-/// Takes the wake phrase off the start of what Whisper wrote, leaving the question: "Hey bro, what's on tomorrow?" becomes "what's on tomorrow?".
-/// Whisper spells the name its own way, so the name is matched by sound, and in Arabic the whole phrase arrives as a short word before the first comma.
-func stripWakePhrase(_ text: String, phrase: String = defaultWakePhrase) -> String {
+/// The question in Whisper's transcript of a wake-started recording: the words after the wake phrase, or nil when the
+/// phrase is not in it. The recording starts a little before the phrase (up to 4 s when the recogniser gives no timing),
+/// so anything before the phrase may be someone else talking; it is dropped, and with no phrase found nothing is sent.
+/// "Hey bro, what's on tomorrow?" gives "what's on tomorrow?"; the phrase alone gives "".
+func textAfterWakePhrase(_ text: String, phrase: String = defaultWakePhrase) -> String? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    let name = wakeWords(phrase).last ?? "bro"
-    // "hey" (or how it was heard), then the name as written or how Whisper also spells it, then punctuation.
-    let soundsLikeName: String
+    let words = wakeWords(phrase)
+    let name = words.last ?? "bro"
+    // Whisper spells the name its own way, so the known names are matched by sound.
+    let latinName: String
+    let arabicName: String?
     switch name {
-    case "bro": soundsLikeName = "(?:bro|bruh|brah)"
-    case "kagu": soundsLikeName = "(?:kagu|[kcgq]h?a+[gkcq]+[aou]+h?)"
-    default: soundsLikeName = NSRegularExpression.escapedPattern(for: name)
+    case "bro": latinName = "(?:bro|broh|bruh|brah)"; arabicName = "(?:برو|بروه|براه)"
+    case "kagu": latinName = "(?:kagu|[kcgq]h?a+[gkcq]+[aou]+h?)"; arabicName = "(?:كاجو|كاغو|كاقو|كاكو)"
+    default: latinName = NSRegularExpression.escapedPattern(for: name); arabicName = nil
     }
-    // The recording starts a little before the phrase, so a few earlier words may come first; they go too.
-    let latin = "(?:^|[^\\p{L}])(?:hey|hay|hi|ok|okay|hello|play)[^\\p{L}]+\(soundsLikeName)\\b[\\s,.:;!?،-]*"
-    if let range = trimmed.range(of: latin, options: [.regularExpression, .caseInsensitive]) {
-        return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    let end = "(?![\\p{L}\\p{N}])[\\s,.:;!?،-]*"
+    var patterns: [String] = []
+    if words.count >= 2 && words[0] == "hey" {
+        // "hey" as the recognisers also hear it, then the name.
+        // "hey" as the recognisers mishear it, the same short list the on-device check uses, then the name.
+        patterns.append("(?:^|[^\\p{L}])(?:\(wakeOpeners.joined(separator: "|")))[^\\p{L}]+\(latinName)\(end)")
+        // In Arabic, Whisper writes the phrase in Arabic letters: "هاي برو". Not "هي" (she) or "يا", which are everyday words.
+        if let arabicName { patterns.append("(?:^|[^\\p{L}])(?:هاي|هاى|هيه)[^\\p{L}]+\(arabicName)\(end)") }
+    } else {
+        let all = (words.dropLast().map { NSRegularExpression.escapedPattern(for: $0) } + [latinName]).joined(separator: "[^\\p{L}]+")
+        patterns.append("(?:^|[^\\p{L}])\(all)\(end)")
     }
-    // Arabic: one or two short words, then the Arabic comma.
-    let arabic = "^[\\u0600-\\u06FF]{2,8}(?:\\s[\\u0600-\\u06FF]{2,6})?\\s*،\\s*"
-    if let range = trimmed.range(of: arabic, options: .regularExpression) {
-        return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    // The last time the phrase was said is Majed's: an earlier "hey bro, ..." in the pre-roll may be someone else's.
+    var lastEnd: Int?
+    let whole = NSRange(trimmed.startIndex..., in: trimmed)
+    for pattern in patterns {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+        if let last = regex.matches(in: trimmed, range: whole).last {
+            lastEnd = max(lastEnd ?? 0, NSMaxRange(last.range))
+        }
     }
-    return trimmed
+    guard let lastEnd, let from = Range(NSRange(location: lastEnd, length: 0), in: trimmed)?.lowerBound else { return nil }
+    return String(trimmed[from...]).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+// ── Answers to wake-phrase questions ─────────────────────────────────────────
+
+/// The tools a wake-started answer may use and still be spoken: web search and web fetch, which read nothing of Majed's
+/// and change nothing. VOICE_WAKE_TOOLS replaces the list. packages/voice/src/voice.safety.test.ts checks that these
+/// names exist in the real tool packages and are standard read tools.
+let defaultWakeTools: [String] = ["web_search", "web_fetch"]
+
+/// Reads VOICE_WAKE_TOOLS: tool names or prefixes, comma-separated. Missing or empty gives the default list.
+func parseWakeTools(_ text: String?) -> [String] {
+    let entries = (text ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    return entries.isEmpty ? defaultWakeTools : entries
+}
+
+/// True when a tool is on the wake allowlist. An entry ending in "_" or "*" is a prefix ("calendar_" or "calendar_*"),
+/// anything else must match the tool's name exactly.
+func wakeToolAllowed(_ name: String, allowlist: [String]) -> Bool {
+    guard !name.isEmpty else { return false }
+    return allowlist.contains { entry in
+        if entry.hasSuffix("*") { return name.hasPrefix(String(entry.dropLast())) && entry.count > 1 }
+        if entry.hasSuffix("_") { return name.hasPrefix(entry) }
+        return name == entry
+    }
+}
+
+/// True when a stream event means a wake-started answer needs the hotkey: any tool not on the allowlist ran (even if it
+/// failed), any draft was made, or an egress tool was blocked, which only happens after a private read.
+func needsHotkey(_ event: ChatEvent, allowlist: [String]) -> Bool {
+    switch event {
+    case .toolCall(let tool, let errorCode): return !wakeToolAllowed(tool, allowlist: allowlist) || errorCode == "egress_blocked"
+    case .draftCreated: return true
+    case .delta, .finished: return false
+    }
+}
+
+/// Decides, event by event, what may be spoken and shown. Anyone in the room can say the wake phrase, so a
+/// wake-started answer is only spoken and shown while every tool it used is on the allowlist: from the first event
+/// that needs the hotkey, nothing more is let through. Hotkey questions are spoken as before.
+struct AnswerGate {
+    enum Action: Equatable {
+        /// Speak and show this piece of the answer.
+        case say(String)
+        /// Stop: this answer used a tool off the allowlist or made a draft. Given once.
+        case withhold
+        case nothing
+    }
+
+    let afterWake: Bool
+    let allowlist: [String]
+    private(set) var withheld = false
+
+    init(afterWake: Bool, allowlist: [String] = defaultWakeTools) {
+        self.afterWake = afterWake
+        self.allowlist = allowlist
+    }
+
+    mutating func pass(_ event: ChatEvent) -> Action {
+        if withheld { return .nothing }
+        if afterWake && needsHotkey(event, allowlist: allowlist) {
+            withheld = true
+            return .withhold
+        }
+        if case .delta(let text) = event { return .say(text) }
+        return .nothing
+    }
+}
+
+/// The hotkey and the wake phrase keep separate conversations, so a question someone else asks with the wake phrase
+/// never sees what was asked with the hotkey.
+struct Conversations: Equatable {
+    var hotkey: String?
+    var wake: String?
+
+    func id(afterWake: Bool) -> String? { afterWake ? wake : hotkey }
+
+    mutating func record(_ id: String, afterWake: Bool) {
+        if afterWake { wake = id } else { hotkey = id }
+    }
+
+    /// After a withheld answer: the private text is in that conversation, so the next wake question starts a new one.
+    mutating func forgetWake() { wake = nil }
+
+    mutating func reset() {
+        hotkey = nil
+        wake = nil
+    }
+}
+
+/// Whether the wake listener starts on: the menu's saved choice if there is one, otherwise VOICE_WAKE (off unless "on").
+func wakeStartsOn(saved: Bool?, setting: Bool) -> Bool { saved ?? setting }
+
+/// What the wake listener is doing.
+enum WakeMode { case stopped, waiting, capturing, paused }
+
+enum MicrophoneChange: Equatable {
+    case ignore
+    case restart(paused: Bool)
+    /// A question was being recorded: it is dropped, and the app is told so the panel and menu icon reset.
+    case restartAndDropQuestion
+}
+
+/// What the listener does when the microphone changes (headphones in or out), which stops the audio engine.
+func microphoneChange(_ mode: WakeMode) -> MicrophoneChange {
+    switch mode {
+    case .stopped: return .ignore
+    case .waiting: return .restart(paused: false)
+    case .paused: return .restart(paused: true)
+    case .capturing: return .restartAndDropQuestion
+    }
+}
+
+/// Why Apple's speech recogniser may not be used, or nil. It is only used when it runs on this Mac, never Apple's servers.
+func onDeviceProblem(available: Bool, onDevice: Bool) -> String? {
+    if !available { return "Apple's en-US speech recogniser is not available on this Mac." }
+    if !onDevice { return "On-device speech recognition is not available on this Mac, and Apple's servers are never used." }
+    return nil
 }
 
 /// The message in the brain's error body, `{ "error": { "code", "message" } }`, or nil.
@@ -263,10 +404,12 @@ struct Settings {
     var sounds: Bool = true
     /** The floating status panel. VOICE_HUD=off leaves only the menu bar icon. */
     var hud: Bool = true
-    /** Listening for the wake phrase. VOICE_WAKE=off starts with it off; the menu item switches it either way. */
-    var wake: Bool = true
+    /** Listening for the wake phrase. Off unless VOICE_WAKE=on; the menu item switches it either way and is remembered. */
+    var wake: Bool = false
     /** What to say to wake it. VOICE_WAKE_PHRASE, default "hey bro". */
     var wakePhrase: String = defaultWakePhrase
+    /** The tools a wake-started answer may use and still be spoken. VOICE_WAKE_TOOLS, default web search and web fetch. */
+    var wakeTools: [String] = defaultWakeTools
     var envFile: URL?
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
@@ -285,10 +428,13 @@ struct Settings {
         }
         let port = value("BRAIN_PORT").flatMap { Int($0) }.flatMap { (1...65535).contains($0) ? $0 : nil } ?? 8787
         let on = { (name: String) -> Bool in !["off", "false", "0", "no"].contains((value(name) ?? "on").lowercased()) }
+        // Opt-in: anything but a clear yes leaves the always-on microphone off.
+        let optIn = { (name: String) -> Bool in ["on", "true", "1", "yes"].contains((value(name) ?? "off").lowercased()) }
         let phrase = wakeWords(value("VOICE_WAKE_PHRASE") ?? "").joined(separator: " ")
         return Settings(
             token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem,
-            sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: on("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase, envFile: envFile)
+            sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: optIn("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase,
+            wakeTools: parseWakeTools(value("VOICE_WAKE_TOOLS")), envFile: envFile)
     }
 
     /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
@@ -298,6 +444,12 @@ struct Settings {
         let lines = file.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.map(parseEnvFile) ?? [:]
         return from(environment: environment, file: lines, envFile: file)
     }
+}
+
+/// Deletes a recording that was never sent, for when the app quits while the hotkey is held. Nothing to do for nil.
+func discardRecording(_ url: URL?) {
+    guard let url else { return }
+    try? FileManager.default.removeItem(at: url)
 }
 
 /// Walks up from `start` to the folder that holds pnpm-workspace.yaml and returns its .env.local, if there is one.
@@ -382,29 +534,97 @@ func runSelfTest() -> Bool {
     check("speech language: anything else picks the English voice", speechLanguage("It is sunny today") == "en")
 
     check("wake: \"Hey bro\" wakes it", heardWakePhrase("Hey bro"))
-    check("wake: \"Play bro what is on my calendar tomorrow\", as the recogniser sometimes writes it, wakes it", heardWakePhrase("Play bro what is on my calendar tomorrow"))
+    check("wake: \"Hay bro\", as the recogniser sometimes writes hey, wakes it", heardWakePhrase("Hay bro what is on my calendar tomorrow"))
+    check("wake: greetings and fillers before bro do not wake it", !heardWakePhrase("ok bro see you") && !heardWakePhrase("yo bro") && !heardWakePhrase("hi bro how are you") && !heardWakePhrase("hello bro") && !heardWakePhrase("okay bro") && !heardWakePhrase("play bro the song") && !heardWakePhrase("pay bro back"))
     check("wake: \"Hey bruh\" and \"hey brah\" wake it", heardWakePhrase("Hey bruh what time is it") && heardWakePhrase("hey brah"))
     check("wake: the phrase in the middle of other speech wakes it", heardWakePhrase("so anyway hey bro what time is it"))
     check("wake: the name without hey does not wake it", !heardWakePhrase("my bro called and said bro you there"))
     check("wake: similar sounding words do not wake it", !heardWakePhrase("hey brother how are you") && !heardWakePhrase("hey broccoli is on the list") && !heardWakePhrase("hey bra shop"))
-    check("wake: the old phrase still works when set", heardWakePhrase("Play Kagu what time is it", phrase: "hey kagu") && !heardWakePhrase("I work at Kagu Software", phrase: "hey kagu"))
+    check("wake: the old phrase still works when set", heardWakePhrase("Hey Kagu what time is it", phrase: "hey kagu") && !heardWakePhrase("I work at Kagu Software", phrase: "hey kagu"))
     check("wake: a custom phrase is matched word for word", heardWakePhrase("okay computer what's up", phrase: "computer") && !heardWakePhrase("okay commuter", phrase: "computer"))
     check("wake: VOICE_WAKE=off starts with it off and VOICE_WAKE_PHRASE changes the phrase", {
         let s = Settings.from(environment: ["VOICE_WAKE": "off", "VOICE_WAKE_PHRASE": "Hey, Jarvis!"], file: [:], envFile: nil)
-        return !s.wake && s.wakePhrase == "hey jarvis" && empty.wake && empty.wakePhrase == "hey bro"
+        return !s.wake && s.wakePhrase == "hey jarvis" && empty.wakePhrase == "hey bro"
     }())
 
-    check("wake strip: the phrase is taken off the front of an English question", stripWakePhrase("Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
-    check("wake strip: Whisper's own spellings of the name are taken off too", stripWakePhrase("Hey, bruh. What time is it?") == "What time is it?" && stripWakePhrase("Hey Brah what time is it?") == "what time is it?")
-    check("wake strip: the old phrase's spellings are still taken off when it is set", stripWakePhrase("Hey, Kago. What time is it?", phrase: "hey kagu") == "What time is it?")
-    check("wake strip: the phrase alone leaves nothing", stripWakePhrase(" Hey, bro.") == "")
-    check("wake strip: words caught from just before the phrase are dropped with it", stripWakePhrase("late. Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
-    check("wake strip: a question that starts with brother keeps its words", stripWakePhrase("Hey brother, what time is it?") == "Hey brother, what time is it?")
-    check("wake index: the phrase's position in a transcript is found, however hey was heard", wakePhraseIndex(["so", "anyway", "play", "bro", "what", "time"]) == 2 && wakePhraseIndex(["my", "bro"]) == nil)
-    check("wake strip: a Turkish question keeps its words", stripWakePhrase("Hey bro, yarın takvimimde ne var?") == "yarın takvimimde ne var?")
-    check("wake strip: in Arabic the short word before the first comma is taken off", stripWakePhrase("هاي برو، ما هي مواعدي غدا؟") == "ما هي مواعدي غدا؟")
-    check("wake strip: a question that only starts with hey is left alone", stripWakePhrase("Hey, can you check my mail?") == "Hey, can you check my mail?")
-    check("wake strip: a question without the phrase is left alone", stripWakePhrase("What time is it?") == "What time is it?")
+    check("wake question: the phrase is taken off the front of an English question", textAfterWakePhrase("Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
+    check("wake question: Whisper's own spellings of the name are taken off too", textAfterWakePhrase("Hey, bruh. What time is it?") == "What time is it?" && textAfterWakePhrase("Hey Brah what time is it?") == "what time is it?")
+    check("wake question: the old phrase's spellings are still taken off when it is set", textAfterWakePhrase("Hey, Kago. What time is it?", phrase: "hey kagu") == "What time is it?")
+    check("wake question: a custom phrase is found word for word", textAfterWakePhrase("okay computer, what's up?", phrase: "computer") == "what's up?" && textAfterWakePhrase("okay commuter", phrase: "computer") == nil)
+    check("wake question: words caught from just before the phrase are dropped with it", textAfterWakePhrase("late. Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
+    check("wake index: the phrase's position in a transcript is found, however hey was heard", wakePhraseIndex(["so", "anyway", "hay", "bro", "what", "time"]) == 2 && wakePhraseIndex(["my", "bro"]) == nil && wakePhraseIndex(["so", "play", "bro"]) == nil)
+    check("wake question: a Turkish question keeps its words", textAfterWakePhrase("Hey bro, yarın takvimimde ne var?") == "yarın takvimimde ne var?")
+    check("wake question: in Arabic the phrase in Arabic letters is taken off", textAfterWakePhrase("هاي برو، ما هي مواعدي غدا؟") == "ما هي مواعدي غدا؟")
+    check("wake question: an Arabic question after the phrase in Latin letters keeps its words", textAfterWakePhrase("Hey bro، ما هي مواعدي غدا؟") == "ما هي مواعدي غدا؟")
+
+    // ── Wake-phrase safety (review findings 1, 2, 8 and 9) ──
+
+    check("chat line: a tool.call line gives the tool's name and error code", parseChatLine("data: {\"type\":\"tool.call\",\"tool\":\"whatsapp_unread\",\"ok\":true,\"kind\":\"read\",\"errorCode\":null,\"durationMs\":5}") == .toolCall(tool: "whatsapp_unread", errorCode: nil))
+    check("chat line: a draft.created line gives the draft's privacy", parseChatLine("data: {\"type\":\"draft.created\",\"draft\":{\"id\":\"d1\",\"privacy\":\"private\"}}") == .draftCreated(privacy: "private"))
+
+    check("wake tools: the default allowlist is web search and web fetch", defaultWakeTools == ["web_search", "web_fetch"] && empty.wakeTools == defaultWakeTools)
+    check("wake tools: VOICE_WAKE_TOOLS replaces the list, names and prefixes, spaces trimmed", Settings.from(environment: ["VOICE_WAKE_TOOLS": " web_search, calendar_ ,"], file: [:], envFile: nil).wakeTools == ["web_search", "calendar_"])
+    check("wake tools: an empty VOICE_WAKE_TOOLS keeps the default", parseWakeTools(" , ") == defaultWakeTools && parseWakeTools(nil) == defaultWakeTools)
+    check("wake tools: exact names match only themselves", wakeToolAllowed("web_search", allowlist: defaultWakeTools) && !wakeToolAllowed("web_search_more", allowlist: defaultWakeTools) && !wakeToolAllowed("", allowlist: defaultWakeTools))
+    check("wake tools: an entry ending in _ or * is a prefix", wakeToolAllowed("calendar_list_events", allowlist: ["calendar_"]) && wakeToolAllowed("calendar_list_events", allowlist: ["calendar*"]) && !wakeToolAllowed("calendarx", allowlist: ["calendar_"]) && !wakeToolAllowed("anything", allowlist: ["*"]))
+
+    func gate(_ afterWake: Bool, _ events: [ChatEvent], allow: [String] = defaultWakeTools) -> [AnswerGate.Action] {
+        var g = AnswerGate(afterWake: afterWake, allowlist: allow)
+        return events.map { g.pass($0) }
+    }
+    let privateTurn: [ChatEvent] = [.delta("Let me look. "), .toolCall(tool: "whatsapp_chat", errorCode: nil), .delta("Sara said she is late.")]
+    check("wake gate: after the wake phrase, an answer that read WhatsApp is withheld from the moment the tool ran", gate(true, privateTurn) == [.say("Let me look. "), .withhold, .nothing])
+    check("wake gate: with the hotkey, the same answer is spoken as before", gate(false, privateTurn) == [.say("Let me look. "), .nothing, .say("Sara said she is late.")])
+    for tool in ["memory_search_notes", "kaguos_search", "kaguos_project_detail", "calendar_list_events", "list_issues", "list_prs", "code_task_result"] {
+        check("wake gate: after the wake phrase, an answer that used \(tool) is withheld", gate(true, [.toolCall(tool: tool, errorCode: nil), .delta("Here it is.")]) == [.withhold, .nothing])
+    }
+    check("wake gate: an unknown tool is withheld too", gate(true, [.toolCall(tool: "brand_new_tool", errorCode: nil)]) == [.withhold])
+    check("wake gate: after the wake phrase, an answer that only searched the web is spoken", gate(true, [.toolCall(tool: "web_search", errorCode: nil), .toolCall(tool: "web_fetch", errorCode: nil), .delta("It is 12 degrees.")]) == [.nothing, .nothing, .say("It is 12 degrees.")])
+    check("wake gate: an answer that used no tool is spoken", gate(true, [.delta("Hello.")]) == [.say("Hello.")])
+    check("wake gate: one tool off the list withholds the answer even after allowed ones", gate(true, [.toolCall(tool: "web_search", errorCode: nil), .delta("a "), .toolCall(tool: "calendar_list_events", errorCode: nil), .delta("b")]) == [.nothing, .say("a "), .withhold, .nothing])
+    check("wake gate: a failed tool call off the list still withholds the answer", gate(true, [.toolCall(tool: "gmail_search_mail", errorCode: "tool_failed"), .delta("x")]) == [.withhold, .nothing])
+    check("wake gate: any draft withholds the answer, standard or private", gate(true, [.draftCreated(privacy: "standard"), .delta("Drafted.")]) == [.withhold, .nothing] && gate(true, [.draftCreated(privacy: nil)]) == [.withhold])
+    check("wake gate: a blocked egress tool withholds the answer even when it is on the list", gate(true, [.toolCall(tool: "web_fetch", errorCode: "egress_blocked")]) == [.withhold])
+    check("wake gate: a widened list lets the calendar through", gate(true, [.toolCall(tool: "calendar_list_events", errorCode: nil), .delta("Class at 10.")], allow: ["web_search", "calendar_"]) == [.nothing, .say("Class at 10.")])
+
+    var conversations = Conversations()
+    conversations.record("hotkey-1", afterWake: false)
+    check("conversations: a wake question does not join the hotkey's conversation", conversations.id(afterWake: true) == nil && conversations.id(afterWake: false) == "hotkey-1")
+    conversations.record("wake-1", afterWake: true)
+    check("conversations: wake questions follow on in their own conversation", conversations.id(afterWake: true) == "wake-1" && conversations.id(afterWake: false) == "hotkey-1")
+    conversations.forgetWake()
+    check("conversations: after a withheld answer the wake conversation starts fresh, so a follow-up cannot repeat it", conversations.id(afterWake: true) == nil && conversations.id(afterWake: false) == "hotkey-1")
+    conversations.record("wake-2", afterWake: true)
+    conversations.reset()
+    check("conversations: New conversation clears both", conversations == Conversations())
+
+    check("wake setting: the wake phrase is off unless VOICE_WAKE=on", !empty.wake && Settings.from(environment: ["VOICE_WAKE": "on"], file: [:], envFile: nil).wake && !Settings.from(environment: ["VOICE_WAKE": "banana"], file: [:], envFile: nil).wake)
+    check("wake setting: VOICE_WAKE=on in the env file turns it on", Settings.from(environment: [:], file: ["VOICE_WAKE": "on"], envFile: nil).wake)
+    check("wake setting: the menu's saved choice wins over VOICE_WAKE either way", wakeStartsOn(saved: true, setting: false) && !wakeStartsOn(saved: false, setting: true) && !wakeStartsOn(saved: nil, setting: false) && wakeStartsOn(saved: nil, setting: true))
+
+    check("wake question: only the words after the phrase are sent", textAfterWakePhrase("Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
+    check("wake question: words said before the phrase, by anyone, are dropped", textAfterWakePhrase("and then she told me the whole story hey bro what time is it") == "what time is it")
+    check("wake question: a transcript without the phrase sends nothing", textAfterWakePhrase("What time is it?") == nil && textAfterWakePhrase("Hey, can you check my mail?") == nil)
+    check("wake question: \"Hey brother\" is not the phrase, so nothing is sent", textAfterWakePhrase("Hey brother, what time is it?") == nil)
+    check("wake question: Arabic speech without the phrase sends nothing", textAfterWakePhrase("قلت له، شو بدك منه؟") == nil)
+    check("wake question: Arabic words before the phrase are dropped too", textAfterWakePhrase("قلت له هاي برو، ما هي مواعيدي غدا؟") == "ما هي مواعيدي غدا؟")
+    check("wake question: the phrase alone gives an empty question", textAfterWakePhrase(" Hey, bro.") == "")
+    check("wake question: greetings and fillers before bro are not the phrase", textAfterWakePhrase("ok bro what time is it") == nil && textAfterWakePhrase("Yo bro, what's up?") == nil && textAfterWakePhrase("Hi bro, what time is it?") == nil && textAfterWakePhrase("Hello bro, call me") == nil && textAfterWakePhrase("Okay, bro. Fine.") == nil)
+    check("wake question: \"Hay bro\" as Whisper may write it still counts", textAfterWakePhrase("Hay bro, what time is it?") == "what time is it?")
+    check("wake question: someone else's earlier \"hey bro\" in the pre-roll is dropped, the last phrase counts", textAfterWakePhrase("Hey bro, pass me the salt. Hey bro, what is on my calendar?") == "what is on my calendar?")
+    check("wake question: \"هي بره\" (she is outside) is not the phrase", textAfterWakePhrase("هي بره الحين") == nil && textAfterWakePhrase("يا برو وينك") == nil)
+
+    check("microphone change: a question being recorded is dropped and the app told", microphoneChange(.capturing) == .restartAndDropQuestion)
+    check("microphone change: waiting restarts waiting, paused restarts paused, stopped stays stopped", microphoneChange(.waiting) == .restart(paused: false) && microphoneChange(.paused) == .restart(paused: true) && microphoneChange(.stopped) == .ignore)
+
+    check("quit: a recording that was never sent is deleted", {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("push-to-talk-selftest-\(UUID().uuidString).m4a")
+        FileManager.default.createFile(atPath: url.path, contents: Data([1, 2, 3]))
+        discardRecording(url)
+        discardRecording(nil)
+        return !FileManager.default.fileExists(atPath: url.path)
+    }())
+    check("on-device: Apple's recogniser is only used when it runs on this Mac", onDeviceProblem(available: true, onDevice: false) != nil && onDeviceProblem(available: false, onDevice: true) != nil && onDeviceProblem(available: true, onDevice: true) == nil)
 
     for name in failures { print("FAILED  \(name)") }
     print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")

@@ -11,6 +11,13 @@ export const MAX_AUDIO_SECONDS = 120;
 /** 16 kHz, 16-bit mono WAV, plus a 44-byte header. */
 const MAX_WAV_BYTES = MAX_AUDIO_SECONDS * 16_000 * 2 + 44;
 
+/**
+ * ffmpeg would otherwise guess the upload's format itself, including playlists and formats that open other
+ * files or URLs. It may only read the uploaded file, and only as one of the containers the route accepts:
+ * mov (m4a, mp4), matroska (webm) and wav.
+ */
+export const FFMPEG_INPUT_LIMITS = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,wav"] as const;
+
 export class VoiceError extends Error {
   constructor(
     readonly code: "too_long" | "unsupported_language" | "bad_audio" | "no_speech" | "engine_failed",
@@ -43,7 +50,7 @@ export function createTranscriber(config: VoiceConfig, run: Run): Transcriber {
       const wav = join(dir, "in.wav");
       await writeFile(input, audio);
       try {
-        await run(config.ffmpeg, ["-v", "error", "-y", "-i", input, "-t", String(MAX_AUDIO_SECONDS + 1), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav]);
+        await run(config.ffmpeg, ["-v", "error", "-y", ...FFMPEG_INPUT_LIMITS, "-i", input, "-t", String(MAX_AUDIO_SECONDS + 1), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav]);
       } catch {
         throw new VoiceError("bad_audio", "That audio could not be read.");
       }
