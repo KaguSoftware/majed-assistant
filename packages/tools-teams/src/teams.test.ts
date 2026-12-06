@@ -364,9 +364,17 @@ describe("doctor", () => {
     return Object.fromEntries(await Promise.all((pkg.doctor ?? []).map(async (c) => [c.name, await c.run()])));
   }
 
-  it("doctor: app registration fails with a fix when the client id is missing", async () => {
-    const results = await checks(fakeTeams({ env: { TEAMS_CLIENT_ID: "" } }).host());
-    expect(results["teams: app registration"]).toMatchObject({ status: "fail" });
+  it("doctor: while Teams has no app registration every Teams check skips, with the setup step, so doctor does not always fail", async () => {
+    const results = await checks(fakeTeams({ env: { TEAMS_CLIENT_ID: "" } }).host({}, false));
+    expect(results["teams: app registration"]).toMatchObject({ status: "skip", fix: expect.stringContaining("Entra") });
+    expect(results["teams: sign-in"]).toMatchObject({ status: "skip" });
+    expect(results["teams: what the last sign-in found"]).toMatchObject({ status: "skip" });
+  });
+
+  it("doctor: once the app is registered, a missing sign-in result is a failure again", async () => {
+    const results = await checks(fakeTeams().host({}, false));
+    expect(results["teams: app registration"]).toMatchObject({ status: "ok" });
+    expect(results["teams: what the last sign-in found"]).toMatchObject({ status: "fail" });
   });
 
   it("doctor: sign-in is ok with a valid saved token and fails with the login command when none is saved", async () => {
