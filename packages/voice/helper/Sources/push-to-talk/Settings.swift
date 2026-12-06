@@ -446,6 +446,12 @@ struct Settings {
     }
 }
 
+/// Deletes a recording that was never sent, for when the app quits while the hotkey is held. Nothing to do for nil.
+func discardRecording(_ url: URL?) {
+    guard let url else { return }
+    try? FileManager.default.removeItem(at: url)
+}
+
 /// Walks up from `start` to the folder that holds pnpm-workspace.yaml and returns its .env.local, if there is one.
 func findEnvFile(from start: URL) -> URL? {
     var dir = start.standardizedFileURL
@@ -528,12 +534,13 @@ func runSelfTest() -> Bool {
     check("speech language: anything else picks the English voice", speechLanguage("It is sunny today") == "en")
 
     check("wake: \"Hey bro\" wakes it", heardWakePhrase("Hey bro"))
-    check("wake: \"Play bro what is on my calendar tomorrow\", as the recogniser sometimes writes it, wakes it", heardWakePhrase("Play bro what is on my calendar tomorrow"))
+    check("wake: \"Hay bro\", as the recogniser sometimes writes hey, wakes it", heardWakePhrase("Hay bro what is on my calendar tomorrow"))
+    check("wake: greetings and fillers before bro do not wake it", !heardWakePhrase("ok bro see you") && !heardWakePhrase("yo bro") && !heardWakePhrase("hi bro how are you") && !heardWakePhrase("hello bro") && !heardWakePhrase("okay bro") && !heardWakePhrase("play bro the song") && !heardWakePhrase("pay bro back"))
     check("wake: \"Hey bruh\" and \"hey brah\" wake it", heardWakePhrase("Hey bruh what time is it") && heardWakePhrase("hey brah"))
     check("wake: the phrase in the middle of other speech wakes it", heardWakePhrase("so anyway hey bro what time is it"))
     check("wake: the name without hey does not wake it", !heardWakePhrase("my bro called and said bro you there"))
     check("wake: similar sounding words do not wake it", !heardWakePhrase("hey brother how are you") && !heardWakePhrase("hey broccoli is on the list") && !heardWakePhrase("hey bra shop"))
-    check("wake: the old phrase still works when set", heardWakePhrase("Play Kagu what time is it", phrase: "hey kagu") && !heardWakePhrase("I work at Kagu Software", phrase: "hey kagu"))
+    check("wake: the old phrase still works when set", heardWakePhrase("Hey Kagu what time is it", phrase: "hey kagu") && !heardWakePhrase("I work at Kagu Software", phrase: "hey kagu"))
     check("wake: a custom phrase is matched word for word", heardWakePhrase("okay computer what's up", phrase: "computer") && !heardWakePhrase("okay commuter", phrase: "computer"))
     check("wake: VOICE_WAKE=off starts with it off and VOICE_WAKE_PHRASE changes the phrase", {
         let s = Settings.from(environment: ["VOICE_WAKE": "off", "VOICE_WAKE_PHRASE": "Hey, Jarvis!"], file: [:], envFile: nil)
@@ -545,7 +552,7 @@ func runSelfTest() -> Bool {
     check("wake question: the old phrase's spellings are still taken off when it is set", textAfterWakePhrase("Hey, Kago. What time is it?", phrase: "hey kagu") == "What time is it?")
     check("wake question: a custom phrase is found word for word", textAfterWakePhrase("okay computer, what's up?", phrase: "computer") == "what's up?" && textAfterWakePhrase("okay commuter", phrase: "computer") == nil)
     check("wake question: words caught from just before the phrase are dropped with it", textAfterWakePhrase("late. Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
-    check("wake index: the phrase's position in a transcript is found, however hey was heard", wakePhraseIndex(["so", "anyway", "play", "bro", "what", "time"]) == 2 && wakePhraseIndex(["my", "bro"]) == nil)
+    check("wake index: the phrase's position in a transcript is found, however hey was heard", wakePhraseIndex(["so", "anyway", "hay", "bro", "what", "time"]) == 2 && wakePhraseIndex(["my", "bro"]) == nil && wakePhraseIndex(["so", "play", "bro"]) == nil)
     check("wake question: a Turkish question keeps its words", textAfterWakePhrase("Hey bro, yarın takvimimde ne var?") == "yarın takvimimde ne var?")
     check("wake question: in Arabic the phrase in Arabic letters is taken off", textAfterWakePhrase("هاي برو، ما هي مواعدي غدا؟") == "ما هي مواعدي غدا؟")
     check("wake question: an Arabic question after the phrase in Latin letters keeps its words", textAfterWakePhrase("Hey bro، ما هي مواعدي غدا؟") == "ما هي مواعدي غدا؟")
@@ -602,10 +609,21 @@ func runSelfTest() -> Bool {
     check("wake question: Arabic speech without the phrase sends nothing", textAfterWakePhrase("قلت له، شو بدك منه؟") == nil)
     check("wake question: Arabic words before the phrase are dropped too", textAfterWakePhrase("قلت له هاي برو، ما هي مواعيدي غدا؟") == "ما هي مواعيدي غدا؟")
     check("wake question: the phrase alone gives an empty question", textAfterWakePhrase(" Hey, bro.") == "")
+    check("wake question: greetings and fillers before bro are not the phrase", textAfterWakePhrase("ok bro what time is it") == nil && textAfterWakePhrase("Yo bro, what's up?") == nil && textAfterWakePhrase("Hi bro, what time is it?") == nil && textAfterWakePhrase("Hello bro, call me") == nil && textAfterWakePhrase("Okay, bro. Fine.") == nil)
+    check("wake question: \"Hay bro\" as Whisper may write it still counts", textAfterWakePhrase("Hay bro, what time is it?") == "what time is it?")
+    check("wake question: someone else's earlier \"hey bro\" in the pre-roll is dropped, the last phrase counts", textAfterWakePhrase("Hey bro, pass me the salt. Hey bro, what is on my calendar?") == "what is on my calendar?")
+    check("wake question: \"هي بره\" (she is outside) is not the phrase", textAfterWakePhrase("هي بره الحين") == nil && textAfterWakePhrase("يا برو وينك") == nil)
 
     check("microphone change: a question being recorded is dropped and the app told", microphoneChange(.capturing) == .restartAndDropQuestion)
     check("microphone change: waiting restarts waiting, paused restarts paused, stopped stays stopped", microphoneChange(.waiting) == .restart(paused: false) && microphoneChange(.paused) == .restart(paused: true) && microphoneChange(.stopped) == .ignore)
 
+    check("quit: a recording that was never sent is deleted", {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("push-to-talk-selftest-\(UUID().uuidString).m4a")
+        FileManager.default.createFile(atPath: url.path, contents: Data([1, 2, 3]))
+        discardRecording(url)
+        discardRecording(nil)
+        return !FileManager.default.fileExists(atPath: url.path)
+    }())
     check("on-device: Apple's recogniser is only used when it runs on this Mac", onDeviceProblem(available: true, onDevice: false) != nil && onDeviceProblem(available: false, onDevice: true) != nil && onDeviceProblem(available: true, onDevice: true) == nil)
 
     for name in failures { print("FAILED  \(name)") }

@@ -195,6 +195,14 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Quitting while the hotkey is held: the recording was never sent, so it is deleted rather than left in the temp folder.
+    func applicationWillTerminate(_ notification: Notification) {
+        recorder?.stop()
+        recorder = nil
+        discardRecording(recordingURL)
+        recordingURL = nil
+    }
+
     // ── What is on screen ─────────────────────────────────────────────────────
 
     private var lastDetail: String?
