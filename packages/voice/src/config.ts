@@ -1,0 +1,27 @@
+import type { HostServices } from "@assistant/mcp-server";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+
+/** Who may use voice. One setting, one place to flip it: VOICE_ACCESS=owner. */
+export const VoiceAccessSchema = z.enum(["admin", "owner"]);
+
+export const VoiceConfigSchema = z.object({
+  access: VoiceAccessSchema.default("admin"),
+  whisperCli: z.string().min(1).default("whisper-cli"),
+  ffmpeg: z.string().min(1).default("ffmpeg"),
+  model: z.string().min(1),
+});
+export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
+
+export const DEFAULT_MODEL_FILE = "ggml-large-v3-turbo.bin";
+
+/** Reads the voice settings by env var name. A bad value throws, so a typo in VOICE_ACCESS never silently opens access. */
+export function loadVoiceConfig(host: Pick<HostServices, "env" | "dataDir">): VoiceConfig {
+  return VoiceConfigSchema.parse({
+    access: host.env("VOICE_ACCESS") || undefined,
+    whisperCli: host.env("WHISPER_CLI") || undefined,
+    ffmpeg: host.env("FFMPEG") || undefined,
+    model: host.env("WHISPER_MODEL") || join(host.dataDir ?? join(homedir(), ".assistant"), "models", DEFAULT_MODEL_FILE),
+  });
+}

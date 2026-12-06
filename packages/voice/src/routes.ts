@@ -1,0 +1,76 @@
+import type { Caller } from "@assistant/mcp-server";
+import { z } from "zod";
+import type { VoiceConfig } from "./config.js";
+import { LanguageSchema } from "./language.js";
+import type { Synthesizer } from "./speak.js";
+import { MAX_AUDIO_BYTES, VoiceError, type Transcriber } from "./transcribe.js";
+
+/** A route is a method, a path under /v1/voice and a handler on web-standard types, so nothing here depends on the brain's web framework. */
+export interface VoiceRoute {
+  method: "POST";
+  path: string;
+  handle(request: Request, caller: Caller): Promise<Response>;
+}
+
+export const SpeakRequestSchema = z.object({ text: z.string().min(1).max(2000), language: LanguageSchema.optional() });
+export const TranscribeResponseSchema = z.object({ text: z.string(), language: LanguageSchema, durationMs: z.number().int().min(0) });
+
+const AUDIO_TYPES = new Set(["audio/m4a", "audio/x-m4a", "audio/mp4", "audio/webm", "audio/wav", "audio/x-wav", "audio/wave"]);
+
+const json = (status: number, code: string, message: string) => Response.json({ error: { code, message } }, { status });
+
+const ERROR_STATUS: Record<VoiceError["code"], number> = {
+  too_long: 413,
+  unsupported_language: 422,
+  bad_audio: 422,
+  no_speech: 422,
+  engine_failed: 500,
+};
+
+export interface VoiceEngines {
+  transcribe: Transcriber;
+  speak: Synthesizer;
+}
+
+export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: VoiceEngines): VoiceRoute[] {
+  /** The one place VOICE_ACCESS is checked, for both endpoints. */
+  const allowed = (caller: Caller) => config.access === "admin" || caller.role === "owner";
+  const guard = (handler: (request: Request) => Promise<Response>) => async (request: Request, caller: Caller) => {
+    if (!allowed(caller)) return json(403, "forbidden", "Voice is limited to Majed.");
+    try {
+      return await handler(request);
+    } catch (error) {
+      if (error instanceof VoiceError) return json(ERROR_STATUS[error.code], error.code, error.message);
+      return json(500, "engine_failed", "Voice failed.");
+    }
+  };
+
+  return [
+    {
+      method: "POST",
+      path: "/v1/voice/transcribe",
+      handle: guard(async (request) => {
+        const type = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+        if (!AUDIO_TYPES.has(type)) return json(415, "unsupported_media", "Send audio/m4a, audio/mp4, audio/webm or audio/wav.");
+        const declared = Number(request.headers.get("content-length") ?? 0);
+        if (declared > MAX_AUDIO_BYTES) return json(413, "too_long", "Audio is over 10 MB.");
+        const audio = new Uint8Array(await request.arrayBuffer());
+        if (audio.byteLength > MAX_AUDIO_BYTES) return json(413, "too_long", "Audio is over 10 MB.");
+        const hintParam = new URL(request.url).searchParams.get("language");
+        const hint = hintParam === null ? undefined : LanguageSchema.safeParse(hintParam);
+        if (hint && !hint.success) return json(422, "unsupported_language", "language must be en, ar or tr.");
+        return Response.json(TranscribeResponseSchema.parse(await engines.transcribe(audio, hint?.data)));
+      }),
+    },
+    {
+      method: "POST",
+      path: "/v1/voice/speak",
+      handle: guard(async (request) => {
+        const parsed = SpeakRequestSchema.safeParse(await request.json().catch(() => undefined));
+        if (!parsed.success) return json(400, "invalid_request", z.prettifyError(parsed.error));
+        const speech = await engines.speak(parsed.data.text, parsed.data.language);
+        return new Response(Buffer.from(speech.audio), { headers: { "content-type": "audio/mp4", "x-voice-language": speech.language } });
+      }),
+    },
+  ];
+}
