@@ -1,0 +1,216 @@
+import Foundation
+
+// The parts with no microphone, window or network in them, so `--self-test`
+// can check them on any Mac.
+
+/// A global hotkey as Carbon wants it: a virtual key code and a modifier mask.
+struct Hotkey: Equatable {
+    var keyCode: UInt32
+    var modifiers: UInt32
+    /// How to show it in the menu, e.g. "⌃⌥Space".
+    var label: String
+}
+
+// Carbon modifier masks (cmdKey, shiftKey, optionKey, controlKey).
+private let modifierMasks: [String: (mask: UInt32, symbol: String, order: Int)] = [
+    "ctrl": (4096, "⌃", 0), "control": (4096, "⌃", 0),
+    "opt": (2048, "⌥", 1), "option": (2048, "⌥", 1), "alt": (2048, "⌥", 1),
+    "shift": (512, "⇧", 2),
+    "cmd": (256, "⌘", 3), "command": (256, "⌘", 3),
+]
+
+// ANSI virtual key codes.
+private let keyCodes: [String: (code: UInt32, label: String)] = {
+    var map: [String: (UInt32, String)] = [
+        "space": (49, "Space"), "return": (36, "Return"), "enter": (36, "Return"), "tab": (48, "Tab"),
+        "escape": (53, "Esc"), "esc": (53, "Esc"), "grave": (50, "`"),
+        "f1": (122, "F1"), "f2": (120, "F2"), "f3": (99, "F3"), "f4": (118, "F4"), "f5": (96, "F5"), "f6": (97, "F6"),
+        "f7": (98, "F7"), "f8": (100, "F8"), "f9": (101, "F9"), "f10": (109, "F10"), "f11": (103, "F11"), "f12": (111, "F12"),
+    ]
+    let letters: [(String, UInt32)] = [
+        ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7), ("c", 8), ("v", 9), ("b", 11),
+        ("q", 12), ("w", 13), ("e", 14), ("r", 15), ("y", 16), ("t", 17), ("o", 31), ("u", 32), ("i", 34), ("p", 35),
+        ("l", 37), ("j", 38), ("k", 40), ("n", 45), ("m", 46),
+    ]
+    for (name, code) in letters { map[name] = (code, name.uppercased()) }
+    return map
+}()
+
+let defaultHotkeyText = "ctrl+opt+space"
+
+/// Parses "ctrl+opt+space". Needs at least one modifier and exactly one key, so a bare letter can never become a global hotkey.
+func parseHotkey(_ text: String) -> Hotkey? {
+    let parts = text.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+    var mask: UInt32 = 0
+    var symbols: [(Int, String)] = []
+    var key: (code: UInt32, label: String)?
+    for part in parts {
+        if let modifier = modifierMasks[part] {
+            if mask & modifier.mask == 0 { symbols.append((modifier.order, modifier.symbol)) }
+            mask |= modifier.mask
+        } else if let found = keyCodes[part], key == nil {
+            key = found
+        } else {
+            return nil
+        }
+    }
+    guard let key, mask != 0 else { return nil }
+    let prefix = symbols.sorted { $0.0 < $1.0 }.map { $0.1 }.joined()
+    return Hotkey(keyCode: key.code, modifiers: mask, label: prefix + key.label)
+}
+
+/// Reads KEY=value lines the way .env.local is written. Comments and blank lines are skipped; quotes around a value are removed.
+func parseEnvFile(_ text: String) -> [String: String] {
+    var out: [String: String] = [:]
+    for raw in text.split(whereSeparator: \.isNewline) {
+        var line = raw.trimmingCharacters(in: .whitespaces)
+        if line.isEmpty || line.hasPrefix("#") { continue }
+        if line.hasPrefix("export ") { line = String(line.dropFirst(7)) }
+        guard let eq = line.firstIndex(of: "=") else { continue }
+        let key = line[..<eq].trimmingCharacters(in: .whitespaces)
+        var value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        if value.count >= 2, let first = value.first, first == "\"" || first == "'", value.last == first {
+            value = String(value.dropFirst().dropLast())
+        }
+        if !key.isEmpty { out[key] = value }
+    }
+    return out
+}
+
+/// The end of a chat turn, taken from the brain's event stream.
+struct ChatReply: Equatable {
+    var answer: String
+    var conversationId: String
+    var stopReason: String
+}
+
+/// Finds the `turn.finished` event in a server-sent-events body. Returns nil if the stream ended without one.
+func parseChatStream(_ body: String) -> ChatReply? {
+    for block in body.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n\n") {
+        let data = block.split(separator: "\n").filter { $0.hasPrefix("data: ") }.map { String($0.dropFirst(6)) }.joined(separator: "\n")
+        guard !data.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: Data(data.utf8)) as? [String: Any],
+              json["type"] as? String == "turn.finished",
+              let answer = json["answer"] as? String,
+              let conversationId = json["conversationId"] as? String
+        else { continue }
+        return ChatReply(answer: answer, conversationId: conversationId, stopReason: json["stopReason"] as? String ?? "answered")
+    }
+    return nil
+}
+
+/// The message in the brain's error body, `{ "error": { "code", "message" } }`, or nil.
+func parseApiError(_ data: Data) -> String? {
+    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let error = json["error"] as? [String: Any]
+    else { return nil }
+    return error["message"] as? String
+}
+
+/// The speak endpoint takes at most 2000 characters. Cut at the last sentence end that fits.
+func textToSpeak(_ answer: String, limit: Int = 2000) -> String {
+    let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count > limit else { return trimmed }
+    let head = String(trimmed.prefix(limit))
+    if let end = head.lastIndex(where: { ".!?؟\n".contains($0) }), head.distance(from: head.startIndex, to: end) > limit / 2 {
+        return String(head[...end])
+    }
+    return head
+}
+
+struct Settings {
+    var token: String?
+    var port: Int
+    var hotkey: Hotkey
+    /// Set when VOICE_HOTKEY was given but could not be read; the default is used instead.
+    var hotkeyProblem: String?
+    var envFile: URL?
+
+    var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
+
+    /// Builds the settings from the process environment and the lines of .env.local. The real environment wins, as in the brain.
+    static func from(environment: [String: String], file: [String: String], envFile: URL?) -> Settings {
+        let value = { (name: String) -> String? in
+            if let v = environment[name], !v.isEmpty { return v }
+            if let v = file[name], !v.isEmpty { return v }
+            return nil
+        }
+        var problem: String?
+        var hotkey = parseHotkey(defaultHotkeyText)!
+        if let text = value("VOICE_HOTKEY") {
+            if let parsed = parseHotkey(text) { hotkey = parsed } else { problem = "VOICE_HOTKEY \"\(text)\" is not a hotkey; using \(hotkey.label)" }
+        }
+        let port = value("BRAIN_PORT").flatMap { Int($0) }.flatMap { (1...65535).contains($0) ? $0 : nil } ?? 8787
+        return Settings(token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem, envFile: envFile)
+    }
+
+    /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
+    static func load() -> Settings {
+        let environment = ProcessInfo.processInfo.environment
+        let file = environment["ASSISTANT_ENV_FILE"].map { URL(fileURLWithPath: $0) } ?? findEnvFile(from: Bundle.main.bundleURL)
+        let lines = file.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.map(parseEnvFile) ?? [:]
+        return from(environment: environment, file: lines, envFile: file)
+    }
+}
+
+/// Walks up from `start` to the folder that holds pnpm-workspace.yaml and returns its .env.local, if there is one.
+func findEnvFile(from start: URL) -> URL? {
+    var dir = start.standardizedFileURL
+    for _ in 0..<12 {
+        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("pnpm-workspace.yaml").path) {
+            let file = dir.appendingPathComponent(".env.local")
+            return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        }
+        let parent = dir.deletingLastPathComponent()
+        if parent.path == dir.path { break }
+        dir = parent
+    }
+    return nil
+}
+
+/// Checks the pure parts. Prints the name of each failed check, so a failure says exactly what broke.
+func runSelfTest() -> Bool {
+    var failures: [String] = []
+    func check(_ name: String, _ ok: Bool) { if !ok { failures.append(name) } }
+
+    check("hotkey: ctrl+opt+space is Control+Option+Space", parseHotkey("ctrl+opt+space") == Hotkey(keyCode: 49, modifiers: 4096 | 2048, label: "⌃⌥Space"))
+    check("hotkey: order and case of the words do not matter", parseHotkey("Space+OPTION+Control") == parseHotkey("ctrl+opt+space"))
+    check("hotkey: cmd+shift+k parses", parseHotkey("cmd+shift+k") == Hotkey(keyCode: 40, modifiers: 256 | 512, label: "⇧⌘K"))
+    check("hotkey: a key with no modifier is refused", parseHotkey("space") == nil)
+    check("hotkey: modifiers with no key are refused", parseHotkey("ctrl+opt") == nil)
+    check("hotkey: two keys are refused", parseHotkey("ctrl+a+b") == nil)
+    check("hotkey: an unknown word is refused", parseHotkey("ctrl+banana") == nil)
+
+    let env = parseEnvFile("# comment\nBRAIN_PORT=9000\n\nexport BRAIN_LOCAL_TOKEN=\"abc=def\"\nVOICE_HOTKEY='cmd+shift+k'\nnot a line\n")
+    check("env file: plain value", env["BRAIN_PORT"] == "9000")
+    check("env file: export prefix, quotes and an equals sign inside the value", env["BRAIN_LOCAL_TOKEN"] == "abc=def")
+    check("env file: single quotes", env["VOICE_HOTKEY"] == "cmd+shift+k")
+    check("env file: comments and junk lines are skipped", env.count == 3)
+
+    let fromFile = Settings.from(environment: [:], file: env, envFile: nil)
+    check("settings: values come from the env file", fromFile.port == 9000 && fromFile.token == "abc=def" && fromFile.hotkey.label == "⇧⌘K")
+    let overridden = Settings.from(environment: ["BRAIN_PORT": "9100", "VOICE_HOTKEY": "nonsense"], file: env, envFile: nil)
+    check("settings: the real environment wins over the env file", overridden.port == 9100)
+    check("settings: a bad VOICE_HOTKEY falls back to the default and says so", overridden.hotkey.label == "⌃⌥Space" && overridden.hotkeyProblem != nil)
+    let empty = Settings.from(environment: [:], file: [:], envFile: nil)
+    check("settings: defaults are port 8787, Control+Option+Space and no token", empty.port == 8787 && empty.token == nil && empty.hotkey.label == "⌃⌥Space")
+    check("settings: a port out of range falls back to 8787", Settings.from(environment: ["BRAIN_PORT": "70000"], file: [:], envFile: nil).port == 8787)
+
+    let stream = "event: turn.started\ndata: {\"type\":\"turn.started\",\"conversationId\":\"c1\"}\n\nevent: text.delta\ndata: {\"type\":\"text.delta\",\"text\":\"Hi\"}\n\nevent: turn.finished\ndata: {\"type\":\"turn.finished\",\"conversationId\":\"c1\",\"answer\":\"Hi there.\",\"stopReason\":\"answered\"}\n\n"
+    check("chat stream: the answer comes from turn.finished", parseChatStream(stream) == ChatReply(answer: "Hi there.", conversationId: "c1", stopReason: "answered"))
+    check("chat stream: a stream with no turn.finished gives nothing", parseChatStream("event: text.delta\ndata: {\"type\":\"text.delta\",\"text\":\"Hi\"}\n\n") == nil)
+    check("chat stream: junk gives nothing", parseChatStream("not sse at all") == nil)
+
+    check("api error: the message is read from the error body", parseApiError(Data("{\"error\":{\"code\":\"no_speech\",\"message\":\"No speech found.\"}}".utf8)) == "No speech found.")
+    check("api error: a body that is not an error gives nothing", parseApiError(Data("{}".utf8)) == nil)
+
+    check("speak text: short answers pass through trimmed", textToSpeak("  hello \n") == "hello")
+    let long = String(repeating: "This is a sentence. ", count: 200)
+    let cut = textToSpeak(long)
+    check("speak text: long answers are cut to the limit at a sentence end", cut.count <= 2000 && cut.hasSuffix("."))
+    check("speak text: text with no sentence end is cut at the limit", textToSpeak(String(repeating: "a", count: 3000)).count == 2000)
+
+    for name in failures { print("FAILED  \(name)") }
+    print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")
+    return failures.isEmpty
+}

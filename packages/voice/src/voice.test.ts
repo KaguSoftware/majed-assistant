@@ -1,6 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { packageRouteProblems } from "@assistant/mcp-server";
 import { loadVoiceConfig, type VoiceConfig } from "./config.js";
+import { createToolPackage } from "./index.js";
 import { createDoctorChecks } from "./doctor.js";
 import { detectReplyLanguage } from "./language.js";
 import { createVoiceRoutes } from "./routes.js";
@@ -142,12 +144,38 @@ describe("voice routes", () => {
 describe("doctor", () => {
   it("doctor: reports missing whisper-cli with the brew fix", async () => {
     const run: Run = async () => { throw Object.assign(new Error("nope"), { code: "ENOENT" }); };
-    const [whisper] = createDoctorChecks(config, run);
+    const whisper = createDoctorChecks(config, run).find((c) => c.name === "whisper");
     expect(await whisper!.run()).toMatchObject({ status: "fail", fix: "run: brew install whisper-cpp" });
   });
   it("doctor: reports a missing voice by name", async () => {
     const run: Run = async () => ({ stdout: "Samantha en_US\nMajed ar_001\n", stderr: "" });
     const voices = createDoctorChecks(config, run).find((c) => c.name === "macos voices")!;
     expect(await voices.run()).toMatchObject({ status: "fail", detail: "missing voice: Yelda" });
+  });
+  it("doctor: a helper that is not built fails with the build command as the fix", async () => {
+    const run: Run = async () => { throw Object.assign(new Error("nope"), { code: "ENOENT" }); };
+    const helper = createDoctorChecks(config, run, "/nowhere/push-to-talk").find((c) => c.name === "push-to-talk helper")!;
+    expect(await helper.run()).toMatchObject({ status: "fail", detail: "the Mac hotkey helper is not built", fix: "run: packages/voice/helper/build.sh" });
+  });
+  it("doctor: a built helper is asked to run its self-test, and passing it is ok", async () => {
+    const calls: Array<[string, readonly string[]]> = [];
+    const run: Run = async (command, args) => { calls.push([command, args]); return { stdout: "self-test: all checks passed", stderr: "" }; };
+    const helper = createDoctorChecks(config, run, "/built/push-to-talk").find((c) => c.name === "push-to-talk helper")!;
+    expect(await helper.run()).toMatchObject({ status: "ok" });
+    expect(calls).toEqual([["/built/push-to-talk", ["--self-test"]]]);
+  });
+  it("doctor: a helper whose self-test fails is reported, not passed", async () => {
+    const run: Run = async () => { throw Object.assign(new Error("exit 1"), { code: 1 }); };
+    const helper = createDoctorChecks(config, run, "/built/push-to-talk").find((c) => c.name === "push-to-talk helper")!;
+    expect(await helper.run()).toMatchObject({ status: "fail", detail: "the Mac hotkey helper failed its self-test" });
+  });
+});
+
+describe("voice package", () => {
+  const host = { env: () => undefined, dataDir: "/data" } as never;
+  it("voice package: its routes pass the brain's route path rules", async () => {
+    const pkg = await createToolPackage(host);
+    expect(packageRouteProblems(pkg)).toEqual([]);
+    expect(pkg.routes?.map((r) => r.path)).toEqual(["/v1/voice/transcribe", "/v1/voice/speak"]);
   });
 });

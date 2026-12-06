@@ -68,6 +68,8 @@ type Emit = (event: ChatEvent) => void;
 
 export class Brain {
   readonly gateway: ToolGateway;
+  /** The loaded tool packages. The API mounts any routes they bring. */
+  readonly packages: readonly ToolPackage[];
   /** The latest doctor run, shown by GET /v1/status. */
   health: { checkedAt: string; checks: NamedResult[] } | null = null;
 
@@ -76,6 +78,7 @@ export class Brain {
 
   constructor(private readonly deps: BrainDeps) {
     this.now = deps.now ?? (() => new Date());
+    this.packages = deps.packages;
     this.gateway = new ToolGateway({
       packages: deps.packages,
       store: deps.store.drafts,

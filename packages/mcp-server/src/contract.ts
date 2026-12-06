@@ -280,11 +280,52 @@ export interface HostServices {
   now(): Date;
 }
 
+/**
+ * An HTTP endpoint a package adds to the brain, for things that are not tools
+ * (voice sends audio in and gets audio back). It uses web-standard types, so
+ * the contract does not depend on the brain's web framework. The brain mounts
+ * it behind its own sign-in check: `handle` only ever runs for a caller the
+ * brain has already authenticated.
+ */
+export interface PackageRoute {
+  readonly method: "GET" | "POST";
+  /** The full path. It must sit under `/v1/<package name>/`; the brain refuses to start otherwise. */
+  readonly path: string;
+  handle(request: Request, caller: Caller): Promise<Response>;
+}
+
 export interface ToolPackage {
   /** Short package name, e.g. "gmail". Used as the untrusted-source label. */
   readonly name: string;
   readonly tools: readonly ToolDefinition[];
   readonly doctor?: readonly DoctorCheck[];
+  /** Optional HTTP endpoints. Most packages have none. */
+  readonly routes?: readonly PackageRoute[];
+}
+
+/**
+ * What is wrong with a package's routes, or an empty list. A route may only
+ * live under `/v1/<package name>/`, in plain lowercase segments, so a package
+ * can never take over another package's path or one of the brain's own.
+ */
+export function packageRouteProblems(pkg: Pick<ToolPackage, "name" | "routes">): string[] {
+  const routes = pkg.routes ?? [];
+  if (routes.length === 0) return [];
+  if (!/^[a-z][a-z0-9-]*$/.test(pkg.name)) return [`package name "${pkg.name}" cannot be used in a path`];
+  const prefix = `/v1/${pkg.name}/`;
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const route of routes) {
+    const label = `${String(route.method)} ${String(route.path)}`;
+    if (route.method !== "GET" && route.method !== "POST") problems.push(`${label}: method must be GET or POST`);
+    if (typeof route.path !== "string" || !route.path.startsWith(prefix) || !/^[a-z0-9]+(?:[-/][a-z0-9]+)*$/.test(route.path.slice(prefix.length))) {
+      problems.push(`${label}: path must be ${prefix} followed by lowercase letters, digits, "-" or "/"`);
+    }
+    if (typeof route.handle !== "function") problems.push(`${label}: handle must be a function`);
+    if (seen.has(label)) problems.push(`${label}: registered twice`);
+    seen.add(label);
+  }
+  return problems;
 }
 
 /** Each lane package exports one of these as `createToolPackage`. */

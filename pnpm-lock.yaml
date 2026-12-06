@@ -53,6 +53,9 @@ importers:
       '@assistant/tools-whatsapp':
         specifier: workspace:*
         version: link:../../packages/tools-whatsapp
+      '@assistant/voice':
+        specifier: workspace:*
+        version: link:../../packages/voice
       '@hono/node-server':
         specifier: ^2.1.11
         version: 2.1.11(hono@4.13.23)

@@ -1,5 +1,6 @@
 import type { DoctorCheck, DoctorResult } from "@assistant/mcp-server";
 import { access } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import type { VoiceConfig } from "./config.js";
 import { VOICES } from "./language.js";
 import type { Run } from "./run.js";
@@ -7,8 +8,24 @@ import type { Run } from "./run.js";
 const ok = (detail: string): DoctorResult => ({ status: "ok", detail });
 const fail = (detail: string, fix: string): DoctorResult => ({ status: "fail", detail, fix });
 
-export function createDoctorChecks(config: VoiceConfig, run: Run): DoctorCheck[] {
+/** Where helper/build.sh puts the push-to-talk menu bar helper. */
+export const HELPER_BINARY = fileURLToPath(new URL("../helper/.build/PushToTalk.app/Contents/MacOS/push-to-talk", import.meta.url));
+
+export function createDoctorChecks(config: VoiceConfig, run: Run, helperBinary: string = HELPER_BINARY): DoctorCheck[] {
   return [
+    {
+      name: "push-to-talk helper",
+      async run() {
+        try {
+          await run(helperBinary, ["--self-test"], { timeoutMs: 10_000 });
+          return ok("built; open it to use the Mac hotkey");
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === "ENOENT"
+            ? fail("the Mac hotkey helper is not built", "run: packages/voice/helper/build.sh")
+            : fail("the Mac hotkey helper failed its self-test", "run: packages/voice/helper/build.sh");
+        }
+      },
+    },
     {
       name: "whisper",
       async run() {

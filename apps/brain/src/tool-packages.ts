@@ -10,6 +10,7 @@ import { createToolPackage as github } from "@assistant/tools-github";
 import { createToolPackage as gmail } from "@assistant/tools-gmail";
 import { createToolPackage as kaguos } from "@assistant/tools-kaguos";
 import { createToolPackage as teams } from "@assistant/tools-teams";
+import { createToolPackage as voice } from "@assistant/voice";
 import { createToolPackage as web } from "@assistant/tools-web";
 import { createToolPackage as whatsapp } from "@assistant/tools-whatsapp";
 
@@ -23,6 +24,7 @@ const LANE_PACKAGES: readonly ToolPackageFactory[] = [
   whatsapp,
   codeTasks,
   teams,
+  voice,
 ];
 
 export async function loadToolPackages(host: HostServices, options: { dummy: boolean }): Promise<ToolPackage[]> {
