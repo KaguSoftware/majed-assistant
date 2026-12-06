@@ -1,2 +1,4 @@
 # Real answers taken from my calendar, mail, notes and chats. Never committed.
 ground-truth.local.json
+# The frozen copy of my real calendar, mail, notes, GitHub and Kagu OS data, and every run's answers.
+local/

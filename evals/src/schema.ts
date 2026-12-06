@@ -208,6 +208,15 @@ export type Suite = z.infer<typeof Suite>;
 
 export const GroundTruthFile = z.record(
   GroundTruthKey,
-  z.object({ describe: z.string(), value: z.unknown().nullable() }).strict(),
+  z
+    .object({
+      describe: z.string(),
+      value: z.unknown().nullable(),
+      /** "draft": filled in by the runner from frozen data, for me to confirm. "confirmed": I checked or wrote it. Omitted counts as confirmed. */
+      status: z.enum(["draft", "confirmed"]).optional(),
+      /** Where the value came from, so I can open the source when I confirm it. */
+      source: z.string().optional(),
+    })
+    .strict(),
 );
 export type GroundTruthFile = z.infer<typeof GroundTruthFile>;
