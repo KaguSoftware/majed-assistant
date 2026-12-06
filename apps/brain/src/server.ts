@@ -1,5 +1,5 @@
 /** The brain's HTTP API. Shapes are in api.ts. */
-import { ApprovalError, CONTRACT_VERSION, type ApprovalErrorCode, type Caller } from "@assistant/mcp-server";
+import { ApprovalError, CONTRACT_VERSION, packageRouteProblems, type ApprovalErrorCode, type Caller } from "@assistant/mcp-server";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
@@ -35,6 +35,9 @@ const APPROVAL_STATUS: Record<ApprovalErrorCode, Status> = {
   expired: 410,
   invalid_payload: 422,
 };
+
+/** The first path segment of every route this file owns. No package may mount routes under these. */
+const RESERVED_PATHS: ReadonlySet<string> = new Set(["chat", "conversations", "turns", "drafts", "status"]);
 
 export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
   const app = new Hono<Env>();
@@ -169,6 +172,20 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
     };
     return c.json(response);
   });
+
+  // ── Package routes ────────────────────────────────────────────────────────
+  // A package may bring its own endpoints (voice does). They are only ever
+  // mounted under /v1/<package name>/, so the sign-in check above always runs
+  // first and a package can never replace one of the routes in this file.
+  for (const pkg of brain.packages) {
+    const routes = pkg.routes ?? [];
+    if (routes.length === 0) continue;
+    const problems = RESERVED_PATHS.has(pkg.name) ? [`"/v1/${pkg.name}" belongs to the brain`] : packageRouteProblems(pkg);
+    if (problems.length) throw new Error(`package "${pkg.name}" has routes the brain will not mount: ${problems.join("; ")}`);
+    for (const route of routes) {
+      app.on(route.method, route.path, (c) => route.handle(c.req.raw, c.get("caller")));
+    }
+  }
 
   app.notFound((c) => fail(c, 404, "not_found", "No such route."));
   app.onError((error, c) => {
