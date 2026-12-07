@@ -37,7 +37,7 @@ describe("ollama client", () => {
           messages: [{ role: "user", content: "hi" }],
           think: false,
           stream: true,
-          keep_alive: "24h",
+          keep_alive: "5m",
           options: { num_ctx: 16384 },
         },
       ],

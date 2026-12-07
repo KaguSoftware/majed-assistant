@@ -69,7 +69,8 @@ async function main() {
   const { prompt } = await loadSystemPrompt(config.systemPromptPath);
   const groundTruthFile = join(EVALS_DIR, "ground-truth.local.json");
   const groundTruth = existsSync(groundTruthFile) ? loadGroundTruth(groundTruthFile) : {};
-  const judge = ollamaJudge(ollama, config.qwenModel, config.qwenNumCtx);
+  // The judge is fixed across runs (EVAL_JUDGE_MODEL), so the 8B and the 30B are graded by the same model and the scores compare.
+  const judge = ollamaJudge(ollama, process.env["EVAL_JUDGE_MODEL"] || config.qwenModel, config.qwenNumCtx);
 
   if (asked === "claude") throw new Error("The Claude pass is not wired yet: it waits for the five-case sample and your OK.");
 

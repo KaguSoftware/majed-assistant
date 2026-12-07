@@ -44,6 +44,7 @@ async function check(overrides: Partial<DoctorDeps> = {}, env: Record<string, st
       config: config(env),
       ollama: fakeOllama([], ["qwen3:8b", "bge-m3:latest"]),
       secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
+      memoryBytes: async () => 30 * 1024 ** 3,
       run: async (_bin, args) => (args[0] === "--version" ? "2.1.328 (Claude Code)\n" : JSON.stringify({ loggedIn: true })),
       fetch: async () => new Response("{}", { status: 200 }),
       promptFromFile: true,
@@ -65,12 +66,36 @@ describe("doctor", () => {
       ["local data", "ok"],
       ["system prompt", "ok"],
       ["ollama", "ok"],
+      ["qwen model", "ok"],
+      ["qwen memory", "ok"],
+      ["qwen keep-alive", "ok"],
       ["claude code", "ok"],
       ["supabase", "skip"],
       ["kagu os session", "skip"],
     ]);
     expect(r["ollama"]?.detail).toBe("running, qwen3:8b is pulled");
     expect(r["claude code"]?.detail).toBe("2.1.328 (Claude Code), signed in");
+  });
+
+  it("doctor: qwen model check fails with the pull command when the 30B is not pulled", async () => {
+    const r = await check({}, { QWEN_MODEL: "qwen3:30b-a3b" });
+    expect(r["qwen model"]).toMatchObject({ status: "fail", fix: "run: ollama pull qwen3:30b-a3b" });
+  });
+
+  it("doctor: qwen memory check fails for the 30B when only 10 GB is free", async () => {
+    const r = await check({ memoryBytes: async () => 10 * 1024 ** 3 }, { QWEN_MODEL: "qwen3:30b-a3b" });
+    expect(r["qwen memory"]).toMatchObject({ status: "fail", detail: "only 10 GB free, qwen3:30b-a3b needs about 20 GB" });
+  });
+
+  it("doctor: qwen keep-alive check fails when the 30B would stay loaded for 24 hours", async () => {
+    const r = await check({}, { QWEN_MODEL: "qwen3:30b-a3b", QWEN_KEEP_ALIVE: "24h" });
+    expect(r["qwen keep-alive"]?.status).toBe("fail");
+    expect((await check({}, { QWEN_MODEL: "qwen3:30b-a3b" }))["qwen keep-alive"]).toMatchObject({ status: "ok", detail: "stays loaded 5m after the last answer" });
+  });
+
+  it("config: keep-alive defaults to 5 minutes and a bad value is refused with its name", () => {
+    expect(loadConfig({}).qwenKeepAlive).toBe("5m");
+    expect(() => loadConfig({ QWEN_KEEP_ALIVE: "soon" })).toThrow(/QWEN_KEEP_ALIVE/);
   });
 
   it("doctor: Ollama not running is a failure with the fix", async () => {

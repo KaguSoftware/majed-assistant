@@ -19,6 +19,7 @@ import { answerRow, claudeRunRow, draftRow, feedbackRow, requestRow, toolCallRow
 import type { NamedResult } from "./doctor.js";
 import type { LocalStore } from "./local-store.js";
 import type { McpRuns } from "./mcp-http.js";
+import { isOffloadCommand, type MemoryVerdict } from "./model-memory.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
 import { MAX_TOOL_CALLS, ollamaTools, runQwenTurn } from "./qwen-loop.js";
 import { route, shouldThink } from "./router.js";
@@ -67,6 +68,8 @@ export interface BrainDeps {
   systemPrompt: string;
   qwenModel: string;
   qwenNumCtx: number;
+  /** Looks at free memory for a model that is about to load. Without it nothing is checked. */
+  memoryCheck?: (model: string) => Promise<MemoryVerdict>;
   now?: () => Date;
 }
 
@@ -174,7 +177,9 @@ export class Brain {
     try {
       outcome =
         routed.model === "qwen"
-          ? // Thinking depends on what the caller wrote, not on the note added above.
+          ? isOffloadCommand(routed.text)
+            ? await this.offload()
+            : // Thinking depends on what the caller wrote, not on the note added above.
             // The note comes after what Majed wrote. Put first, an English note made Qwen answer Turkish questions in English.
             await this.askQwen(ctx, systemPrompt, `${message}\n\n${clockNote(clock)}`, history, shouldThink(routed.text, request.think), emit)
           : await this.askClaude(ctx, `${systemPrompt}\n\n${clock}`, message, history, emit);
@@ -247,6 +252,17 @@ export class Brain {
     ].join("\n");
   }
 
+  /** "offload now": takes Qwen out of memory at once. The next question loads it again. */
+  private async offload(): Promise<{ answer: string; stopReason: StopReason }> {
+    const { ollama, qwenModel } = this.deps;
+    const loaded = await ollama.loadedModels();
+    if (!loaded.some((m) => m === qwenModel || m === `${qwenModel}:latest`)) {
+      return { answer: `${qwenModel} is not in memory, so there is nothing to free.`, stopReason: "answered" };
+    }
+    await ollama.unload(qwenModel);
+    return { answer: `Done. ${qwenModel} is out of memory. The next question loads it again, which takes a few extra seconds.`, stopReason: "answered" };
+  }
+
   private async askQwen(
     ctx: ToolContext,
     systemPrompt: string,
@@ -255,6 +271,15 @@ export class Brain {
     think: boolean,
     emit: Emit,
   ): Promise<{ answer: string; stopReason: StopReason }> {
+    // Only a model that is not loaded yet needs the check; one already in memory costs nothing more.
+    if (this.deps.memoryCheck) {
+      const model = this.deps.qwenModel;
+      const loaded = (await this.deps.ollama.loadedModels().catch(() => [])).some((m) => m === model || m === `${model}:latest`);
+      if (!loaded) {
+        const verdict = await this.deps.memoryCheck(model);
+        if (!verdict.ok) return { answer: verdict.message, stopReason: "error" };
+      }
+    }
     const result = await runQwenTurn({
       ollama: this.deps.ollama,
       gateway: this.gateway,

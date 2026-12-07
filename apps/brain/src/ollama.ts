@@ -44,6 +44,10 @@ export interface OllamaClient {
   chat(request: ChatRequest): Promise<ChatResult>;
   /** Names of the models that are pulled, e.g. "qwen3:8b". */
   listModels(): Promise<string[]>;
+  /** Names of the models that are in memory right now. */
+  loadedModels(): Promise<string[]>;
+  /** Takes the model out of memory at once. */
+  unload(model: string): Promise<void>;
 }
 
 export class OllamaError extends Error {
@@ -84,6 +88,9 @@ const TagsSchema = z.object({ models: z.array(z.object({ name: z.string() })) })
 /** Used when the caller does not pass a context size. Must hold the system prompt, every tool and the conversation. */
 export const DEFAULT_NUM_CTX = 16384;
 
+/** Used when the client is made without a keep-alive. The brain passes QWEN_KEEP_ALIVE. */
+export const DEFAULT_KEEP_ALIVE = "5m";
+
 /**
  * `keepAlive` is how long Ollama keeps the model loaded after a request. While
  * it stays loaded, Ollama remembers the prompt and tool list it already read;
@@ -119,6 +126,23 @@ export function createOllamaClient(options: { host: string; fetch?: typeof fetch
       return parsed.data.models.map((m) => m.name);
     },
 
+    async loadedModels() {
+      const response = await request("/api/ps");
+      const parsed = TagsSchema.safeParse(await response.json().catch(() => undefined));
+      if (!parsed.success) throw new OllamaError("Ollama's list of loaded models was not in the expected shape.", "bad_response");
+      return parsed.data.models.map((m) => m.name);
+    },
+
+    async unload(model) {
+      // An empty request with keep_alive 0 is how Ollama is told to drop a model.
+      const response = await request("/api/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model, keep_alive: 0 }),
+      });
+      await response.text().catch(() => "");
+    },
+
     async chat(req) {
       const response = await request("/api/chat", {
         method: "POST",
@@ -129,7 +153,7 @@ export function createOllamaClient(options: { host: string; fetch?: typeof fetch
           ...(req.tools && req.tools.length > 0 ? { tools: req.tools } : {}),
           think: req.think,
           stream: true,
-          keep_alive: options.keepAlive ?? "24h",
+          keep_alive: options.keepAlive ?? DEFAULT_KEEP_ALIVE,
           options: { num_ctx: req.numCtx ?? DEFAULT_NUM_CTX, ...(req.maxTokens ? { num_predict: req.maxTokens } : {}) },
         }),
         ...(req.signal ? { signal: req.signal } : {}),

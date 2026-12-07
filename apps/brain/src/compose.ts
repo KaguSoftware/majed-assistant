@@ -10,6 +10,7 @@ import { contextCheck, coreChecks, packageChecks, runDoctor, type NamedResult } 
 import { createHost } from "./host.js";
 import { LocalStore } from "./local-store.js";
 import { McpRuns } from "./mcp-http.js";
+import { availableMemoryBytes, judgeMemory, modelMemoryGb } from "./model-memory.js";
 import { createOllamaClient } from "./ollama.js";
 import { loadSystemPrompt } from "./prompt.js";
 import { ollamaTools } from "./qwen-loop.js";
@@ -80,6 +81,7 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     systemPrompt: promptText,
     qwenModel: config.qwenModel,
     qwenNumCtx: config.qwenNumCtx,
+    memoryCheck: async (model) => judgeMemory(model, await availableMemoryBytes(), config.qwenMinFreeGb ?? modelMemoryGb(model)),
   });
   return { brain, auth, mcpRuns, cloud, store, host, check };
 }

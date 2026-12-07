@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { parseKeepAlive } from "./model-memory.js";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -33,8 +34,17 @@ const EnvSchema = z.object({
    * `pnpm run doctor` checks that it is big enough ("qwen context").
    */
   QWEN_NUM_CTX: z.coerce.number().int().min(2048).default(16384),
-  /** How long Ollama keeps Qwen loaded after a question, e.g. "24h" or "30m". */
-  QWEN_KEEP_ALIVE: z.string().min(1).default("24h"),
+  /**
+   * How long Ollama keeps Qwen loaded after a question, e.g. "5m" or "30m". The 30B is about 18 GB, so it
+   * should leave memory soon after Majed goes quiet. "offload now" unloads it at once.
+   */
+  QWEN_KEEP_ALIVE: z
+    .string()
+    .min(1)
+    .default("5m")
+    .refine((v) => parseKeepAlive(v) !== undefined, 'QWEN_KEEP_ALIVE must look like "5m", "90s", "1h" or a number of seconds'),
+  /** Free memory, in GB, the brain wants before it loads Qwen. Default: a guess from the model's size. */
+  QWEN_MIN_FREE_GB: optional(z.coerce.number().min(0)),
 
   CLAUDE_BIN: z.string().min(1).default("claude"),
   CLAUDE_MODEL: optional(z.string().min(1)),
@@ -63,6 +73,7 @@ export interface Config {
   qwenModel: string;
   qwenNumCtx: number;
   qwenKeepAlive: string;
+  qwenMinFreeGb: number | undefined;
   claude: {
     bin: string;
     model: string | undefined;
@@ -93,6 +104,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     qwenModel: e.QWEN_MODEL,
     qwenNumCtx: e.QWEN_NUM_CTX,
     qwenKeepAlive: e.QWEN_KEEP_ALIVE,
+    qwenMinFreeGb: e.QWEN_MIN_FREE_GB,
     claude: {
       bin: e.CLAUDE_BIN,
       model: e.CLAUDE_MODEL,

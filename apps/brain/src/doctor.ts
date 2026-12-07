@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { Config } from "./config.js";
 import { KAGUOS_REFRESH_TOKEN, type Secrets } from "./host.js";
 import type { OllamaClient } from "./ollama.js";
+import { availableMemoryBytes, judgeMemory, modelMemoryGb, parseKeepAlive } from "./model-memory.js";
 import { OllamaError } from "./ollama.js";
 
 const exec = promisify(execFile);
@@ -22,6 +23,8 @@ export interface DoctorDeps {
   fetch?: typeof fetch;
   /** Runs a command and returns its stdout. Replaced in tests. */
   run?: (bin: string, args: string[]) => Promise<string>;
+  /** Free memory in bytes. Replaced in tests. */
+  memoryBytes?: () => Promise<number>;
   promptFromFile: boolean;
   nodeVersion?: string;
 }
@@ -130,6 +133,47 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
             "install Ollama from ollama.com and start it",
           );
         }
+      },
+    },
+    {
+      name: "qwen model",
+      async run() {
+        const wanted = config.qwenModel;
+        try {
+          const models = await deps.ollama.listModels();
+          if (!models.some((m) => m === wanted || m === `${wanted}:latest`)) {
+            return fail(`${wanted} is not pulled`, `run: ollama pull ${wanted}`);
+          }
+          const loaded = (await deps.ollama.loadedModels()).some((m) => m === wanted || m === `${wanted}:latest`);
+          return ok(`${wanted} is pulled and ${loaded ? "in memory now" : "not in memory (loads on the next question)"}`);
+        } catch {
+          return fail("could not ask Ollama about its models", "start Ollama");
+        }
+      },
+    },
+    {
+      name: "qwen memory",
+      async run() {
+        // "Loadable" means the Mac has room for it. The check never loads the model itself.
+        const verdict = judgeMemory(config.qwenModel, await (deps.memoryBytes ?? availableMemoryBytes)(), config.qwenMinFreeGb ?? modelMemoryGb(config.qwenModel));
+        return verdict.ok
+          ? ok(`${verdict.freeGb} GB free, ${config.qwenModel} needs about ${verdict.neededGb} GB`)
+          : fail(`only ${verdict.freeGb} GB free, ${config.qwenModel} needs about ${verdict.neededGb} GB`, 'close heavy apps, or say "offload now" if another model is loaded');
+      },
+    },
+    {
+      name: "qwen keep-alive",
+      async run() {
+        const seconds = parseKeepAlive(config.qwenKeepAlive);
+        if (seconds === undefined) return fail(`QWEN_KEEP_ALIVE "${config.qwenKeepAlive}" is not a duration`, 'set it like "5m" in .env.local');
+        // A big model held for hours is 18 GB that Claude Code agents cannot use.
+        if (modelMemoryGb(config.qwenModel) >= 20 && seconds > 30 * 60) {
+          return fail(
+            `${config.qwenModel} stays in memory for ${config.qwenKeepAlive} after each answer`,
+            'set QWEN_KEEP_ALIVE to "5m" in .env.local so it frees the memory when you go quiet',
+          );
+        }
+        return ok(`stays loaded ${config.qwenKeepAlive} after the last answer`);
       },
     },
     {

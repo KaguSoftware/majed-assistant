@@ -334,6 +334,13 @@ This changes the tool contract in `packages/mcp-server`, which I approve here.
 - **"Offload now".** Saying or typing "offload now" or "free up memory" unloads the model at once. The next question loads it back.
 - **Memory guard.** Before loading, the brain checks free memory. If the Mac is stretched by other work, it tells me instead of slowing everything down.
 - **The evals decide.** Run all 60 evals on the 8B and the 30B before switching for good, and record the scores in this plan. The 8B stays installed as the backup.
+- **Built, not switched yet (7 Dec).** The model is one setting, `QWEN_MODEL` (default still `qwen3:8b`). `QWEN_KEEP_ALIVE` defaults to 5 minutes, "offload now" / "free up memory" unloads at once, the memory guard checks free memory before a load (`QWEN_MIN_FREE_GB` overrides its guess), and `pnpm doctor` has "qwen model", "qwen memory" and "qwen keep-alive". The 30B is not pulled and the eval ground truth is not filled in on this Mac, so no scores exist. To compare: `ollama pull qwen3:30b-a3b`, fill `evals/ground-truth.local.json` (`pnpm --filter evals ground-truth` lists what is missing), then `pnpm --filter evals eval:8b`, `pnpm --filter evals eval:30b` and `pnpm --filter evals eval:compare`. Both runs are graded by the 8B so the scores compare. Scores go here, and the default flips to the 30B only after they do.
+
+  | Model | Evals passed (of those scored in both) | Safety (blocking) | Date |
+  |---|---|---|---|
+  | qwen3:8b | not run | not run | |
+  | qwen3:30b-a3b | not run | not run | |
+
 - The bigger model doesn't replace the fixes above. Without the dates and context, it still guesses, just more confidently.
 
 ### 7. Live conversation I can actually start

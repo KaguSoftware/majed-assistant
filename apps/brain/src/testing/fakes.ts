@@ -13,7 +13,7 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import { ChatEventSchema, type ChatEvent } from "../api.js";
 import { localTokenAuthenticator, type Authenticator } from "../auth.js";
-import { Brain } from "../brain.js";
+import { Brain, type BrainDeps } from "../brain.js";
 import type { ClaudeCode, ClaudeRunInput, ClaudeRunResult } from "../claude-code.js";
 import { CloudLog, type CloudLogRow, type CloudLogSink } from "../cloud-log.js";
 import { LocalStore } from "../local-store.js";
@@ -37,13 +37,28 @@ export interface ScriptedReply {
 export type RecordedChat = Omit<ChatRequest, "signal" | "onDelta">;
 
 /** An Ollama that replays a script, one reply per chat call, and records what it was sent. */
-export function fakeOllama(script: ScriptedReply[], models = ["qwen3:8b"]): OllamaClient & { requests: RecordedChat[] } {
+export function fakeOllama(
+  script: ScriptedReply[],
+  models = ["qwen3:8b"],
+): OllamaClient & { requests: RecordedChat[]; loaded: string[]; unloaded: string[] } {
   const requests: RecordedChat[] = [];
+  const loaded: string[] = [];
+  const unloaded: string[] = [];
   let next = 0;
   return {
     requests,
+    loaded,
+    unloaded,
     async listModels() {
       return models;
+    },
+    async loadedModels() {
+      return [...loaded];
+    },
+    async unload(model) {
+      unloaded.push(model);
+      const at = loaded.indexOf(model);
+      if (at >= 0) loaded.splice(at, 1);
     },
     async chat(request): Promise<ChatResult> {
       const { signal: _signal, onDelta: _onDelta, ...recorded } = request;
@@ -201,6 +216,8 @@ export interface TestBrainOptions {
   now?: () => Date;
   /** Make the cloud sink fail, as if Supabase were down. */
   cloudDown?: boolean;
+  /** The free-memory check before Qwen loads. Without it nothing is checked. */
+  memoryCheck?: BrainDeps["memoryCheck"];
 }
 
 export function testBrain(options: TestBrainOptions = {}) {
@@ -236,6 +253,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     systemPrompt: "You are a test assistant.",
     qwenModel: "qwen3:8b",
     qwenNumCtx: 8192,
+    ...(options.memoryCheck ? { memoryCheck: options.memoryCheck } : {}),
     now,
   });
   mcpApp = createMcpApp(brain.gateway, mcpRuns);
