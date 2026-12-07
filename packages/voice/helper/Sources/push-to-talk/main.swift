@@ -20,6 +20,7 @@
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
+import Speech
 
 struct ApiFailure: Error {
     var message: String
@@ -119,6 +120,15 @@ struct BrainApi {
         throw ApiFailure(message: "The assistant stopped before it answered")
     }
 
+    /// Tells the brain where a question's time went, so its log has the Mac's steps next to its own. Step names and
+    /// numbers only. Best effort: a failure here never matters to the question.
+    func timings(_ steps: [String: Int], engine: String?) async {
+        var body: [String: Any] = ["source": "mac", "steps": steps]
+        if let engine { body["engine"] = engine }
+        guard let data = try? JSONSerialization.data(withJSONObject: body), let request = try? request("v1/voice/timings", contentType: "application/json", body: data) else { return }
+        _ = try? await send(request)
+    }
+
     /// The spoken answer as an audio file, made by the brain. The hotkey speaks on this Mac instead; this is for `--ask --out` and the phone.
     func speak(_ text: String) async throws -> Data {
         try await send(request("v1/voice/speak", contentType: "application/json", body: JSONSerialization.data(withJSONObject: ["text": text])))
@@ -128,7 +138,9 @@ struct BrainApi {
 final class PushToTalk: NSObject, NSApplicationDelegate {
     private let settings: Settings
     private let api: BrainApi
-    private let speaker = Speaker()
+    private let speaker: Speaker
+    private var dictation: LiveDictation?
+    private var turnTimer: TurnTimer?
     private var hud: Hud?
     private var statusItem: NSStatusItem!
     private let stateLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -152,6 +164,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     init(settings: Settings) {
         self.settings = settings
         api = BrainApi(settings: settings)
+        speaker = Speaker(voiceNames: settings.voiceNames)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -173,7 +186,11 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
         hintLine.title = "Hold \(settings.hotkey.label) and speak"
 
-        speaker.onSentence = { [weak self] sentence in self?.show(.speaking, "Speaking…", detail: sentence) }
+        speaker.onSentence = { [weak self] sentence in
+            guard let self else { return }
+            if let log = self.turnTimer?.sentence() { self.report(log, engine: self.turnTimer?.engine) }
+            self.show(.speaking, "Speaking…", detail: sentence)
+        }
         speaker.onDone = { [weak self] in self?.finished() }
 
         if settings.token == nil {
@@ -187,6 +204,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             setMenu(.idle, "Ready")
             if wakeEnabled { startWake() }
         }
+        // Same for speech recognition, which the hotkey now uses while you talk.
+        if settings.recognition == .apple { SFSpeechRecognizer.requestAuthorization { _ in } }
         // Ask for the microphone at launch, so the prompt does not appear mid-sentence.
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
@@ -197,6 +216,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
     /// Quitting while the hotkey is held: the recording was never sent, so it is deleted rather than left in the temp folder.
     func applicationWillTerminate(_ notification: Notification) {
+        dictation?.cancel()
         recorder?.stop()
         recorder = nil
         discardRecording(recordingURL)
@@ -226,8 +246,16 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         show(.problem, "The microphone is switched off", detail: "Allow Push to Talk in System Settings > Privacy & Security > Microphone.", stayFor: 8)
     }
 
+    /// Where the time went for one question: to the helper's log and to the brain's. Step names and milliseconds only.
+    private func report(_ log: StepLog, engine: String?) {
+        NSLog("voice timings (mac, %@): %@", engine ?? "unknown", log.line)
+        let steps = log.json
+        Task { await api.timings(steps, engine: engine) }
+    }
+
     /// The answer has been spoken (or there was nothing to say): back to idle.
     private func finished() {
+        if let log = turnTimer?.ended() { report(log, engine: turnTimer?.engine) }
         setMenu(.idle, "Ready")
         hud?.hide(after: 1.2)
         wake?.resume()
@@ -379,6 +407,11 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         recorder = made
         recordingURL = url
         recordingStarted = Date()
+        // Apple's recogniser listens while you talk, so the text is ready when the key is let go. Whisper is the backup.
+        if settings.recognition == .apple {
+            let live = LiveDictation()
+            dictation = live.start() ? live : nil
+        }
         show(.recording, "Listening…", detail: "Let go of \(settings.hotkey.label) when you are done.")
         meter = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
             guard let self, let recorder = self.recorder else { return }
@@ -399,7 +432,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         recordingStarted = nil
         play("Pop")
         let length = Date().timeIntervalSince(started)
+        let live = dictation
+        dictation = nil
         guard length >= shortestRecording, let audio = try? Data(contentsOf: url) else {
+            live?.cancel()
             try? FileManager.default.removeItem(at: url)
             show(.idle, "Too short", detail: "Hold \(settings.hotkey.label) while you speak.", stayFor: 2.5)
             setMenu(.idle, "Ready")
@@ -408,17 +444,46 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         }
         // The recording is private. It is sent to the brain on this Mac and deleted here straight away.
         try? FileManager.default.removeItem(at: url)
-        work = Task { @MainActor in await self.ask(audio, afterWake: false) }
+        work = Task { @MainActor in
+            var recognised: Heard?
+            var recognitionSeconds: TimeInterval = 0
+            if let live {
+                let began = ProcessInfo.processInfo.systemUptime
+                recognised = await live.finish()
+                recognitionSeconds = ProcessInfo.processInfo.systemUptime - began
+            }
+            // A new press during the wait took over: this question is dropped, and its timer must not replace the new one.
+            if Task.isCancelled { return }
+            await self.ask(audio, afterWake: false, recordSeconds: length, recognised: recognised, recognitionSeconds: recognitionSeconds)
+        }
     }
 
     // ── Ask, answer, speak ────────────────────────────────────────────────────
 
     @MainActor
-    private func ask(_ audio: Data, afterWake: Bool) async {
+    private func ask(_ audio: Data, afterWake: Bool, recordSeconds: TimeInterval? = nil, recognised: Heard? = nil, recognitionSeconds: TimeInterval = 0) async {
         do {
             show(.working, "Transcribing…")
-            let transcript = try await api.transcribe(audio)
+            var log = StepLog()
+            if let recordSeconds { log.add("record", seconds: recordSeconds) }
+            let uptime = { ProcessInfo.processInfo.systemUptime }
+            var spoken: String?
+            var engine = "whisper"
+            if let recognised {
+                spoken = recognised.text
+                engine = "apple"
+                log.add("apple", seconds: recognitionSeconds)
+            }
+            // A wake-started question always goes to Whisper: Apple's recogniser woke it, and Whisper is the independent second check of the phrase.
+            if spoken == nil {
+                let whisperStarted = uptime()
+                spoken = try await api.transcribe(audio)
+                log.add("whisper", seconds: uptime() - whisperStarted)
+            }
+            let transcript = spoken ?? ""
             try Task.checkCancellation()
+            let timer = TurnTimer(log: log, engine: engine)
+            turnTimer = timer
             let heard: String
             if afterWake {
                 // A wake-started recording begins a little before the phrase. Only what follows the phrase is sent;
@@ -438,11 +503,13 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             show(.working, "Thinking…", detail: "You: \(heard)")
 
             speaker.begin()
+            timer.chatStarted()
             let turn = work
             let outcome = try await api.chat(heard, conversationId: conversations.id(afterWake: afterWake), gate: AnswerGate(afterWake: afterWake, allowlist: settings.wakeTools)) { [weak self] text in
                 // Streamed pieces arrive off the main thread. Each whole sentence is spoken as soon as it is written.
                 DispatchQueue.main.async {
                     guard let self, self.work == turn else { return }
+                    timer.token()
                     self.speaker.add(text)
                 }
             }
@@ -575,6 +642,12 @@ func value(after flag: String) -> String? {
 }
 if arguments.contains("--self-test") { exit(runSelfTest() ? 0 : 1) }
 if arguments.contains("--demo") { runDemo() }
+if arguments.contains("--recognisers") {
+    // For `pnpm doctor`: one line per language, "ok" or "missing", on-device only. Needs no permission and no microphone.
+    let missing = missingOnDeviceLocales()
+    for locale in dictationLocales { print("\(locale) \(missing.contains(locale) ? "missing" : "ok")") }
+    exit(0)
+}
 if arguments.contains("--wake-test") {
     guard let audioPath = value(after: "--wake-test") else {
         print("usage: push-to-talk --wake-test clip.m4a [--out result.txt] [--question question.m4a]")

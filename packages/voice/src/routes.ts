@@ -1,8 +1,9 @@
-import type { Caller } from "@assistant/mcp-server";
+import type { Caller, Logger } from "@assistant/mcp-server";
 import { z } from "zod";
 import type { VoiceConfig } from "./config.js";
 import { LanguageSchema } from "./language.js";
 import type { Synthesizer } from "./speak.js";
+import { StepTimer, TimingsRequestSchema, logTimings } from "./timing.js";
 import { MAX_AUDIO_BYTES, VoiceError, type Transcriber } from "./transcribe.js";
 
 /** A route is a method, a path under /v1/voice and a handler on web-standard types, so nothing here depends on the brain's web framework. */
@@ -57,7 +58,7 @@ export interface VoiceEngines {
   speak: Synthesizer;
 }
 
-export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: VoiceEngines): VoiceRoute[] {
+export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: VoiceEngines, log?: Pick<Logger, "info">): VoiceRoute[] {
   /** The one place VOICE_ACCESS is checked, for both endpoints. */
   const allowed = (caller: Caller) => config.access === "admin" || caller.role === "owner";
   const guard = (handler: (request: Request) => Promise<Response>) => async (request: Request, caller: Caller) => {
@@ -85,7 +86,10 @@ export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: 
         const hintParam = new URL(request.url).searchParams.get("language");
         const hint = hintParam === null ? undefined : LanguageSchema.safeParse(hintParam);
         if (hint && !hint.success) return json(422, "unsupported_language", "language must be en, ar or tr.");
-        return Response.json(TranscribeResponseSchema.parse(await engines.transcribe(audio, hint?.data)));
+        const timer = new StepTimer();
+        const transcript = await timer.time("total", () => engines.transcribe(audio, hint?.data, timer));
+        logTimings(log, "phone transcribe", timer.steps());
+        return Response.json(TranscribeResponseSchema.parse(transcript));
       }),
     },
     {
@@ -94,8 +98,21 @@ export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: 
       handle: guard(async (request) => {
         const parsed = SpeakRequestSchema.safeParse(await request.json().catch(() => undefined));
         if (!parsed.success) return json(400, "invalid_request", z.prettifyError(parsed.error));
-        const speech = await engines.speak(parsed.data.text, parsed.data.language);
+        const timer = new StepTimer();
+        const speech = await timer.time("total", () => engines.speak(parsed.data.text, parsed.data.language, timer));
+        logTimings(log, "phone speak", timer.steps());
         return new Response(Buffer.from(speech.audio), { headers: { "content-type": "audio/mp4", "x-voice-language": speech.language } });
+      }),
+    },
+    {
+      // The Mac helper and live voice report where a question's time went. Step names and numbers only.
+      method: "POST",
+      path: "/v1/voice/timings",
+      handle: guard(async (request) => {
+        const parsed = TimingsRequestSchema.safeParse(await request.json().catch(() => undefined));
+        if (!parsed.success) return json(400, "invalid_request", z.prettifyError(parsed.error));
+        logTimings(log, parsed.data.source, parsed.data.steps, parsed.data.engine ? { engine: parsed.data.engine } : {});
+        return Response.json({ ok: true });
       }),
     },
   ];

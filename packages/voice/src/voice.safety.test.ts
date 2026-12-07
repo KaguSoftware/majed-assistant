@@ -80,7 +80,7 @@ describe("upload size", () => {
 });
 
 describe("ffmpeg input", () => {
-  const config: VoiceConfig = { access: "owner", whisperCli: "whisper-cli", ffmpeg: "ffmpeg", model: "/m/model.bin" };
+  const config: VoiceConfig = { access: "owner", whisperCli: "whisper-cli", ffmpeg: "ffmpeg", model: "/m/model.bin", whisperServer: "whisper-server", voices: { en: "Samantha", ar: "Majed", tr: "Yelda" } };
 
   it("transcriber: ffmpeg may only open the uploaded file, as m4a/mp4, webm or wav, never a playlist or a network stream", async () => {
     const calls: { command: string; args: readonly string[] }[] = [];

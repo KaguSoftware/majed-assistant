@@ -5,22 +5,29 @@ import { createVoiceRoutes } from "./routes.js";
 import { systemRun } from "./run.js";
 import { createSynthesizer } from "./speak.js";
 import { createTranscriber } from "./transcribe.js";
+import { createWhisperServer } from "./whisper-server.js";
 
 export * from "./config.js";
 export * from "./language.js";
 export * from "./routes.js";
 export * from "./speak.js";
 export * from "./transcribe.js";
+export * from "./timing.js";
+export * from "./voices.js";
+export { createWhisperServer, type WhisperEngine } from "./whisper-server.js";
 export { createDoctorChecks } from "./doctor.js";
 export { systemRun, type Run } from "./run.js";
 
 /** Voice has no tools for Qwen to call. Its endpoints are the routes below, and its checks show up in `pnpm run doctor`. */
 export const createToolPackage: ToolPackageFactory = (host) => {
   const config = loadVoiceConfig(host);
+  // Started on the first question (not now), then kept loaded. Stopped with the brain.
+  const whisper = createWhisperServer(config.whisperServer, config.model);
+  process.once("exit", () => whisper.close());
   return {
     name: "voice",
     tools: [],
     doctor: createDoctorChecks(config, systemRun),
-    routes: createVoiceRoutes(config, { transcribe: createTranscriber(config, systemRun), speak: createSynthesizer(config, systemRun) }),
+    routes: createVoiceRoutes(config, { transcribe: createTranscriber(config, systemRun, whisper), speak: createSynthesizer(config, systemRun) }, host.log),
   };
 };

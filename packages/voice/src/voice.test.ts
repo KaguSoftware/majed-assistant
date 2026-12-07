@@ -10,7 +10,7 @@ import type { Run } from "./run.js";
 import { createSynthesizer } from "./speak.js";
 import { createTranscriber, VoiceError } from "./transcribe.js";
 
-const config: VoiceConfig = { access: "admin", whisperCli: "whisper-cli", ffmpeg: "ffmpeg", model: "/m/model.bin" };
+const config: VoiceConfig = { access: "admin", whisperCli: "whisper-cli", ffmpeg: "ffmpeg", model: "/m/model.bin", whisperServer: "whisper-server", voices: { en: "Samantha", ar: "Majed", tr: "Yelda" } };
 const owner = { userId: "u1", role: "owner" } as const;
 const admin = { userId: "u2", role: "admin" } as const;
 
@@ -73,12 +73,20 @@ describe("transcriber", () => {
   });
 });
 
+const SAY_LIST = [
+  "Samantha            en_US    # Hello, my name is Samantha.",
+  "Majed               ar_001   # مرحبا، اسمي ماجد.",
+  "Yelda               tr_TR    # Merhaba, benim adım Yelda.",
+  "",
+].join("\n");
+
 describe("synthesizer", () => {
   const speakFake = () => {
     const calls: { command: string; args: readonly string[]; stdin?: string | undefined }[] = [];
     const run: Run = async (command, args, options) => {
       calls.push({ command, args, stdin: options?.stdin });
       if (command === "ffmpeg") await writeFile(args.at(-1) as string, new Uint8Array([9, 9]));
+      if (command === "say" && args[1] === "?") return { stdout: SAY_LIST, stderr: "" };
       return { stdout: "", stderr: "" };
     };
     return { run, calls };
@@ -87,14 +95,15 @@ describe("synthesizer", () => {
     for (const [text, voice] of [["مرحبا بك", "Majed"], ["Günaydın, nasılsın", "Yelda"], ["Good morning", "Samantha"]] as const) {
       const { run, calls } = speakFake();
       await createSynthesizer(config, run)(text);
-      expect(calls[0]?.args[1]).toBe(voice);
+      expect(calls.find((c) => c.args.includes("-o"))?.args[1]).toBe(voice);
     }
   });
   it("synthesizer: sends the reply text on stdin, never as an argument", async () => {
     const { run, calls } = speakFake();
     await createSynthesizer(config, run)("-v Zarvox; rm -rf");
-    expect(calls[0]?.stdin).toBe("-v Zarvox; rm -rf");
-    expect(calls[0]?.args.join(" ")).not.toContain("Zarvox");
+    const render = calls.find((c) => c.args.includes("-o"));
+    expect(render?.stdin).toBe("-v Zarvox; rm -rf");
+    expect(render?.args.join(" ")).not.toContain("Zarvox");
   });
 });
 
@@ -148,9 +157,9 @@ describe("doctor", () => {
     expect(await whisper!.run()).toMatchObject({ status: "fail", fix: "run: brew install whisper-cpp" });
   });
   it("doctor: reports a missing voice by name", async () => {
-    const run: Run = async () => ({ stdout: "Samantha en_US\nMajed ar_001\n", stderr: "" });
+    const run: Run = async () => ({ stdout: "Samantha            en_US    # Hi\nMajed               ar_001   # Hi\n", stderr: "" });
     const voices = createDoctorChecks(config, run).find((c) => c.name === "macos voices")!;
-    expect(await voices.run()).toMatchObject({ status: "fail", detail: "missing voice: Yelda" });
+    expect(await voices.run()).toMatchObject({ status: "fail", detail: "not downloaded: Yelda" });
   });
   it("doctor: a helper that is not built fails with the build command as the fix", async () => {
     const run: Run = async () => { throw Object.assign(new Error("nope"), { code: "ENOENT" }); };
@@ -176,6 +185,6 @@ describe("voice package", () => {
   it("voice package: its routes pass the brain's route path rules", async () => {
     const pkg = await createToolPackage(host);
     expect(packageRouteProblems(pkg)).toEqual([]);
-    expect(pkg.routes?.map((r) => r.path)).toEqual(["/v1/voice/transcribe", "/v1/voice/speak"]);
+    expect(pkg.routes?.map((r) => r.path)).toEqual(["/v1/voice/transcribe", "/v1/voice/speak", "/v1/voice/timings"]);
   });
 });

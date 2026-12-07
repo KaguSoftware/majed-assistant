@@ -51,6 +51,9 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 | `VOICE_WAKE_PHRASE` | `hey bro` | The wake phrase. "Hey bro" is everyday speech, so it can wake by accident; set something rarer (such as `hey kagu`) if it does. |
 | `VOICE_HUD` | `on` | The floating status panel. `off` leaves only the menu bar icon. |
 | `VOICE_SOUNDS` | `on` | The short sounds when listening starts and stops. `off` silences them. |
+| `VOICE_EN`, `VOICE_AR`, `VOICE_TR` | `Jamie`, `Majed`, `Yelda` | The voice for each language, for the Mac helper and the phone path (the brain reads the same settings). The Premium version of the voice is used if downloaded, then Enhanced, then compact; a voice that is not installed at all falls back to Samantha (English) or the system voice. A full voice identifier also works. `pnpm doctor` warns when a Premium version is missing. |
+| `VOICE_RECOGNITION` | `apple` | `apple` recognises the question on this Mac with Apple's on-device recogniser (never Apple's servers) while you talk, with Whisper as the backup, but only when English, Arabic and Turkish all have an on-device recogniser (`pnpm doctor` says which are missing); otherwise Whisper handles every question; `whisper` skips Apple's. |
+| `WHISPER_SERVER` | `whisper-server` | whisper.cpp's server, started on the first backup question and kept running so the model stays loaded. If it is missing, `whisper-cli` is used as before. |
 | `VOICE_ACCESS` | `owner` | Who may use the voice endpoints: `owner` (only me) or `admin` (every Kagu OS admin, same as chat). Uploads are run through ffmpeg on this Mac, so it stays `owner` unless there is a reason. |
 
 Checks that need no microphone:

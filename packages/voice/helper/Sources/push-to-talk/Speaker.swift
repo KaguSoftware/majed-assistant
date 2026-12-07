@@ -1,8 +1,8 @@
 import AVFoundation
 
-/// Reads the answer aloud on this Mac with the built-in voices, sentence by sentence as it is written,
-/// so speaking starts before the answer is finished. Samantha for English, Majed for Arabic, Yelda for
-/// Turkish: the same three voices the brain uses for the phone.
+/// Reads the answer aloud on this Mac, sentence by sentence as it is written, so speaking starts before the
+/// answer is finished. The voices are VOICE_EN, VOICE_AR and VOICE_TR (Jamie, Majed and Yelda by default), the
+/// same settings the brain uses for the phone, and the Premium version of each is used when it is downloaded.
 final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private var buffer = SentenceBuffer()
@@ -13,22 +13,25 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     var onDone: (() -> Void)?
     private(set) var spokeAnything = false
 
-    private static let voices: [String: (name: String, locale: String)] = [
-        "en": ("Samantha", "en-US"),
-        "ar": ("Majed", "ar-001"),
-        "tr": ("Yelda", "tr-TR"),
-    ]
+    private let voiceNames: [String: String]
 
-    override init() {
+    init(voiceNames: [String: String] = defaultVoiceNames) {
+        self.voiceNames = voiceNames
         super.init()
         synthesizer.delegate = self
     }
 
+    /// The chosen voice for a language: Premium if it is downloaded, then Enhanced, then compact. If the voice is not
+    /// installed at all, the language's fallback voice; if that is missing too, the system voice for the language.
     private func voice(for language: String) -> AVSpeechSynthesisVoice? {
-        let wanted = Speaker.voices[language] ?? Speaker.voices["en"]!
-        let prefix = String(wanted.locale.prefix(2))
+        let locale = voiceLocales[language] ?? "en-US"
+        let prefix = String(locale.prefix(2))
         let installed = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix(prefix) }
-        return installed.first { $0.name.hasPrefix(wanted.name) } ?? AVSpeechSynthesisVoice(language: wanted.locale) ?? installed.first
+        let candidates = installed.map { VoiceCandidate(identifier: $0.identifier, name: $0.name, quality: $0.quality.rawValue) }
+        if let chosen = chooseVoice(candidates, language: language, names: voiceNames) {
+            return AVSpeechSynthesisVoice(identifier: chosen.identifier)
+        }
+        return AVSpeechSynthesisVoice(language: locale) ?? installed.first
     }
 
     /// Starts a new answer. Anything still being spoken is cut off.

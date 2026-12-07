@@ -5,6 +5,8 @@ import { z } from "zod";
 import type { VoiceConfig } from "./config.js";
 import { LanguageSchema, type Language } from "./language.js";
 import type { Run } from "./run.js";
+import { StepTimer } from "./timing.js";
+import type { WhisperEngine } from "./whisper-server.js";
 
 export const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 export const MAX_AUDIO_SECONDS = 120;
@@ -38,11 +40,14 @@ export interface Transcript {
   durationMs: number;
 }
 
-export type Transcriber = (audio: Uint8Array, hint?: Language) => Promise<Transcript>;
+export type Transcriber = (audio: Uint8Array, hint?: Language, timer?: StepTimer) => Promise<Transcript>;
 
-/** whisper.cpp on the Metal GPU. ffmpeg first turns any upload into the 16 kHz mono WAV it needs. */
-export function createTranscriber(config: VoiceConfig, run: Run): Transcriber {
-  return async (audio, hint) => {
+/**
+ * whisper.cpp on the Metal GPU. ffmpeg first turns any upload into the 16 kHz mono WAV it needs. With an `engine`
+ * (whisper-server) the model stays loaded between questions; if it cannot run, the command line is used instead.
+ */
+export function createTranscriber(config: VoiceConfig, run: Run, engine?: WhisperEngine): Transcriber {
+  return async (audio, hint, timer = new StepTimer()) => {
     if (audio.byteLength === 0) throw new VoiceError("bad_audio", "The audio is empty.");
     const dir = await mkdtemp(join(tmpdir(), "voice-in-"));
     try {
@@ -50,27 +55,47 @@ export function createTranscriber(config: VoiceConfig, run: Run): Transcriber {
       const wav = join(dir, "in.wav");
       await writeFile(input, audio);
       try {
-        await run(config.ffmpeg, ["-v", "error", "-y", ...FFMPEG_INPUT_LIMITS, "-i", input, "-t", String(MAX_AUDIO_SECONDS + 1), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav]);
+        await timer.time("convert", () => run(config.ffmpeg, ["-v", "error", "-y", ...FFMPEG_INPUT_LIMITS, "-i", input, "-t", String(MAX_AUDIO_SECONDS + 1), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav]));
       } catch {
         throw new VoiceError("bad_audio", "That audio could not be read.");
       }
       if ((await stat(wav)).size > MAX_WAV_BYTES) throw new VoiceError("too_long", `Audio is longer than ${MAX_AUDIO_SECONDS} seconds.`);
-      const base = join(dir, "out");
-      try {
-        await run(config.whisperCli, ["-m", config.model, "-f", wav, "-l", hint ?? "auto", "-oj", "-of", base, "-np"]);
-      } catch {
-        throw new VoiceError("engine_failed", "Whisper failed to run.");
-      }
-      const parsed = WhisperJsonSchema.safeParse(JSON.parse(await readFile(`${base}.json`, "utf8")));
-      if (!parsed.success) throw new VoiceError("engine_failed", "Whisper returned something unexpected.");
-      const language = LanguageSchema.safeParse(parsed.data.result.language);
-      if (!language.success) throw new VoiceError("unsupported_language", `Detected language "${parsed.data.result.language}" is not English, Arabic or Turkish.`);
-      const text = parsed.data.transcription.map((s) => s.text).join(" ").replace(/\s+/g, " ").trim();
+      const heard = await timer.time("whisper", () => runWhisper(config, run, engine, wav, join(dir, "out"), hint));
+      const language = LanguageSchema.safeParse(heard.language);
+      if (!language.success) throw new VoiceError("unsupported_language", `Detected language "${heard.language}" is not English, Arabic or Turkish.`);
+      const text = heard.text.replace(/\s+/g, " ").trim();
       if (!text) throw new VoiceError("no_speech", "No speech was found.");
-      const durationMs = parsed.data.transcription.at(-1)?.offsets?.to ?? 0;
-      return { text, language: language.data, durationMs };
+      return { text, language: language.data, durationMs: heard.durationMs };
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  };
+}
+
+interface Heard {
+  language: string;
+  text: string;
+  durationMs: number;
+}
+
+async function runWhisper(config: VoiceConfig, run: Run, engine: WhisperEngine | undefined, wav: string, base: string, hint: Language | undefined): Promise<Heard> {
+  if (engine) {
+    try {
+      return await engine.infer(wav, hint ?? "auto");
+    } catch {
+      // The server is not installed or would not start: use a fresh whisper-cli process, as before.
+    }
+  }
+  try {
+    await run(config.whisperCli, ["-m", config.model, "-f", wav, "-l", hint ?? "auto", "-oj", "-of", base, "-np"]);
+  } catch {
+    throw new VoiceError("engine_failed", "Whisper failed to run.");
+  }
+  const parsed = WhisperJsonSchema.safeParse(JSON.parse(await readFile(`${base}.json`, "utf8")));
+  if (!parsed.success) throw new VoiceError("engine_failed", "Whisper returned something unexpected.");
+  return {
+    language: parsed.data.result.language,
+    text: parsed.data.transcription.map((s) => s.text).join(" "),
+    durationMs: parsed.data.transcription.at(-1)?.offsets?.to ?? 0,
   };
 }

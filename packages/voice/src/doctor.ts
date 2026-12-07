@@ -1,12 +1,33 @@
 import type { DoctorCheck, DoctorResult } from "@assistant/mcp-server";
 import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import type { VoiceConfig } from "./config.js";
-import { VOICES } from "./language.js";
+import { LanguageSchema } from "./language.js";
+import { baseVoiceName, parseSayVoices, resolveVoice } from "./voices.js";
 import type { Run } from "./run.js";
 
 const ok = (detail: string): DoctorResult => ({ status: "ok", detail });
+const warn = (detail: string, fix: string): DoctorResult => ({ status: "skip", detail: `WARNING: ${detail}`, fix });
+const MANAGE_VOICES = "System Settings > Accessibility > Spoken Content > System voice > Manage Voices";
 const fail = (detail: string, fix: string): DoctorResult => ({ status: "fail", detail, fix });
+
+const RECOGNISER_LANGUAGES = ["en-US", "ar-SA", "tr-TR"] as const;
+const RecogniserLineSchema = z.string().regex(/^(en-US|ar-SA|tr-TR) (ok|missing)$/);
+
+/** The helper's `--recognisers` output: exactly one valid line for each of the three languages, or undefined. */
+export function parseRecognisers(stdout: string): Record<(typeof RECOGNISER_LANGUAGES)[number], "ok" | "missing"> | undefined {
+  const lines = stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const found = new Map<string, string>();
+  for (const line of lines) {
+    if (!RecogniserLineSchema.safeParse(line).success) return undefined;
+    const [language, state] = line.split(" ") as [string, string];
+    if (found.has(language)) return undefined;
+    found.set(language, state);
+  }
+  if (found.size !== RECOGNISER_LANGUAGES.length) return undefined;
+  return Object.fromEntries(RECOGNISER_LANGUAGES.map((language) => [language, found.get(language)])) as Record<(typeof RECOGNISER_LANGUAGES)[number], "ok" | "missing">;
+}
 
 /** Where helper/build.sh puts the push-to-talk menu bar helper. */
 export const HELPER_BINARY = fileURLToPath(new URL("../helper/.build/PushToTalk.app/Contents/MacOS/push-to-talk", import.meta.url));
@@ -57,15 +78,57 @@ export function createDoctorChecks(config: VoiceConfig, run: Run, helperBinary: 
     {
       name: "macos voices",
       async run() {
+        let stdout: string;
         try {
-          const { stdout } = await run("say", ["-v", "?"], { timeoutMs: 10_000 });
-          const missing = Object.values(VOICES).filter((name) => !new RegExp(`^${name}\\s`, "m").test(stdout));
-          return missing.length === 0
-            ? ok(`${Object.values(VOICES).join(", ")} installed`)
-            : fail(`missing voice: ${missing.join(", ")}`, "System Settings > Accessibility > Spoken Content > System Voice > Manage Voices");
+          stdout = (await run("say", ["-v", "?"], { timeoutMs: 10_000 })).stdout;
         } catch {
           return fail("the say command failed", "this runs on macOS only");
         }
+        const installed = parseSayVoices(stdout);
+        const found = LanguageSchema.options.map((language) => ({ language, wanted: config.voices[language], voice: resolveVoice(installed, config.voices[language]) }));
+        const missing = found.filter((entry) => !entry.voice);
+        if (missing.length > 0) {
+          return fail(`not downloaded: ${missing.map((m) => baseVoiceName(m.wanted)).join(", ")}`, MANAGE_VOICES);
+        }
+        const notPremium = found.filter((entry) => entry.voice?.quality !== "premium");
+        if (notPremium.length > 0) {
+          const list = notPremium.map((m) => `${baseVoiceName(m.wanted)} (${m.voice?.quality})`).join(", ");
+          return warn(`Premium voice not downloaded for ${list}; the best installed version is used`, `${MANAGE_VOICES}, or choose another voice with VOICE_EN, VOICE_AR or VOICE_TR`);
+        }
+        return ok(found.map((entry) => entry.voice?.name).join(", ") + " installed");
+      },
+    },
+    {
+      name: "on-device recognition",
+      async run() {
+        const rebuild = "run: packages/voice/helper/build.sh, then quit Push to Talk from the menu bar and open it again";
+        let stdout: string;
+        try {
+          stdout = (await run(helperBinary, ["--recognisers"], { timeoutMs: 10_000 })).stdout;
+        } catch {
+          return warn("on-device recognition was not checked: the Mac helper is not built, or is too old to answer --recognisers", rebuild);
+        }
+        const states = parseRecognisers(stdout);
+        if (!states) return warn("on-device recognition was not checked: the Mac helper gave an unexpected answer, so it needs rebuilding", rebuild);
+        const missing = RECOGNISER_LANGUAGES.filter((language) => states[language] === "missing");
+        if (missing.length === 0) return ok("English, Arabic and Turkish are recognised on this Mac");
+        return warn(
+          `no on-device recognition for ${missing.join(", ")}; every voice question on the Mac goes to Whisper until all three languages are there`,
+          "System Settings > Keyboard > Dictation > Languages: add the missing languages and let them download",
+        );
+      },
+    },
+    {
+      name: "whisper server",
+      async run() {
+        try {
+          await run(config.whisperServer, ["--help"], { timeoutMs: 10_000 });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            return warn("whisper-server not found; the backup recogniser starts a new process for every question", "run: brew install whisper-cpp");
+          }
+        }
+        return ok("whisper-server found; the model stays loaded after the first backup question");
       },
     },
   ];

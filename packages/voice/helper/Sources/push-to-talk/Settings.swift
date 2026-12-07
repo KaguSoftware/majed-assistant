@@ -410,6 +410,10 @@ struct Settings {
     var wakePhrase: String = defaultWakePhrase
     /** The tools a wake-started answer may use and still be spoken. VOICE_WAKE_TOOLS, default web search and web fetch. */
     var wakeTools: [String] = defaultWakeTools
+    /** The voice per language: VOICE_EN, VOICE_AR, VOICE_TR. The Premium version is used if it is downloaded, then Enhanced, then compact. */
+    var voiceNames: [String: String] = defaultVoiceNames
+    /** Apple's on-device recogniser first, Whisper as the backup. VOICE_RECOGNITION=whisper skips Apple's. */
+    var recognition: Recognition = .apple
     var envFile: URL?
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
@@ -434,7 +438,9 @@ struct Settings {
         return Settings(
             token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem,
             sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: optIn("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase,
-            wakeTools: parseWakeTools(value("VOICE_WAKE_TOOLS")), envFile: envFile)
+            wakeTools: parseWakeTools(value("VOICE_WAKE_TOOLS")),
+            voiceNames: ["en": value("VOICE_EN") ?? defaultVoiceNames["en"]!, "ar": value("VOICE_AR") ?? defaultVoiceNames["ar"]!, "tr": value("VOICE_TR") ?? defaultVoiceNames["tr"]!],
+            recognition: Recognition.parse(value("VOICE_RECOGNITION")), envFile: envFile)
     }
 
     /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
@@ -625,6 +631,32 @@ func runSelfTest() -> Bool {
         return !FileManager.default.fileExists(atPath: url.path)
     }())
     check("on-device: Apple's recogniser is only used when it runs on this Mac", onDeviceProblem(available: true, onDevice: false) != nil && onDeviceProblem(available: false, onDevice: true) != nil && onDeviceProblem(available: true, onDevice: true) == nil)
+
+    let jamie = [
+        VoiceCandidate(identifier: "com.apple.voice.compact.en-GB.Jamie", name: "Jamie", quality: 1),
+        VoiceCandidate(identifier: "com.apple.voice.premium.en-GB.Malcolm", name: "Jamie (Premium)", quality: 3),
+        VoiceCandidate(identifier: "com.apple.voice.enhanced.en-GB.Jamie", name: "Jamie (Enhanced)", quality: 2),
+        VoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", quality: 1),
+        VoiceCandidate(identifier: "com.apple.voice.compact.ar-001.Maged", name: "Majed", quality: 1),
+    ]
+    check("voice: Jamie premium wins over enhanced and compact", chooseVoice(jamie, language: "en", names: defaultVoiceNames)?.identifier == "com.apple.voice.premium.en-GB.Malcolm")
+    check("voice: without premium, enhanced wins, then compact", chooseVoice(jamie.filter { $0.quality < 3 }, language: "en", names: defaultVoiceNames)?.quality == 2 && chooseVoice(jamie.filter { $0.quality < 2 }, language: "en", names: defaultVoiceNames)?.quality == 1)
+    check("voice: a missing English voice falls back to Samantha", chooseVoice(jamie.filter { !$0.name.hasPrefix("Jamie") }, language: "en", names: defaultVoiceNames)?.name == "Samantha")
+    check("voice: a full identifier picks exactly that voice", pickVoice(jamie, wanted: "com.apple.voice.compact.en-GB.Jamie")?.quality == 1)
+    check("voice: a name with its quality still finds the best installed version", pickVoice(jamie, wanted: "Jamie (Enhanced)")?.quality == 3)
+    check("voice: Arabic with only the compact voice installed uses it", chooseVoice(jamie, language: "ar", names: defaultVoiceNames)?.name == "Majed")
+    check("voice: nothing installed gives none, so the system voice is used", chooseVoice([], language: "tr", names: defaultVoiceNames) == nil)
+    let voiceEnv = Settings.from(environment: ["VOICE_EN": "Zoe"], file: ["VOICE_TR": "Cem"], envFile: nil)
+    check("settings: VOICE_EN and VOICE_TR override, VOICE_AR keeps its default", voiceEnv.voiceNames == ["en": "Zoe", "ar": "Majed", "tr": "Cem"])
+    check("settings: Apple's recogniser is the default, VOICE_RECOGNITION=whisper turns it off", Settings.from(environment: [:], file: [:], envFile: nil).recognition == .apple && Settings.from(environment: ["VOICE_RECOGNITION": "whisper"], file: [:], envFile: nil).recognition == .whisper)
+    check("recognition: the language with the highest confidence wins", chooseTranscript([Heard(text: "ذهب الولد", confidence: 0.2, locale: "tr-TR"), Heard(text: "what time is it", confidence: 0.9, locale: "en-US")])?.locale == "en-US")
+    check("recognition: empty or low-confidence text goes to Whisper", chooseTranscript([Heard(text: "  ", confidence: 0.9, locale: "en-US")]) == nil && chooseTranscript([Heard(text: "mumble", confidence: 0.2, locale: "en-US")]) == nil && chooseTranscript([]) == nil)
+    check("recognition: a tie is won by the longer text, then the locale, in any order", chooseTranscript([Heard(text: "hi", confidence: 0.8, locale: "tr-TR"), Heard(text: "hello there", confidence: 0.8, locale: "en-US")])?.locale == "en-US" && chooseTranscript([Heard(text: "hello", confidence: 0.8, locale: "tr-TR"), Heard(text: "hello", confidence: 0.8, locale: "ar-SA")])?.locale == "ar-SA" && chooseTranscript([Heard(text: "hello", confidence: 0.8, locale: "ar-SA"), Heard(text: "hello", confidence: 0.8, locale: "tr-TR")])?.locale == "ar-SA")
+    check("recognition: a result with no confidence (a partial result) goes to Whisper", chooseTranscript([Heard(text: "what time is it", confidence: 0, locale: "en-US")]) == nil)
+    var log = StepLog()
+    log.add("record", seconds: 3.2)
+    log.add("apple", seconds: 0.153)
+    check("timings: steps are names and whole milliseconds", log.line == "record 3200ms, apple 153ms" && log.json == ["record": 3200, "apple": 153])
 
     for name in failures { print("FAILED  \(name)") }
     print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")

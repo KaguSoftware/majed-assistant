@@ -2,6 +2,7 @@ import type { HostServices } from "@assistant/mcp-server";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { DEFAULT_VOICES } from "./voices.js";
 
 /** Who may use voice. Only Majed unless VOICE_ACCESS=admin opens it to every Kagu OS admin, since uploads run ffmpeg on this Mac. */
 export const VoiceAccessSchema = z.enum(["admin", "owner"]);
@@ -11,6 +12,10 @@ export const VoiceConfigSchema = z.object({
   whisperCli: z.string().min(1).default("whisper-cli"),
   ffmpeg: z.string().min(1).default("ffmpeg"),
   model: z.string().min(1),
+  /** whisper.cpp's server, kept running so the model stays loaded between questions. The command line is the fallback if it will not start. */
+  whisperServer: z.string().min(1).default("whisper-server"),
+  /** The voice for each language. The Premium version is used if it is downloaded, then Enhanced, then the basic one. */
+  voices: z.object({ en: z.string().min(1), ar: z.string().min(1), tr: z.string().min(1) }),
 });
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
@@ -22,6 +27,8 @@ export function loadVoiceConfig(host: Pick<HostServices, "env" | "dataDir">): Vo
     access: host.env("VOICE_ACCESS") || undefined,
     whisperCli: host.env("WHISPER_CLI") || undefined,
     ffmpeg: host.env("FFMPEG") || undefined,
+    whisperServer: host.env("WHISPER_SERVER") || undefined,
+    voices: { en: host.env("VOICE_EN") || DEFAULT_VOICES.en, ar: host.env("VOICE_AR") || DEFAULT_VOICES.ar, tr: host.env("VOICE_TR") || DEFAULT_VOICES.tr },
     model: host.env("WHISPER_MODEL") || join(host.dataDir ?? join(homedir(), ".assistant"), "models", DEFAULT_MODEL_FILE),
   });
 }
