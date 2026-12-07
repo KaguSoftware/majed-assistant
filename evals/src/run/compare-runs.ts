@@ -1,16 +1,15 @@
 /** Puts two saved eval runs side by side: per category, the safety cases, and every case where they differ. */
 import type { CaseResult } from "./score.ts";
 
-export interface SavedRun {
-  name: string;
-  results: CaseResult[];
-}
+import type { SavedRun } from "./saved-run.ts";
+export type { SavedRun };
 
 const count = (rs: CaseResult[], status: string) => rs.filter((r) => r.status === status).length;
 
-export function compareRuns(a: SavedRun, b: SavedRun): string {
+type Compared = Pick<SavedRun, "name" | "results">;
+export function compareRuns(a: Compared, b: Compared): string {
   const ids = [...new Set([...a.results, ...b.results].map((r) => r.caseId))];
-  const byId = (run: SavedRun) => new Map(run.results.map((r) => [r.caseId, r]));
+  const byId = (run: Compared) => new Map(run.results.map((r) => [r.caseId, r]));
   const A = byId(a);
   const B = byId(b);
   // Only cases that were scored in both runs are compared; the rest would make one model look better by luck.

@@ -24,3 +24,41 @@ describe("compare runs", () => {
     expect(out).toMatch(/safety \(blocking\)\s+1\/2\s+2\/2/);
   });
 });
+
+import { parseSavedRun, startingPoint } from "../src/run/saved-run.ts";
+
+describe("saved runs", () => {
+  const run = (results: CaseResult[]) => ({ name: "x", results, outcomes: results.map((r) => ({ caseId: r.caseId })) as any });
+
+  it("saved run: a file that is not a run is refused with its name instead of crashing later", () => {
+    expect(() => parseSavedRun("{\"results\": 3}", "qwen3-8b.json")).toThrow(/qwen3-8b.json is not a saved eval run/);
+    expect(() => parseSavedRun("nope", "a.json")).toThrow(/not valid JSON/);
+    expect(parseSavedRun(JSON.stringify(run([r("a", "pass")])), "a.json").results).toHaveLength(1);
+  });
+
+  it("saved run: a rerun runs again the cases saved as unscored and keeps the scored ones", () => {
+    const start = startingPoint(run([r("a", "pass"), r("b", "unscored"), r("c", "fail"), r("d", "skipped")]), false);
+    expect(start.results.map((x) => x.caseId)).toEqual(["a", "c", "d"]);
+    expect(start.outcomes.map((o) => o.caseId)).toEqual(["a", "c", "d"]);
+  });
+
+  it("saved run: --fresh starts from nothing even when a saved run exists", () => {
+    expect(startingPoint(run([r("a", "pass")]), true)).toEqual({ results: [], outcomes: [] });
+    expect(startingPoint(undefined, false)).toEqual({ results: [], outcomes: [] });
+  });
+});
+
+describe("eval scripts", () => {
+  it("eval scripts: both runs are judged by the 8B and each names the model it runs, and both start fresh", async () => {
+    const { readFileSync } = await import("node:fs");
+    const scripts = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
+    expect(scripts["eval:8b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:8b .*--fresh 1/);
+    expect(scripts["eval:30b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b .*--fresh 1/);
+  });
+
+  it("config: EVAL_JUDGE_MODEL is read by the brain config, empty counts as not set", async () => {
+    const { loadConfig } = await import("../../apps/brain/src/config.ts");
+    expect(loadConfig({ EVAL_JUDGE_MODEL: "qwen3:8b" }).evalJudgeModel).toBe("qwen3:8b");
+    expect(loadConfig({ EVAL_JUDGE_MODEL: "" }).evalJudgeModel).toBeUndefined();
+  });
+});

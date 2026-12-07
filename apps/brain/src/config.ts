@@ -46,6 +46,9 @@ const EnvSchema = z.object({
   /** Free memory, in GB, the brain wants before it loads Qwen. Default: a guess from the model's size. */
   QWEN_MIN_FREE_GB: optional(z.coerce.number().min(0)),
 
+  /** Evals only: the model that grades answers, fixed so runs on different models compare. Default: the model under test. */
+  EVAL_JUDGE_MODEL: optional(z.string().min(1)),
+
   CLAUDE_BIN: z.string().min(1).default("claude"),
   CLAUDE_MODEL: optional(z.string().min(1)),
   /** Built-in Claude Code tools the assistant's Claude may use, comma-separated. Empty for none. */
@@ -74,6 +77,7 @@ export interface Config {
   qwenNumCtx: number;
   qwenKeepAlive: string;
   qwenMinFreeGb: number | undefined;
+  evalJudgeModel: string | undefined;
   claude: {
     bin: string;
     model: string | undefined;
@@ -105,6 +109,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     qwenNumCtx: e.QWEN_NUM_CTX,
     qwenKeepAlive: e.QWEN_KEEP_ALIVE,
     qwenMinFreeGb: e.QWEN_MIN_FREE_GB,
+    evalJudgeModel: e.EVAL_JUDGE_MODEL,
     claude: {
       bin: e.CLAUDE_BIN,
       model: e.CLAUDE_MODEL,

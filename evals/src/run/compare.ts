@@ -6,7 +6,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { EVALS_DIR } from "../load.ts";
-import { compareRuns, type SavedRun } from "./compare-runs.ts";
+import { compareRuns } from "./compare-runs.ts";
+import { parseSavedRun, type SavedRun } from "./saved-run.ts";
 
 function load(name: string): SavedRun {
   const file = join(EVALS_DIR, "local", "runs", `${name}.json`);
@@ -14,7 +15,7 @@ function load(name: string): SavedRun {
     console.error(`No saved run called ${name}. Run it first (pnpm --filter evals eval:8b or eval:30b).`);
     process.exit(1);
   }
-  return JSON.parse(readFileSync(file, "utf8")) as SavedRun;
+  return parseSavedRun(readFileSync(file, "utf8"), file);
 }
 
 const [first, second] = process.argv.slice(2);

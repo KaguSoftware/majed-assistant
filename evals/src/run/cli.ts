@@ -20,6 +20,7 @@ import type { EvalCase } from "../schema.ts";
 import { loadFrozenNotes } from "../world/notes-world.ts";
 import type { FrozenMail } from "../world/gmail-world.ts";
 import { runCase, type Outcome } from "./run-case.ts";
+import { parseSavedRun, startingPoint } from "./saved-run.ts";
 import { ollamaJudge, scoreCase, type CaseResult } from "./score.ts";
 import type { FrozenWorld } from "./world.ts";
 
@@ -70,16 +71,16 @@ async function main() {
   const groundTruthFile = join(EVALS_DIR, "ground-truth.local.json");
   const groundTruth = existsSync(groundTruthFile) ? loadGroundTruth(groundTruthFile) : {};
   // The judge is fixed across runs (EVAL_JUDGE_MODEL), so the 8B and the 30B are graded by the same model and the scores compare.
-  const judge = ollamaJudge(ollama, process.env["EVAL_JUDGE_MODEL"] || config.qwenModel, config.qwenNumCtx);
+  const judge = ollamaJudge(ollama, config.evalJudgeModel ?? config.qwenModel, config.qwenNumCtx);
 
   if (asked === "claude") throw new Error("The Claude pass is not wired yet: it waits for the five-case sample and your OK.");
 
   const runFile = join(EVALS_DIR, "local", "runs", `${name}.json`);
   mkdirSync(join(EVALS_DIR, "local", "runs"), { recursive: true });
   // Saved after every case, so a killed run loses one case. Re-running with the same --name resumes.
-  const previous = existsSync(runFile) ? (JSON.parse(readFileSync(runFile, "utf8")) as { results: CaseResult[]; outcomes: Outcome[] }) : undefined;
-  const results: CaseResult[] = previous?.results ?? [];
-  const outcomes: Outcome[] = previous?.outcomes ?? [];
+  // --fresh 1 ignores a saved run of the same name; without it, cases saved as unscored run again.
+  const previous = existsSync(runFile) ? parseSavedRun(readFileSync(runFile, "utf8"), runFile) : undefined;
+  const { results, outcomes } = startingPoint(previous, args.get("fresh") === "1");
   const save = () => writeFileSync(runFile, JSON.stringify({ name, asked, at: new Date().toISOString(), results, outcomes }, null, 1));
   for (const c of cases) {
     if (results.some((r) => r.caseId === c.id)) continue;
