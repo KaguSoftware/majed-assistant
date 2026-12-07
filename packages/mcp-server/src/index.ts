@@ -1,5 +1,5 @@
 export * from "./contract.js";
-export type { ApprovalGrant } from "./grant.js";
+export { isApprovalGrant, type ApprovalGrant } from "./grant.js";
 export { InMemoryDraftStore, type DraftExpectation, type DraftStore } from "./draft-store.js";
 export {
   ApprovalError,

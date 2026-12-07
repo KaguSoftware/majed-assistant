@@ -97,4 +97,13 @@ export const SQL = {
     ORDER BY m.Z_PK ASC LIMIT ?`,
 
   maxMessagePk: "SELECT COALESCE(MAX(Z_PK), 0) AS maxPk FROM ZWAMESSAGE",
+
+  /**
+   * After an approved send: my own messages in one chat newer than a message id, to confirm the send
+   * really went into WhatsApp. Params: chat jid, after pk.
+   */
+  outgoingAfter: `SELECT m.Z_PK AS pk, m.ZMESSAGEDATE AS at, m.ZTEXT AS text
+    FROM ZWAMESSAGE m JOIN ZWACHATSESSION c ON c.Z_PK = m.ZCHATSESSION
+    WHERE c.ZCONTACTJID = ? AND m.ZISFROMME = 1 AND m.Z_PK > ?
+    ORDER BY m.Z_PK ASC LIMIT 20`,
 } as const;

@@ -112,7 +112,7 @@ University accounts are run by BAU's IT, and they can block outside apps from re
 
 ## WhatsApp tools
 
-WhatsApp is read-only, and the assistant never sends anything. It drafts a reply, and I send it myself with one tap. (Changed 7 Dec: it will also send from the desktop app after I approve. See Round 2, item 4.)
+The assistant reads WhatsApp, and it sends only after I approve. It sends from my own number by driving the WhatsApp desktop app on my Mac, never through an unofficial library or a linked device (Round 2, item 4). Or it drafts a reply and I press send myself.
 
 How reading works: the WhatsApp desktop app on my Mac keeps its messages in a local SQLite database (ChatStorage.sqlite, under \~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/). The assistant opens that file read-only. It never logs in to WhatsApp or links as a device, so there is no unofficial client and no risk of a ban for breaking WhatsApp's terms.
 
@@ -122,6 +122,16 @@ How reading works: the WhatsApp desktop app on my Mac keeps its messages in a lo
 | whatsapp\_chat: recent messages in one chat or group | Read | Context before I reply |
 | whatsapp\_search: find a message by words, person or date | Read | "What address did Parsa send last week?" |
 | whatsapp\_draft: a reply in my voice | Draft only | Shows the text with an Open in WhatsApp button that pre-fills the chat; I press send |
+| whatsapp\_draft\_send: a message to one person | Write, needs approval | The card shows the chat, the number and the exact text; after I approve, the assistant sends it from WhatsApp desktop and confirms it |
+
+How an approved send works:
+
+0. Sending is off until I set `WHATSAPP_SEND_ENABLED=on`. While it is off, the model is not offered `whatsapp_draft_send` and no send can run.
+1. `whatsapp_draft_send` only returns a draft. It needs the chat's exact name (or its id): a name that is only part of a chat's name, or that could be two people, is refused before a draft exists, and I'm asked which one. Groups and chats stored under a privacy id can't be sent to this way. The card shows the chat, the number, the exact text and when the draft expires.
+2. I approve the draft, within 15 minutes of it being made. The approval covers one send of that exact draft: the chat and the text come from the stored draft, never from anything the model says afterwards. A changed, expired, too old or already used draft is refused.
+3. If WhatsApp's message field already holds text, it stops: it never types over or sends what I was writing. Otherwise it opens the chat with the `whatsapp://send` link, which types the text in. Before pressing anything it checks, through the Accessibility API, that the conversation header beside the message field is WhatsApp's own name for that number (headings elsewhere, like the chat list, never count, and a pane that also holds the chat list or search results is refused), that the field holds exactly the approved text, and that there is one send button beside it. Then it presses send once, within 30 seconds of my approval, checked again right before the press.
+4. It confirms the send in the WhatsApp database: a new outgoing message in that chat, after the send started, with exactly that text.
+5. If anything goes wrong (WhatsApp closed, a missing permission, the wrong chat, different text, no send button, too slow, no confirming message within 10 seconds), it stops and says exactly what happened, including when the text may still be typed in WhatsApp's field. It never retries, never sends twice and never tries another way of sending. Once send may have been pressed, it never says "nothing was sent": it checks the database and reports either sent or "may or may not have gone out".
 
 Rules for WhatsApp:
 
@@ -129,8 +139,11 @@ Rules for WhatsApp:
 - WhatsApp messages go to the local Qwen3 8B model by default. They go to Claude only when I ask for a harder job, because they hold other people's private messages.
 - WhatsApp is not indexed into the long-term RAG memory; it's read live, when asked. A small watcher on my Mac checks every minute for new messages across all my chats. A priority list I keep, such as my girlfriend and key clients, decides what's urgent: a new message from someone on it sends an instant push notification that names the sender ("New WhatsApp from …") without showing the message. Everything else waits for the summary, and the watcher stores nothing. WhatsApp desktop opens at login and stays running, since new messages only reach the Mac while it's open; the assistant warns me if it has been closed.
 - The database layout is not an official API, so a WhatsApp update can change it. The reader keeps its SQL in one file, so a fix touches one place.
+- Sending needs the Accessibility permission for the brain's process (the `node` the brain runs on), granted once, plus the Automation permission to control System Events, which macOS asks for the first time. The Accessibility grant is broad: it covers every program that `node` runs, including my other node services and the programs the brain starts (Claude Code runs, test runs), not only WhatsApp sends. A small dedicated helper that holds the permission alone is the proposed fix; not built yet. The database stays read-only: the assistant never writes to it, and only reads it back to confirm a send.
+- The window isn't an official API either. Every screen step lives in one file (`packages/tools-whatsapp/src/ui.ts`), and `pnpm doctor` warns when WhatsApp desktop isn't installed, the permission is missing, or WhatsApp's window can't be found.
+- The text of a send stays on my Mac: the draft, the result and any error stay in the local SQLite file, and the cloud log only records that a send happened.
 
-Later: once Kagu's WhatsApp Business API access is approved by Meta, the business number connects through the official Cloud API and can send for real, with approval. My personal WhatsApp stays read-only.
+Later: once Kagu's WhatsApp Business API access is approved by Meta, the business number connects through the official Cloud API and can send for real, with approval. My personal WhatsApp keeps sending through the desktop app, after approval.
 
 ## Interface and voice
 
@@ -385,11 +398,11 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | 3, after waves 1 and 2 | Morning summary, Qwen vs Claude comparison on the eval set, tune the "I don't know" fallback | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | Summary arrives each morning; all 60 evals run | In progress |
 | 3, after push-to-talk works | Live conversation: Pipecat or LiveKit Agents, voice activity detection, streaming replies, interrupting, WebRTC from the Kagu OS app | Opus 5.5 | High | I hold a hands-free conversation from my phone and can cut it off mid-sentence | In progress |
 | 4, after about 3 weeks of use | Fine-tune: corrections to training pairs, LoRA on Qwen3 30B-A3B with mlx-lm (was 8B; see Round 2) | Opus 5.5 | High | Tuned model beats base on the eval set without forgetting | Not started |
-| 5, start now (Round 2) | Dates and context: time words resolved by the brain, `since`/`until` on every read tool, the context packet and people directory, "I don't know" in code, answer every question, warning delete cards (Round 2 items 3, 5 and 6) | Opus 5.5 | High | The new date, multi-question and "I don't know" eval cases pass; old unread messages never show up for "today" | In progress |
+| 5, start now (Round 2) | Dates and context: time words resolved by the brain, `since`/`until` on every read tool, the context packet and people directory, "I don't know" in code, answer every question, warning delete cards (Round 2 items 3, 5 and 6) | Opus 5.5 | High | The new date, multi-question and "I don't know" eval cases pass; old unread messages never show up for "today" | Done |
 | 5 | Model switch: Qwen3 30B-A3B with keep-alive, "offload now", memory guard; all 60 evals on 8B and 30B with scores recorded (Round 2 item 6) | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | Scores recorded and the 30B is the default, or the plan says why not | In progress |
-| 5 | Voice speed and sound: step timings, Apple on-device recognition with Whisper as backup, premium voices with a doctor check (Round 2 items 1 and 2) | Sonnet 5.5 | Medium | A Mac voice question shows its timings and is faster than before; answers use the Premium voice | In progress |
-| 6, after the dates and context lane | WhatsApp send through the desktop app after approval (Round 2 item 4) | Opus 5.5 | High | An approved send goes out and is confirmed from the database; nothing sends without approval; injected text never triggers a send | Not started |
-| 6, after the voice lane | Live conversation I can start: launchd services, menu bar start and hotkey, `interrupted` stop reason, then the phone button in Kagu OS (Round 2 item 7) | Opus 5.5 | High | I start a live conversation from the menu bar with no terminal, and from my phone, and cut it off mid-sentence without losing what it said | Not started |
+| 5 | Voice speed and sound: step timings, Apple on-device recognition with Whisper as backup, premium voices with a doctor check (Round 2 items 1 and 2) | Sonnet 5.5 | Medium | A Mac voice question shows its timings and is faster than before; answers use the Premium voice | Done |
+| 6, after the dates and context lane | WhatsApp send through the desktop app after approval (Round 2 item 4) | Opus 5.5 | High | An approved send goes out and is confirmed from the database; nothing sends without approval; injected text never triggers a send | Done |
+| 6, after the voice lane | Live conversation I can start: launchd services, menu bar start and hotkey, `interrupted` stop reason, then the phone button in Kagu OS (Round 2 item 7) | Opus 5.5 | High | I start a live conversation from the menu bar with no terminal, and from my phone, and cut it off mid-sentence without losing what it said | In progress |
 | Any time | Review a lane before merge | Opus 5.5 | High | No open findings | Not started |
 | Any time | Small chores: renames, docs, config | Haiku 5.5 | Low | Done | Not started |
 

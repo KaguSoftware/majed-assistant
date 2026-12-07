@@ -100,6 +100,22 @@ describe("whatsapp reader", () => {
     reader = openWhatsAppReader(fixture.path);
   });
 
+  it("finds a chat by its exact JID, and nothing for a JID WhatsApp does not have", () => {
+    open();
+    expect(reader.chatByJid(PARSA)).toMatchObject({ name: "Parsa", isGroup: false });
+    expect(reader.chatByJid("900000000000@s.whatsapp.net")).toBeUndefined();
+  });
+
+  it("lists only my own messages in one chat after a message id, for confirming a send", () => {
+    open();
+    const last = reader.maxMessageId();
+    fixture.addMessage({ chat: PARSA, text: "incoming, not mine", at: "2026-12-05T09:00:00Z" });
+    fixture.addMessage({ chat: LEYLA, text: "mine, other chat", at: "2026-12-05T09:00:00Z", fromMe: true });
+    const mine = fixture.addMessage({ chat: PARSA, text: "On my way", at: "2026-12-05T09:00:01Z", fromMe: true });
+    expect(reader.outgoingAfter(PARSA, last)).toEqual([{ id: mine, sentAt: "2026-12-05T09:00:01.000Z", text: "On my way" }]);
+    expect(reader.outgoingAfter(PARSA, mine)).toEqual([]);
+  });
+
   it("schema check passes on the fixture and names what is missing when WhatsApp changes the layout", () => {
     open();
     expect(reader.checkSchema()).toEqual({ ok: true });

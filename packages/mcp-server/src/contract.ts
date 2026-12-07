@@ -4,6 +4,8 @@
  * Round 2 (2026-12-07, approved in docs/PLAN.md items 5 and 6): the time window
  * on read tools, `changesExisting` on draft tools, preview warnings and the
  * `needs_clarification` error. All additive; nothing existing changed meaning.
+ * Round 2 (2026-12-07, approved in item 4): `isApprovalGrant`, so an `execute`
+ * that acts on the world can refuse a grant the gateway did not mint. Additive.
  *
  * Two kinds of tool, and only two:
  *   - read tools run freely and return data

@@ -30,6 +30,7 @@ const MessageRow = z.object({
   senderJid: str,
 });
 const AtRow = z.object({ at: num });
+const OutgoingRow = z.object({ pk: z.number(), at: num, text: str });
 const SearchRow = MessageRow.extend({ chatJid: z.string(), chatName: str });
 const IncomingRow = z.object({
   pk: z.number(),
@@ -78,6 +79,12 @@ export interface SearchQuery {
   until?: string | undefined;
   limit: number;
 }
+/** One of my own messages, read back to confirm an approved send. */
+export interface OutgoingMessage {
+  id: number;
+  sentAt: string | null;
+  text: string | null;
+}
 export type SchemaCheck = { ok: true } | { ok: false; problems: string[] };
 /** ISO timestamps. `since` is inclusive, `until` exclusive. */
 export interface TimeWindow {
@@ -94,6 +101,10 @@ export interface WhatsAppReader {
   unreadChats(limit: number, window?: TimeWindow): Chat[];
   /** Chats whose JID is `term` or whose name contains it. At most 6. */
   findChats(term: string): Chat[];
+  /** The chat with exactly this JID, if WhatsApp has it. */
+  chatByJid(chatJid: string): Chat | undefined;
+  /** My own messages in one chat with an id above `afterId`, oldest first. */
+  outgoingAfter(chatJid: string, afterId: number): OutgoingMessage[];
   /** Newest first, only inside the window when one is given. */
   chatMessages(chatJid: string, limit: number, window?: TimeWindow): Message[];
   search(query: SearchQuery): FoundMessage[];
@@ -168,6 +179,12 @@ export function openWhatsAppReader(dbPath: string = DEFAULT_DB_PATH): WhatsAppRe
       const like = likePattern(term);
       return rows(ChatRow, SQL.findChats, term, like, term).map(chat);
     },
+    chatByJid(chatJid) {
+      const found = rows(ChatRow, SQL.chatByJid, chatJid)[0];
+      return found ? chat(found) : undefined;
+    },
+    outgoingAfter: (chatJid, afterId) =>
+      rows(OutgoingRow, SQL.outgoingAfter, chatJid, afterId).map((r) => ({ id: r.pk, sentAt: toIso(r.at), text: r.text })),
     chatMessages: (chatJid, limit, window) => {
       const found = rows(ChatRow, SQL.chatByJid, chatJid)[0];
       if (!found) return [];

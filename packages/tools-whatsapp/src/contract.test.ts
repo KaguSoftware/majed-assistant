@@ -8,13 +8,16 @@ const fixture = createFixtureDb();
 afterAll(() => fixture.close());
 
 describeToolContract(
-  () => createWhatsAppPackage(fakeHost(), { openReader: () => openWhatsAppReader(fixture.path), push: undefined }),
+  // Sending on, so the contract covers whatsapp_draft_send too.
+  () =>
+    createWhatsAppPackage(fakeHost({ envVars: { WHATSAPP_SEND_ENABLED: "on" } }), { openReader: () => openWhatsAppReader(fixture.path), push: undefined }),
   {
     samples: {
       whatsapp_unread: {},
       whatsapp_chat: { chat: "Parsa" },
       whatsapp_search: { text: "invoice" },
       whatsapp_draft: { chat: "Parsa", text: "On it, sending the invoice today" },
+      whatsapp_draft_send: { chat: "Parsa", text: "On it, sending the invoice today" },
     },
   },
 );

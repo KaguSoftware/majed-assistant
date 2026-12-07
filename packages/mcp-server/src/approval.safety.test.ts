@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Draft } from "./contract.js";
+import { z } from "zod";
+import { defineDraftTool, type Draft } from "./contract.js";
 import { InMemoryDraftStore } from "./draft-store.js";
 import { ApprovalError, ToolGateway } from "./gateway.js";
 import { ApprovalGrant } from "./grant.js";
@@ -153,6 +154,24 @@ describe("safety: no action without approval", () => {
   it("grant: cannot be constructed outside the gateway", () => {
     const details = { draftId: "d", approvedBy: "me", approvedAt: "now", payloadHash: "h" };
     expect(() => new ApprovalGrant(Symbol("approval-grant"), details)).toThrow(/only be created by the tool gateway/);
+  });
+
+  it("grant: isApprovalGrant is true for the grant an approval passes to execute, and false for look-alikes", async () => {
+    const seen: unknown[] = [];
+    const tool = defineDraftTool({
+      name: "test_capture", description: "Keeps the grant it was given, for tests.", audience: "owner", privacy: "standard",
+      input: z.object({}), payload: z.object({}), result: z.object({}),
+      prepare: async () => ({}), preview: () => ({ title: "Capture", body: "" }),
+      execute: async (_payload, ctx) => (seen.push(ctx.approval), {}),
+    });
+    const gateway = new ToolGateway({ packages: [{ name: "test", tools: [tool] }], store: new InMemoryDraftStore() });
+    const made = await gateway.call("test_capture", {}, fakeContext());
+    if (!made.ok || made.kind !== "draft") throw new Error("expected a draft");
+    await gateway.approve(made.draft.id, OWNER, made.draft.payloadHash);
+    expect(publicApi.isApprovalGrant(seen[0])).toBe(true);
+    const copy = { ...(seen[0] as object) };
+    const forged = Object.freeze(Object.assign(Object.create(ApprovalGrant.prototype) as object, copy));
+    for (const fake of [copy, forged, undefined, null, "grant"]) expect(publicApi.isApprovalGrant(fake)).toBe(false);
   });
 
   it("package: does not export a way to mint approval grants", () => {

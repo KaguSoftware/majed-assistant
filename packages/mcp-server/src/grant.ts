@@ -4,6 +4,8 @@
  * the constructor refuses anyone without the module-private key.
  */
 const MINT_KEY = Symbol("approval-grant");
+/** Every grant the gateway made. Only the constructor adds to it. */
+const minted = new WeakSet<object>();
 
 export interface GrantDetails {
   readonly draftId: string;
@@ -27,7 +29,16 @@ export class ApprovalGrant implements GrantDetails {
     this.approvedAt = details.approvedAt;
     this.payloadHash = details.payloadHash;
     Object.freeze(this);
+    minted.add(this);
   }
+}
+
+/**
+ * True only for a grant the gateway minted. A tool whose `execute` acts on the
+ * world can check it, so a call that did not come through an approval does nothing.
+ */
+export function isApprovalGrant(value: unknown): value is ApprovalGrant {
+  return typeof value === "object" && value !== null && minted.has(value);
 }
 
 /** Internal to this package. Never re-export. */

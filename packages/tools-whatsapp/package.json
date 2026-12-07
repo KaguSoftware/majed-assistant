@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/send-world.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:safety": "vitest run safety"
+    "test:safety": "vitest run safety",
+    "send:check": "tsx src/send-check.ts"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",
