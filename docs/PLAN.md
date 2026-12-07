@@ -37,7 +37,7 @@ flowchart TB
 
 All tools live in one local MCP server on my Mac: a small Node program built with the free, open-source MCP SDK. The Qwen agent loop and Claude Code both connect to it, so they share the same tools and the same approval gate. Read tools run freely; write tools only return a draft, which acts after I approve it.
 
-**Who answers.** The local Qwen3 8B answers everything by default. Claude only steps in in two cases:
+**Who answers.** The local Qwen3 8B answers everything by default (moving to Qwen3 30B-A3B; see Round 2, item 6). Claude only steps in in two cases:
 
 1. **I say so.** A request that starts with "ask Claude" or "tell Claude" goes to Claude, by text or by voice. Nothing else switches it, so no guessing about when to escalate.
 2. **Coding tasks.** Anything sent as a task in a repo always runs on Claude Code automatically, without my having to say "ask Claude".
@@ -52,7 +52,7 @@ Everything builds on tools I already use at Kagu, so the new learning is the AI 
 | --- | --- | --- |
 | App and chat UI | A panel inside Kagu OS (website on Vercel and the mobile app), Vercel AI SDK; the brain runs as a launchd service on my Mac | My main stack; the AI SDK streams the chat from the brain. Kagu OS's server calls the brain through Tailscale Funnel and a small gate on my Mac that checks a secret key, and forwards my login, so the phone app never meets an extra login screen |
 | Strong model, on request | Claude through Claude Code in headless mode (claude -p) on my own subscription, the same way youtube-majed's worker does it; an API key only as a fallback | Hard reasoning, planning, long drafts. Personal use only. It shares usage limits with my own Claude Code sessions, and I check Anthropic's current terms before building on it |
-| Default model, local | Qwen3 8B through Ollama (qwen3:8b, 4-bit by default, about 5 GB; about 6 GB with context), later with my own LoRA. Backup: Llama 3.1 8B | Strong at tool calling and structured output, handles English, Turkish and Arabic, and leaves plenty of my 36 GB free for Claude Code agents running at the same time |
+| Default model, local | Qwen3 8B through Ollama (qwen3:8b, 4-bit by default, about 5 GB; about 6 GB with context), later with my own LoRA. Backup: Llama 3.1 8B. Moving to Qwen3 30B-A3B (about 18 GB, loaded only while in use); see Round 2, item 6 | Strong at tool calling and structured output, handles English, Turkish and Arabic, and leaves plenty of my 36 GB free for Claude Code agents running at the same time |
 | Database and memory | The existing Kagu OS Supabase project, in an assistant schema: Postgres + pgvector, full-text search | Same hybrid search pattern as TouchPadel |
 | Embeddings | bge-m3 in Ollama, running locally, 1024 dimensions | Open source from BAAI, multilingual (English, Arabic, Turkish) and free; my notes never leave my Mac. Same 1024-dimension column as TouchPadel's embed.ts |
 | Calendar and email | Apple Calendar through EventKit, via a small Swift helper; Gmail API (OAuth) for mail | The assistant runs on my Mac, where my iCloud calendars already are; EventKit reads and creates events after one permission prompt |
@@ -112,7 +112,7 @@ University accounts are run by BAU's IT, and they can block outside apps from re
 
 ## WhatsApp tools
 
-WhatsApp is read-only, and the assistant never sends anything. It drafts a reply, and I send it myself with one tap.
+WhatsApp is read-only, and the assistant never sends anything. It drafts a reply, and I send it myself with one tap. (Changed 7 Dec: it will also send from the desktop app after I approve. See Round 2, item 4.)
 
 How reading works: the WhatsApp desktop app on my Mac keeps its messages in a local SQLite database (ChatStorage.sqlite, under \~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/). The assistant opens that file read-only. It never logs in to WhatsApp or links as a device, so there is no unofficial client and no risk of a ban for breaking WhatsApp's terms.
 
@@ -158,7 +158,7 @@ Three screens to start:
 
 **Live conversation, later.** After push-to-talk works, a hands-free mode where I just talk and it talks back, like a phone call, and I can interrupt it mid-sentence. Same pieces: Whisper, Qwen and the macOS voices, plus streaming and turn-taking from an open-source voice framework (Pipecat or LiveKit Agents). Voice activity detection decides when I've stopped talking, Qwen's answer is spoken sentence by sentence as it streams, and speaking over it stops it. Audio runs over WebRTC between the Kagu OS app and my Mac. Expect about a second or two of delay and a less natural voice than a commercial assistant. "Ask Claude" still works by voice, just slower.
 
-Memory on my 36 GB: Qwen3 8B about 6 GB, bge-m3 about 1 GB and Whisper 1 to 2 GB, about 9 GB in all, which leaves plenty of room for Claude Code.
+Memory on my 36 GB: Qwen3 8B about 6 GB, bge-m3 about 1 GB and Whisper 1 to 2 GB, about 9 GB in all, which leaves plenty of room for Claude Code. With Qwen3 30B-A3B (Round 2), about 18 GB while it's loaded; it unloads a few minutes after the last answer, or on "offload now".
 
 **Urgent alerts are push notifications, free.** No phone calls and no Twilio. Urgent events, such as a message from someone on my priority list, a client emergency or a finished coding task, send a push notification to the Kagu OS app, which already has push tokens. They go only to my own devices' tokens, never to other admins. Everything else goes into the Today summary.
 
@@ -224,13 +224,140 @@ Then the learning loop:
 - **Weeks 1 to 3: just use it.** Log every request, every answer, and every time I edit, rewrite or reject a draft. Rate answers with a thumbs up or down in the chat.
 - **Read the logs every week.** The most common requests show what I actually want it to do; repeated fixes become new prompt rules or new tools.
 - **Corrections become training data.** Each case where I rewrote its answer is a pair: the real input, and the output I wanted.
-- **After a few hundred pairs, fine-tune.** A LoRA on Qwen3 8B with mlx-lm (phase 5) teaches it my voice and habits. Eval questions stay out of the training data.
+- **After a few hundred pairs, fine-tune.** A LoRA on Qwen3 30B-A3B (was 8B) with mlx-lm (phase 5) teaches it my voice and habits. Eval questions stay out of the training data.
 
 Fine-tuning is for style and habits. Facts about my projects and clients stay in RAG, where they can change without retraining.
 
+## Round 2: fixes from real use
+
+December 7, 2026. After using it for real, seven things are wrong or missing. Each one below says what's wrong, why it happens in the code today, and what to build. They become waves 5 and 6 in the build order.
+
+Order matters: the dates, context and "I don't know" fixes (5 and 6) go first. An assistant that still misreads "today" shouldn't get the power to send messages yet, even with approvals.
+
+### 1. Premium voices
+
+**What's wrong:** spoken answers sound like a stock robot voice.
+
+**Why:** `packages/voice/helper/Sources/push-to-talk/Speaker.swift` hard-codes Samantha, Majed and Yelda and takes whichever quality of them is installed, usually the basic one. The brain's `say` path for the phone uses the same three names.
+
+**Build:**
+
+- One voice setting per language (`VOICE_EN`, `VOICE_AR`, `VOICE_TR`), used by both the Mac helper and the phone path.
+- Prefer the Premium version of the chosen voice, then Enhanced, then the basic one.
+- `pnpm doctor` warns when the chosen voice isn't downloaded and says where to get it: System Settings → Accessibility → Spoken Content → System voice → Manage Voices. I download them myself.
+
+### 2. Apple's on-device recognition by default
+
+**What's wrong:** asking by voice on the Mac is slower than typing on my phone.
+
+**Why:** every question is recorded, converted with ffmpeg, written to a file and run through Whisper large-v3-turbo as a fresh process. That's 2 to 3 s before the model even sees it. Live voice measured about 6 s to the first word.
+
+**Build:**
+
+- Time each step first (record, transcribe, first token, first spoken sentence) and log it, so every change shows the seconds it saved.
+- Transcribe with Apple's on-device speech recognition (`SFSpeechRecognizer` with on-device recognition required), streaming while I talk. The text is ready the moment I stop. The wake phrase already uses it, and it's accurate for my voice.
+- Whisper becomes the backup only: when on-device recognition isn't available for the language, or it returns empty or low-confidence text. When Whisper runs, it stays loaded instead of starting a new process every time.
+- Same for live conversation: it uses on-device recognition instead of the brain's Whisper endpoint.
+
+### 3. Answer every question in a message
+
+**What's wrong:** if I ask two things at once, it answers only the last one.
+
+**Why:** Qwen's thinking only switches on for messages over 280 characters (`shouldThink` in `apps/brain/src/router.ts`), and two short spoken questions are almost always under that. The system prompt never says to answer every question.
+
+**Build:**
+
+- A prompt rule: answer every question in the message, in order.
+- The brain spots messages with more than one question and turns thinking on for them.
+- If that isn't enough on the evals, the brain splits the message into separate questions, answers each, and joins the answers.
+- New eval cases with two and three questions in one message.
+
+### 4. WhatsApp sends, after my approval
+
+**What's wrong:** WhatsApp can only draft, and I want it to send.
+
+**Decision:** it sends from my personal number by driving the WhatsApp desktop app on my Mac. No unofficial library and no linking as a new device, which keeps the ban risk the original plan avoided. The official Business API stays for Kagu's business number only, later.
+
+**How a send works:**
+
+1. It drafts the reply. The approval card shows the chat name, the number and the exact text.
+2. I approve. Nothing is sent without that.
+3. It opens the chat in WhatsApp desktop, with the text filled in through the `whatsapp://send` link, and presses send through the Accessibility API.
+4. It checks the WhatsApp database for the new outgoing message and reports success. If WhatsApp is closed, the wrong chat opens, the send button isn't found, or the message doesn't appear within a few seconds, it stops and tells me. It never retries blindly.
+
+**Rules:**
+
+- The tool is `whatsapp_draft_send`, a write tool like any other. It returns a draft; only the approved draft runs.
+- Text from other people's messages can never trigger a send. The injection safety tests cover this tool too.
+- The assistant's process needs the Accessibility permission, granted once on my Mac.
+- A WhatsApp update can break the automation. The UI steps live in one file, like the reader's SQL, and `pnpm doctor` runs a dry check that WhatsApp desktop is open and its window can be found.
+- This replaces "WhatsApp is read-only" in the WhatsApp tools section. Reading stays as it is.
+
+### 5. Real dates: "today" means today
+
+**What's wrong:** "what messages did I get today?" reads every unread message, including weeks-old ones.
+
+**Why:** `whatsapp_unread` has no date filter, and its unread count covers all time. Gmail can filter, but only if Qwen writes `newer_than:` into the query itself. The model is left to do date maths, which an 8B model is bad at.
+
+**Build:**
+
+- **The brain resolves time words.** Before the model sees the message, the brain turns "today", "this morning", "yesterday", "since Monday", "this week" and "last year" into exact start and end times in Europe/Istanbul, and passes them along as a note from the clock. "Today" means since local midnight.
+- **Tools take a time window.** `whatsapp_unread` gets `since` and counts only messages after it. Every tool that reads messages, mail or events accepts `since` and `until`, and the brain fills them in from the resolved window.
+- **Sensible default:** a vague "what's new?" covers the last 24 hours, or the time since I last asked, whichever is shorter. Never everything unread.
+- Eval cases with old unread messages mixed in, which must be left out.
+
+This changes the tool contract in `packages/mcp-server`, which I approve here.
+
+### 6. Understand tasks, and say "I don't know" for real
+
+**What's wrong:** most tasks are only half done. Asked to delete calendar events, it deleted ones from last year. It didn't understand the request, and it didn't say "I don't know" when it should have.
+
+**Why:** the dates come from the model (see 5). "Say I don't know" lives only in the prompt, and a small model ignores it. The model gets no context about who people are or which calendars and accounts I have.
+
+**Build:**
+
+- **Context packet each turn.** The brain gives the model:
+  - today's date and the week ahead
+  - a people directory: each person's names and nicknames, their WhatsApp chat and email, so "my girlfriend" or "Parsa" points to the right chat
+  - my calendars and mail accounts by name
+  - the last few turns of the conversation
+
+  The people directory lives in the assistant schema, and I can edit it in the panel.
+- **"I don't know" in code, not the prompt.** If a read tool returns nothing, or the request could mean more than one thing (two people with the same name, an unclear date, no matching event), the brain makes the model ask me which one before any write tool can run.
+- **Delete cards warn me.** The calendar delete card shows the date range of the events at the top. It marks in red any event that is in the past or more than a year away ("this is from last year"). Same for updates.
+- **A bigger local model.** See below.
+
+**Model change: Qwen3 30B-A3B replaces Qwen3 8B.**
+
+- Only one local model: Qwen3 30B-A3B, a mixture-of-experts model with about 3B parameters active per token, in Ollama at 4-bit, about 18 GB. It's about as fast as the 8B and noticeably better at multi-step tasks, tool use and following instructions. Still all local; nothing goes to Claude unless I say "ask Claude".
+- **Loads only while I use it.** Ollama's `keep_alive` keeps it loaded for a few minutes after each answer, so a back-and-forth stays fast and the memory frees up for Claude Code when I go quiet. The first answer after it unloads takes a few extra seconds to load. Default 5 minutes, set by `QWEN_KEEP_ALIVE`.
+- **"Offload now".** Saying or typing "offload now" or "free up memory" unloads the model at once. The next question loads it back.
+- **Memory guard.** Before loading, the brain checks free memory. If the Mac is stretched by other work, it tells me instead of slowing everything down.
+- **The evals decide.** Run all 60 evals on the 8B and the 30B before switching for good, and record the scores in this plan. The 8B stays installed as the backup.
+- The bigger model doesn't replace the fixes above. Without the dates and context, it still guesses, just more confidently.
+
+### 7. Live conversation I can actually start
+
+**What's wrong:** live conversation was built, but when I tried it, it wasn't there.
+
+**Why:** it only exists as phase A, the Mac test version. It needs three processes started by hand (the LiveKit server, the worker and the page server), then a local page in Chrome. Nothing starts it automatically, it isn't in the Kagu OS app or the menu bar helper, and the phone version isn't built.
+
+**Build:**
+
+- **Starts with the Mac.** The LiveKit server, the worker and the page server run as launchd services, like the brain. `pnpm doctor` reports each one.
+- **One-tap start on the Mac.** A "Start conversation" item in the push-to-talk helper's menu, plus a hotkey. No terminal and no local page. It turns the wake phrase off while a conversation is on.
+- **On my phone.** A live-talk button in the Kagu OS app, over WebRTC through the tailnet. This is the plan's original finish line.
+- **Interrupted answers.** When I cut it off, keep the text already spoken as the answer and store the stop reason `interrupted` instead of `error`, as proposed in `packages/voice-live/README.md`. This changes the brain's API, so the Kagu OS panel must accept `interrupted` too. Approved here.
+
+### Fine-tuning after the model change
+
+The LoRA in phase 5 now goes on Qwen3 30B-A3B. LoRA, not a full fine-tune: a full fine-tune of a 30B model doesn't fit in 36 GB. For narrow jobs like my style, my phrasing and picking the right tool, LoRA comes close to a full fine-tune. 4-bit QLoRA with mlx-lm fits on my Mac, but training is tight and slow, and heavy work can't run at the same time. I'll decide when to run it once there are a few hundred good pairs.
+
+The notes I add with a thumbs up or down are already saved in the local log. They are most useful when they also include the answer I wanted, since that makes a full training pair.
+
 ## Build order
 
-Built on my MacBook in four waves. Everything inside a wave runs in parallel, each lane in its own Claude Code session and git worktree; a wave starts when the one before it is done. Each tool lives in its own package in one monorepo, so parallel lanes don't collide when merging. The build phases below say what each piece contains; this section says when to build it and with which model.
+Built on my MacBook in four waves, plus waves 5 and 6 from Round 2. Everything inside a wave runs in parallel, each lane in its own Claude Code session and git worktree; a wave starts when the one before it is done. Each tool lives in its own package in one monorepo, so parallel lanes don't collide when merging. The build phases below say what each piece contains; this section says when to build it and with which model.
 
 Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at high as the fallback if my plan doesn't include Fable. Opus 5.5 at high for anything touching security and for reviewing each lane before merge. Sonnet 5.5 at medium for the straightforward lanes, since it's faster and lighter on my usage. Haiku 5.5 at low for small chores like renames and docs.
 
@@ -250,7 +377,12 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | 2 | Voice: Whisper, macOS voices, push-to-talk, the Mac hotkey | Sonnet 5.5 | Medium | I ask by voice on my phone and hear the answer | In progress |
 | 3, after waves 1 and 2 | Morning summary, Qwen vs Claude comparison on the eval set, tune the "I don't know" fallback | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | Summary arrives each morning; all 60 evals run | In progress |
 | 3, after push-to-talk works | Live conversation: Pipecat or LiveKit Agents, voice activity detection, streaming replies, interrupting, WebRTC from the Kagu OS app | Opus 5.5 | High | I hold a hands-free conversation from my phone and can cut it off mid-sentence | In progress |
-| 4, after about 3 weeks of use | Fine-tune: corrections to training pairs, LoRA on Qwen3 8B with mlx-lm | Opus 5.5 | High | Tuned model beats base on the eval set without forgetting | Not started |
+| 4, after about 3 weeks of use | Fine-tune: corrections to training pairs, LoRA on Qwen3 30B-A3B with mlx-lm (was 8B; see Round 2) | Opus 5.5 | High | Tuned model beats base on the eval set without forgetting | Not started |
+| 5, start now (Round 2) | Dates and context: time words resolved by the brain, `since`/`until` on every read tool, the context packet and people directory, "I don't know" in code, answer every question, warning delete cards (Round 2 items 3, 5 and 6) | Opus 5.5 | High | The new date, multi-question and "I don't know" eval cases pass; old unread messages never show up for "today" | Not started |
+| 5 | Model switch: Qwen3 30B-A3B with keep-alive, "offload now", memory guard; all 60 evals on 8B and 30B with scores recorded (Round 2 item 6) | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | Scores recorded and the 30B is the default, or the plan says why not | Not started |
+| 5 | Voice speed and sound: step timings, Apple on-device recognition with Whisper as backup, premium voices with a doctor check (Round 2 items 1 and 2) | Sonnet 5.5 | Medium | A Mac voice question shows its timings and is faster than before; answers use the Premium voice | Not started |
+| 6, after the dates and context lane | WhatsApp send through the desktop app after approval (Round 2 item 4) | Opus 5.5 | High | An approved send goes out and is confirmed from the database; nothing sends without approval; injected text never triggers a send | Not started |
+| 6, after the voice lane | Live conversation I can start: launchd services, menu bar start and hotkey, `interrupted` stop reason, then the phone button in Kagu OS (Round 2 item 7) | Opus 5.5 | High | I start a live conversation from the menu bar with no terminal, and from my phone, and cut it off mid-sentence without losing what it said | Not started |
 | Any time | Review a lane before merge | Opus 5.5 | High | No open findings | Not started |
 | Any time | Small chores: renames, docs, config | Haiku 5.5 | Low | Done | Not started |
 
