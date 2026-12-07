@@ -66,7 +66,6 @@ describe("doctor", () => {
       ["local data", "ok"],
       ["system prompt", "ok"],
       ["ollama", "ok"],
-      ["qwen model", "ok"],
       ["qwen memory", "ok"],
       ["qwen keep-alive", "ok"],
       ["claude code", "ok"],
@@ -77,14 +76,27 @@ describe("doctor", () => {
     expect(r["claude code"]?.detail).toBe("2.1.328 (Claude Code), signed in");
   });
 
-  it("doctor: qwen model check fails with the pull command when the 30B is not pulled", async () => {
+  it("doctor: the ollama check fails with the pull command when the 30B is not pulled", async () => {
     const r = await check({}, { QWEN_MODEL: "qwen3:30b-a3b" });
-    expect(r["qwen model"]).toMatchObject({ status: "fail", fix: "run: ollama pull qwen3:30b-a3b" });
+    expect(r["ollama"]).toMatchObject({ status: "fail", fix: "run: ollama pull qwen3:30b-a3b" });
+    expect(r["qwen model"]).toBeUndefined();
   });
 
-  it("doctor: qwen memory check fails for the 30B when only 10 GB is free", async () => {
-    const r = await check({ memoryBytes: async () => 10 * 1024 ** 3 }, { QWEN_MODEL: "qwen3:30b-a3b" });
-    expect(r["qwen memory"]).toMatchObject({ status: "fail", detail: "only 10 GB free, qwen3:30b-a3b needs about 20 GB" });
+  it("doctor: qwen memory check only warns for the 30B when 10 GB is free and it is not loaded", async () => {
+    const r = await check({ memoryBytes: async () => 10 * 1024 ** 3, ollama: fakeOllama([], ["qwen3:30b-a3b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
+    expect(r["qwen memory"]).toMatchObject({ status: "skip", detail: "only 10 GB free, qwen3:30b-a3b needs about 20 GB" });
+  });
+
+  it("doctor: qwen memory check is OK while the 30B is loaded, even with 10 GB free", async () => {
+    const ollama = fakeOllama([], ["qwen3:30b-a3b"]);
+    ollama.loaded.push("qwen3:30b-a3b");
+    const r = await check({ memoryBytes: async () => 10 * 1024 ** 3, ollama }, { QWEN_MODEL: "qwen3:30b-a3b" });
+    expect(r["qwen memory"]).toMatchObject({ status: "ok", detail: "qwen3:30b-a3b is in memory now" });
+  });
+
+  it("doctor: qwen memory check skips when free memory cannot be read", async () => {
+    const r = await check({ memoryBytes: async () => undefined });
+    expect(r["qwen memory"]?.status).toBe("skip");
   });
 
   it("doctor: qwen keep-alive check fails when the 30B would stay loaded for 24 hours", async () => {

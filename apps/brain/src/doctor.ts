@@ -24,7 +24,7 @@ export interface DoctorDeps {
   /** Runs a command and returns its stdout. Replaced in tests. */
   run?: (bin: string, args: string[]) => Promise<string>;
   /** Free memory in bytes. Replaced in tests. */
-  memoryBytes?: () => Promise<number>;
+  memoryBytes?: () => Promise<number | undefined>;
   promptFromFile: boolean;
   nodeVersion?: string;
 }
@@ -136,29 +136,18 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
       },
     },
     {
-      name: "qwen model",
-      async run() {
-        const wanted = config.qwenModel;
-        try {
-          const models = await deps.ollama.listModels();
-          if (!models.some((m) => m === wanted || m === `${wanted}:latest`)) {
-            return fail(`${wanted} is not pulled`, `run: ollama pull ${wanted}`);
-          }
-          const loaded = (await deps.ollama.loadedModels()).some((m) => m === wanted || m === `${wanted}:latest`);
-          return ok(`${wanted} is pulled and ${loaded ? "in memory now" : "not in memory (loads on the next question)"}`);
-        } catch {
-          return fail("could not ask Ollama about its models", "start Ollama");
-        }
-      },
-    },
-    {
       name: "qwen memory",
       async run() {
-        // "Loadable" means the Mac has room for it. The check never loads the model itself.
-        const verdict = judgeMemory(config.qwenModel, await (deps.memoryBytes ?? availableMemoryBytes)(), config.qwenMinFreeGb ?? modelMemoryGb(config.qwenModel));
+        const model = config.qwenModel;
+        // A loaded model's memory is not free any more, so ask first; the check never loads the model itself.
+        const loaded = (await deps.ollama.loadedModels().catch(() => [])).some((m) => m === model || m === `${model}:latest`);
+        if (loaded) return ok(`${model} is in memory now`);
+        const verdict = judgeMemory(model, await (deps.memoryBytes ?? availableMemoryBytes)(), config.qwenMinFreeGb ?? modelMemoryGb(model));
+        if (verdict.freeGb === undefined) return skip("could not read free memory; the model loads without a check");
+        // Low memory is a warning, not a failure: it changes by the minute and the brain checks again before every load.
         return verdict.ok
-          ? ok(`${verdict.freeGb} GB free, ${config.qwenModel} needs about ${verdict.neededGb} GB`)
-          : fail(`only ${verdict.freeGb} GB free, ${config.qwenModel} needs about ${verdict.neededGb} GB`, 'close heavy apps, or say "offload now" if another model is loaded');
+          ? ok(`${verdict.freeGb} GB free, ${model} needs about ${verdict.neededGb} GB`)
+          : skip(`only ${verdict.freeGb} GB free, ${model} needs about ${verdict.neededGb} GB`, "close heavy apps before the next question");
       },
     },
     {

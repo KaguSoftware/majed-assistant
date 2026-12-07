@@ -81,7 +81,11 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     systemPrompt: promptText,
     qwenModel: config.qwenModel,
     qwenNumCtx: config.qwenNumCtx,
-    memoryCheck: async (model) => judgeMemory(model, await availableMemoryBytes(), config.qwenMinFreeGb ?? modelMemoryGb(model)),
+    memoryCheck: async (model) => {
+      const free = await availableMemoryBytes();
+      if (free === undefined) host.log.warn("memory guard: could not read free memory, loading the model anyway");
+      return judgeMemory(model, free, config.qwenMinFreeGb ?? modelMemoryGb(model));
+    },
   });
   return { brain, auth, mcpRuns, cloud, store, host, check };
 }

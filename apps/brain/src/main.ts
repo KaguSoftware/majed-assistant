@@ -5,7 +5,7 @@ import { loadConfig } from "./config.js";
 import { formatDoctor } from "./doctor.js";
 import { loadEnvFile } from "./env.js";
 import { createMcpApp } from "./mcp-http.js";
-import { modelMemoryGb } from "./model-memory.js";
+import { shouldWarmUp } from "./model-memory.js";
 import { createApi } from "./server.js";
 
 const DOCTOR_EVERY_MS = 15 * 60 * 1000;
@@ -32,7 +32,7 @@ process.stderr.write(`${formatDoctor(brain.health?.checks ?? [])}\n`);
 
 // In the background: Qwen reads the prompt and tools once now, so the first question does not wait for it.
 // Not for a big model: it is loaded only while in use, and a warm-up at start would load 18 GB for nothing.
-if (modelMemoryGb(config.qwenModel) < 20) void brain.warmUp().then((ready) => host.log.info(ready ? "qwen: prompt and tools read, ready for the first question" : "qwen: warm-up skipped, Ollama did not answer"));
+if (shouldWarmUp(config.qwenModel)) void brain.warmUp().then((ready) => host.log.info(ready ? "qwen: prompt and tools read, ready for the first question" : "qwen: warm-up skipped, Ollama did not answer"));
 
 const timers = [
   setInterval(() => void doctor().catch(() => {}), DOCTOR_EVERY_MS),

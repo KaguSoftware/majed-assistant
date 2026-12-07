@@ -3,8 +3,8 @@
  * "offload now" command, and the free-memory check before a load.
  */
 import { execFile } from "node:child_process";
-import { freemem } from "node:os";
 import { promisify } from "node:util";
+import { z } from "zod";
 
 const exec = promisify(execFile);
 const GB = 1024 ** 3;
@@ -24,6 +24,19 @@ export function parseKeepAlive(value: string): number | undefined {
   return total;
 }
 
+/**
+ * What goes in the request. Ollama reads a JSON string as a Go duration and answers 400 "missing unit" to "120",
+ * but accepts the number 120 (checked against a running Ollama, 7 Dec 2026). So unit-less values go as numbers.
+ */
+export function keepAliveValue(value: string): string | number {
+  return /^-?\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : value.trim();
+}
+
+/** A model that is loaded only while in use is not read once at start: that would load it for nothing. */
+export function shouldWarmUp(model: string): boolean {
+  return modelMemoryGb(model) < 20;
+}
+
 /** Memory a model needs while loaded, in GB, guessed from its name. The 30B is about 18 GB, plus its context. */
 export function modelMemoryGb(model: string): number {
   const size = /(\d+(?:\.\d+)?)b\b/i.exec(model);
@@ -32,32 +45,48 @@ export function modelMemoryGb(model: string): number {
 }
 
 /**
- * Memory the Mac could give to a new process, in bytes. On macOS that is free, inactive and speculative pages
- * (os.freemem alone leaves out the file cache and reads far too low). Elsewhere it falls back to os.freemem.
+ * Memory the Mac could give to a new process, in bytes: free, inactive and speculative pages from vm_stat
+ * (os.freemem leaves out the file cache and reads far too low, so it is not a fallback). Undefined when it
+ * cannot be read; the caller then lets the load go ahead.
  */
-export async function availableMemoryBytes(): Promise<number> {
-  if (process.platform === "darwin") {
-    try {
-      return parseVmStat((await exec("vm_stat", [], { timeout: 5000 })).stdout);
-    } catch {
-      /* fall through */
-    }
+export async function availableMemoryBytes(): Promise<number | undefined> {
+  if (process.platform !== "darwin") return undefined;
+  try {
+    return parseVmStat((await exec("vm_stat", [], { timeout: 5000 })).stdout);
+  } catch {
+    return undefined;
   }
-  return freemem();
 }
 
+const pagesLine = (output: string, label: string): string | undefined => new RegExp(`Pages ${label}:\\s+(\\d+)`).exec(output)?.[1];
+
+const found = (what: string) => z.string({ message: `vm_stat: no ${what}` }).transform(Number);
+const VmStatSchema = z.object({
+  pageSize: found("page size"),
+  free: found("Pages free line"),
+  inactive: found("Pages inactive line"),
+  speculative: found("Pages speculative line"),
+});
+
 export function parseVmStat(output: string): number {
-  const pageSize = Number(/page size of (\d+) bytes/.exec(output)?.[1]);
-  if (!pageSize) throw new Error("vm_stat: no page size");
-  const pages = (label: string) => Number(new RegExp(`Pages ${label}:\\s+(\\d+)`).exec(output)?.[1] ?? 0);
-  return (pages("free") + pages("inactive") + pages("speculative")) * pageSize;
+  const parsed = VmStatSchema.safeParse({
+    pageSize: /page size of (\d+) bytes/.exec(output)?.[1],
+    free: pagesLine(output, "free"),
+    inactive: pagesLine(output, "inactive"),
+    speculative: pagesLine(output, "speculative"),
+  });
+  if (!parsed.success) throw new Error(parsed.error.issues.map((i) => i.message).join("; "));
+  const v = parsed.data;
+  return (v.free + v.inactive + v.speculative) * v.pageSize;
 }
 
 export type MemoryVerdict =
-  | { ok: true; freeGb: number; neededGb: number }
+  | { ok: true; freeGb: number | undefined; neededGb: number }
   | { ok: false; freeGb: number; neededGb: number; message: string };
 
-export function judgeMemory(model: string, freeBytes: number, neededGb = modelMemoryGb(model)): MemoryVerdict {
+/** With `freeBytes` undefined (it could not be read) the verdict is ok: a guard that cannot see does not block. */
+export function judgeMemory(model: string, freeBytes: number | undefined, neededGb = modelMemoryGb(model)): MemoryVerdict {
+  if (freeBytes === undefined) return { ok: true, freeGb: undefined, neededGb };
   const freeGb = Math.round((freeBytes / GB) * 10) / 10;
   if (freeGb >= neededGb) return { ok: true, freeGb, neededGb };
   return {
@@ -70,7 +99,7 @@ export function judgeMemory(model: string, freeBytes: number, neededGb = modelMe
 
 /** "offload now", "free up memory", and a few ways of saying the same, as a whole message. */
 const OFFLOAD =
-  /^\s*(?:please\s+)?(?:(?:offload|unload)(?:\s+(?:the\s+)?(?:model|qwen))?(?:\s+now)?|free\s+up\s+(?:the\s+)?memory(?:\s+now)?)\s*[.!]?\s*$/i;
+  /^\s*(?:please\s+)?(?:(?:offload|unload)(?:\s+(?:the\s+)?(?:model|qwen))?(?:\s+now)?|free\s+up\s+(?:the\s+|some\s+)?memory(?:\s+now)?)(?:\s*,?\s*please)?\s*[.!]?\s*$/i;
 
 export function isOffloadCommand(message: string): boolean {
   return OFFLOAD.test(message);

@@ -1,5 +1,6 @@
 /** A small client for Ollama's /api/chat, with streaming and tool calls. */
 import { z } from "zod";
+import { keepAliveValue } from "./model-memory.js";
 
 export interface OllamaToolCall {
   name: string;
@@ -153,7 +154,7 @@ export function createOllamaClient(options: { host: string; fetch?: typeof fetch
           ...(req.tools && req.tools.length > 0 ? { tools: req.tools } : {}),
           think: req.think,
           stream: true,
-          keep_alive: options.keepAlive ?? DEFAULT_KEEP_ALIVE,
+          keep_alive: keepAliveValue(options.keepAlive ?? DEFAULT_KEEP_ALIVE),
           options: { num_ctx: req.numCtx ?? DEFAULT_NUM_CTX, ...(req.maxTokens ? { num_predict: req.maxTokens } : {}) },
         }),
         ...(req.signal ? { signal: req.signal } : {}),
