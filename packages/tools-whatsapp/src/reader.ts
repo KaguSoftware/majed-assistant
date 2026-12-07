@@ -14,6 +14,8 @@ export const DEFAULT_DB_PATH = join(
   "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite",
 );
 const CORE_DATA_EPOCH_SECONDS = 978_307_200;
+/** How many unread chats are looked at before a time window narrows them down. */
+const UNREAD_SCAN = 200;
 
 const str = z.string().nullable();
 const num = z.number().nullable();
@@ -27,6 +29,7 @@ const MessageRow = z.object({
   senderName: str,
   senderJid: str,
 });
+const AtRow = z.object({ at: num });
 const SearchRow = MessageRow.extend({ chatJid: z.string(), chatName: str });
 const IncomingRow = z.object({
   pk: z.number(),
@@ -76,14 +79,23 @@ export interface SearchQuery {
   limit: number;
 }
 export type SchemaCheck = { ok: true } | { ok: false; problems: string[] };
+/** ISO timestamps. `since` is inclusive, `until` exclusive. */
+export interface TimeWindow {
+  since?: string | undefined;
+  until?: string | undefined;
+}
 
 export interface WhatsAppReader {
   checkSchema(): SchemaCheck;
-  unreadChats(limit: number): Chat[];
+  /**
+   * Chats with unread messages. With a window, `unreadCount` counts only the unread messages sent inside
+   * it, and chats with none there are left out, so weeks-old unread messages never show up for "today".
+   */
+  unreadChats(limit: number, window?: TimeWindow): Chat[];
   /** Chats whose JID is `term` or whose name contains it. At most 6. */
   findChats(term: string): Chat[];
-  /** Newest first. */
-  chatMessages(chatJid: string, limit: number): Message[];
+  /** Newest first, only inside the window when one is given. */
+  chatMessages(chatJid: string, limit: number, window?: TimeWindow): Message[];
   search(query: SearchQuery): FoundMessage[];
   incomingSince(afterId: number, limit: number): IncomingMessage[];
   maxMessageId(): number;
@@ -141,15 +153,27 @@ export function openWhatsAppReader(dbPath: string = DEFAULT_DB_PATH): WhatsAppRe
       }
       return problems.length === 0 ? { ok: true } : { ok: false, problems };
     },
-    unreadChats: (limit) => rows(ChatRow, SQL.unreadChats, limit).map(chat),
+    unreadChats(limit, window) {
+      const since = toCoreData(window?.since);
+      const until = toCoreData(window?.until);
+      const found = rows(ChatRow, SQL.unreadChats, since === null && until === null ? limit : UNREAD_SCAN).map((r) => {
+        if (since === null && until === null) return chat(r);
+        const dates = rows(AtRow, SQL.unreadDates, r.pk, r.unread ?? 0);
+        const inside = dates.filter((d) => d.at !== null && (since === null || d.at >= since) && (until === null || d.at < until));
+        return { ...chat(r), unreadCount: inside.length };
+      });
+      return found.filter((c) => c.unreadCount > 0).slice(0, limit);
+    },
     findChats(term) {
       const like = likePattern(term);
       return rows(ChatRow, SQL.findChats, term, like, term).map(chat);
     },
-    chatMessages: (chatJid, limit) => {
+    chatMessages: (chatJid, limit, window) => {
       const found = rows(ChatRow, SQL.chatByJid, chatJid)[0];
       if (!found) return [];
-      return rows(MessageRow, SQL.chatMessages, found.pk, limit).map(message);
+      const since = toCoreData(window?.since);
+      const until = toCoreData(window?.until);
+      return rows(MessageRow, SQL.chatMessages, found.pk, since, since, until, until, limit).map(message);
     },
     search(query) {
       const text = query.text?.trim() ? likePattern(query.text.trim()) : null;

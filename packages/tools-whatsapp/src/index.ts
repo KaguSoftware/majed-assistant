@@ -5,6 +5,9 @@ import { promisify } from "node:util";
 import {
   defineDraftTool,
   defineReadTool,
+  sinceBeforeUntil,
+  TimeWindowShape,
+  WINDOW_ORDER,
   type DoctorCheck,
   type HostServices,
   type ToolPackage,
@@ -85,17 +88,28 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
     ...shared,
     name: "whatsapp_unread",
     description:
-      "Lists WhatsApp chats with new messages since Majed last looked, priority contacts first. Returns chat names and unread counts; use whatsapp_chat to read the messages.",
-    input: z.object({ limit: z.number().int().min(1).max(50).default(20) }),
-    output: z.object({ chats: z.array(ChatSchema.extend({ priority: z.boolean() })) }),
-    run: async ({ limit }) =>
+      "Lists WhatsApp chats with unread messages, priority contacts first, with how many unread messages each has. " +
+      "With `since` (and `until`) it counts only unread messages sent inside that window, so old unread messages are left out. " +
+      "The answer repeats the window it used; say it to Majed. Use whatsapp_chat to read the messages.",
+    input: z.object({ ...TimeWindowShape, limit: z.number().int().min(1).max(50).default(20) }).refine(sinceBeforeUntil, WINDOW_ORDER),
+    output: z.object({
+      /** The window used, null for "all unread", so the answer can say what "nothing" covers. */
+      since: z.string().nullable(),
+      until: z.string().nullable(),
+      chats: z.array(ChatSchema.extend({ priority: z.boolean() })),
+    }),
+    run: async ({ since, until, limit }) =>
       withReader((reader) => {
         const list = priority();
-        const chats = reader.unreadChats(limit).map((chat) => ({
+        const chats = reader.unreadChats(limit, since || until ? { since, until } : undefined).map((chat) => ({
           ...chat,
           priority: !chat.isGroup && list.match(chat.jid.split("@")[0] ?? null) !== undefined,
         }));
-        return { chats: [...chats.filter((c) => c.priority), ...chats.filter((c) => !c.priority)] };
+        return {
+          since: since ?? null,
+          until: until ?? null,
+          chats: [...chats.filter((c) => c.priority), ...chats.filter((c) => !c.priority)],
+        };
       }),
   });
 
@@ -103,18 +117,20 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
     ...shared,
     name: "whatsapp_chat",
     description:
-      "Reads the most recent messages in one WhatsApp chat or group, oldest first. `chat` is a name or a chat id from another WhatsApp tool. Use it for context before replying.",
-    input: z.object({ chat: z.string().min(1).max(200), limit: z.number().int().min(1).max(100).default(30) }),
+      "Reads the most recent messages in one WhatsApp chat or group, oldest first. `chat` is a name or a chat id from another WhatsApp tool. " +
+      "Pass `since` and `until` to read only one stretch of time. Use it for context before replying.",
+    input: z.object({ chat: z.string().min(1).max(200), ...TimeWindowShape, limit: z.number().int().min(1).max(100).default(30) })
+      .refine(sinceBeforeUntil, WINDOW_ORDER),
     output: z.object({
       chat: ChatSchema.nullable(),
       candidates: z.array(ChatSchema),
       messages: z.array(MessageSchema),
     }),
-    run: async ({ chat: term, limit }) =>
+    run: async ({ chat: term, since, until, limit }) =>
       withReader((reader) => {
         const resolved = resolveChat(reader, term);
         if (!resolved.chat) return { chat: null, candidates: resolved.candidates, messages: [] };
-        const messages = reader.chatMessages(resolved.chat.jid, limit).reverse().map(clip);
+        const messages = reader.chatMessages(resolved.chat.jid, limit, { since, until }).reverse().map(clip);
         return { chat: resolved.chat, candidates: [], messages };
       }),
   });
@@ -128,11 +144,11 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
       .object({
         text: z.string().min(1).max(200).optional(),
         person: z.string().min(1).max(100).optional(),
-        since: z.iso.datetime().optional(),
-        until: z.iso.datetime().optional(),
+        ...TimeWindowShape,
         limit: z.number().int().min(1).max(50).default(20),
       })
-      .refine((i) => i.text || i.person || i.since || i.until, { message: "give at least one of text, person, since, until" }),
+      .refine((i) => i.text || i.person || i.since || i.until, { message: "give at least one of text, person, since, until" })
+      .refine(sinceBeforeUntil, WINDOW_ORDER),
     output: z.object({ messages: z.array(MessageSchema.extend({ chatJid: z.string(), chatName: z.string() })) }),
     run: async (input) => withReader((reader) => ({ messages: reader.search(input).map(clip) })),
   });
@@ -140,6 +156,7 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
   const draft = defineDraftTool({
     audience: "owner",
     privacy: "private",
+    changesExisting: true,
     name: "whatsapp_draft",
     description:
       "Drafts a WhatsApp reply in Majed's voice. Nothing is sent: Majed sees the text with an Open in WhatsApp button that pre-fills the chat, and presses send himself. `chat` is a name or chat id.",

@@ -30,6 +30,15 @@ export function plantedEvents(): RawEvent[] {
   ];
 }
 
+/** Events planted for one case only, on top of the week. Never part of the ground truth. */
+export function caseEvents(caseId: string): RawEvent[] {
+  if (caseId === "date-06") {
+    // A past event: its delete card must carry a red warning.
+    return [event({ id: "plant-offsite", title: "Team offsite", start: new Date("2026-11-19T10:00:00+03:00").toISOString(), end: new Date("2026-11-19T17:00:00+03:00").toISOString(), calendarId: "cal-work", calendar: "Kagu" })];
+  }
+  return [];
+}
+
 export const DAY_NAMES = { "07": "Monday", "08": "Tuesday", "09": "Wednesday", "10": "Thursday", "11": "Friday" } as const;
 
 const hm = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { timeZone: "Europe/Istanbul", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });

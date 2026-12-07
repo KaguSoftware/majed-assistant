@@ -11,7 +11,9 @@ export {
   type ApprovalErrorCode,
   type GatewayEvent,
   type GatewayOptions,
+  type GuardedTool,
   type ToolDescription,
+  type TurnGuard,
   type TurnState,
 } from "./gateway.js";
 export { createMcpServer, MCP_SERVER_NAME, type McpServerOptions } from "./mcp.js";

@@ -22,37 +22,86 @@ import type { McpRuns } from "./mcp-http.js";
 import { isOffloadCommand, type MemoryVerdict } from "./model-memory.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
 import { MAX_TOOL_CALLS, ollamaTools, runQwenTurn } from "./qwen-loop.js";
+import { buildTurnContext } from "./context-packet.js";
+import type { Person, PeopleSource } from "./people.js";
 import { route, shouldThink } from "./router.js";
+import { asksWhatsNew } from "./time-words.js";
 import type { ClaudeBudget } from "./usage.js";
 
 /** How many earlier turns go back into the prompt. */
 const HISTORY_TURNS = 10;
 
-/** Majed's time zone, for "today" and every date the model writes. */
-const TIME_ZONE = "Europe/Istanbul";
+/** How long the accounts lines from the tool packages are reused, and how long one package may take. */
+const ACCOUNTS_CACHE_MS = 10 * 60_000;
+const ACCOUNTS_TIMEOUT_MS = 1_500;
+/** The one cache of the people directory: an edit in the panel shows within two minutes. */
+const PEOPLE_CACHE_MS = 2 * 60_000;
+/** How long the first turn after start waits for the directory and accounts before going on without them. */
+const FIRST_LOAD_WAIT_MS = 200;
+/** A directory or accounts load slower than this counts as failed, so a draft never waits longer for it. */
+const LOAD_TIMEOUT_MS = 3_000;
+const LOAD_RETRY_MS = 30_000;
 
 /**
- * The model has no clock: without this line Qwen writes dates in its training
- * year (2024). Sent fresh with every turn. For Qwen it goes on the user's turn,
- * never in the system prompt: the system prompt and the tool list must be the
- * same from one turn to the next, or Ollama re-reads all of it every time.
+ * A value loaded in the background: `get` answers at once with what is cached and starts a refresh when it
+ * is stale. Only before the first load finishes does it wait, and then at most `waitMs`.
  */
-export function clockNote(clock: string): string {
-  return `[Note from the assistant's clock, not written by the user. ${clock}]`;
-}
+export class BackgroundValue<T> {
+  private value: T;
+  private loadedAt: number | undefined;
+  private loading: Promise<void> | undefined;
+  /** Bumped per load, so a load given up on can never overwrite a later one. */
+  private attempt = 0;
 
-export function todayLine(now: Date): string {
-  const when = new Intl.DateTimeFormat("en-GB", {
-    timeZone: TIME_ZONE,
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(now);
-  return `Right now it is ${when.replace(" at ", ", ")} in ${TIME_ZONE}. Use this for "today", "tomorrow", "this week" and every date you write. Never assume a different year.`;
+  constructor(
+    private readonly load: () => Promise<T>,
+    initial: T,
+    private readonly ttlMs: number,
+    private readonly waitMs = FIRST_LOAD_WAIT_MS,
+    /** A load that takes longer counts as failed (a token refresh or Supabase call can hang). */
+    private readonly loadTimeoutMs = LOAD_TIMEOUT_MS,
+    /** After a failed load, how soon the next one is tried. */
+    private readonly retryMs = LOAD_RETRY_MS,
+  ) {
+    this.value = initial;
+  }
+
+  async get(): Promise<T> {
+    const loading = this.refreshIfStale();
+    if (this.loadedAt === undefined && loading) {
+      await Promise.race([loading, new Promise((resolve) => setTimeout(resolve, this.waitMs).unref())]);
+    }
+    return this.value;
+  }
+
+  /** The value once the first load has finished, loaded or failed. After that, at once. */
+  async ready(): Promise<T> {
+    const loading = this.refreshIfStale();
+    if (this.loadedAt === undefined && loading) await loading;
+    return this.value;
+  }
+
+  private refreshIfStale(): Promise<void> | undefined {
+    const stale = this.loadedAt === undefined || Date.now() - this.loadedAt >= this.ttlMs;
+    if (stale && !this.loading) {
+      const attempt = ++this.attempt;
+      const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("load timed out")), this.loadTimeoutMs).unref());
+      this.loading = Promise.race([this.load(), timeout])
+        .then((v) => {
+          if (attempt !== this.attempt) return;
+          this.value = v;
+          this.loadedAt = Date.now();
+        })
+        .catch(() => {
+          // Keep the last good value and go on without a fresh one (the doctor reports why); try again soon.
+          if (attempt === this.attempt) this.loadedAt = Date.now() - this.ttlMs + this.retryMs;
+        })
+        .finally(() => {
+          if (attempt === this.attempt) this.loading = undefined;
+        });
+    }
+    return this.loading;
+  }
 }
 
 export interface BrainDeps {
@@ -70,6 +119,8 @@ export interface BrainDeps {
   qwenNumCtx: number;
   /** Looks at free memory for a model that is about to load. Without it nothing is checked. */
   memoryCheck?: (model: string) => Promise<MemoryVerdict>;
+  /** The people directory for the context packet. Without it nobody is looked up. */
+  people?: PeopleSource;
   now?: () => Date;
 }
 
@@ -172,7 +223,12 @@ export class Brain {
     const news = this.draftNews(conversationId, earlier.at(-1)?.createdAt);
     const message = news ? `${news}\n\n${routed.text}` : routed.text;
     const systemPrompt = this.systemPromptFor(caller.role);
-    const clock = todayLine(this.now());
+    const now = this.now();
+    // The context packet goes on the user's turn, never in the system prompt: the system prompt and the
+    // tool list must stay the same from one turn to the next, or Ollama re-reads all of it every time.
+    const context = await this.turnContext(caller, routed.text, now);
+    // The guard runs inside the gateway on every tool call this turn, from either model.
+    state.guard = context.guard;
 
     store.startTurn({
       id: turnId,
@@ -194,8 +250,9 @@ export class Brain {
             ? await this.offload()
             : // Thinking depends on what the caller wrote, not on the note added above.
             // The note comes after what Majed wrote. Put first, an English note made Qwen answer Turkish questions in English.
-            await this.askQwen(ctx, systemPrompt, `${message}\n\n${clockNote(clock)}`, history, shouldThink(routed.text, request.think), emit)
-          : await this.askClaude(ctx, `${systemPrompt}\n\n${clock}`, message, history, emit);
+            await this.askQwen(ctx, systemPrompt, `${message}\n\n${context.note}`, history, shouldThink(routed.text, request.think), emit)
+          : // Each Claude run starts fresh, so its packet can sit in the system prompt.
+            await this.askClaude(ctx, `${systemPrompt}\n\n${context.note}`, message, history, emit);
     } catch (error) {
       outcome = { answer: explain(error, signal), stopReason: "error" };
     }
@@ -265,6 +322,36 @@ export class Brain {
       "Earlier answers in this conversation may now be out of date. Call a tool to check the current state.]",
     ].join("\n");
   }
+
+  /**
+   * The date, the time words worked out, the people named and Majed's accounts, plus the guard that
+   * holds the turn to them. Only the owner gets the people directory and the accounts. Both come from a
+   * cache refreshed in the background, so a slow Supabase or calendar helper never delays the answer;
+   * only the very first turn waits, and at most a moment.
+   */
+  private async turnContext(caller: Caller, text: string, now: Date) {
+    const owner = caller.role === "owner";
+    const [people, accountLines] = owner ? await Promise.all([this.peopleCache.get(), this.accountsCache.get()]) : [[], []];
+    const lastWhatsNewAt = this.deps.store.recentRequests(caller.userId).find((r) => asksWhatsNew(r.request))?.createdAt;
+    // Until the directory has loaded once, a draft that names someone waits for it rather than passing unchecked.
+    const loadPeople = owner ? () => this.peopleCache.ready() : undefined;
+    return buildTurnContext({ message: text, now, people, accountLines, lastWhatsNewAt, ...(loadPeople ? { loadPeople } : {}) });
+  }
+
+  private readonly peopleCache = new BackgroundValue<Person[]>(async () => (await this.deps.people?.list()) ?? [], [], PEOPLE_CACHE_MS);
+
+  /** "Calendars: ...", "Mail accounts: ..." from the packages that offer them. */
+  private readonly accountsCache = new BackgroundValue<string[]>(
+    async () => {
+      const timeout = () => new Promise<string[]>((resolve) => setTimeout(() => resolve([]), ACCOUNTS_TIMEOUT_MS).unref());
+      const results = await Promise.all(
+        this.packages.map((pkg) => (pkg.contextLines ? Promise.race([pkg.contextLines().catch(() => []), timeout()]) : Promise.resolve([]))),
+      );
+      return results.flat().filter((l): l is string => typeof l === "string").map((l) => l.slice(0, 300)).slice(0, 10);
+    },
+    [],
+    ACCOUNTS_CACHE_MS,
+  );
 
   /** "offload now": takes Qwen out of memory at once. The next question loads it again. */
   private async offload(): Promise<{ answer: string; stopReason: StopReason }> {

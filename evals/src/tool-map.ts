@@ -32,6 +32,8 @@ export const REGISTERED_NAME: Record<ToolName, string> = {
   code_task_status: "code_task_status",
   code_task_result: "code_task_result",
   draft_event: "calendar_draft_event",
+  delete_events: "calendar_draft_delete_events",
+  update_event: "calendar_draft_update_event",
   draft_reply: "gmail_draft_reply",
   create_debug_task: "create_debug_task",
   add_debug_task_note: "add_debug_task_note",

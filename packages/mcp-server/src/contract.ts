@@ -1,6 +1,9 @@
 /**
  * The tool contract. Every lane builds on this file.
  * Locked at version 1 on 2026-12-05. Changing it needs Majed's OK (see CLAUDE.md).
+ * Round 2 (2026-12-07, approved in docs/PLAN.md items 5 and 6): the time window
+ * on read tools, `changesExisting` on draft tools, preview warnings and the
+ * `needs_clarification` error. All additive; nothing existing changed meaning.
  *
  * Two kinds of tool, and only two:
  *   - read tools run freely and return data
@@ -83,6 +86,41 @@ interface ToolBase<I extends ObjectSchema> {
   readonly input: I;
 }
 
+// ── Time windows ────────────────────────────────────────────────────────────
+
+/**
+ * Every read tool that reads messages, mail or events takes these two fields,
+ * spread into its input: `input: z.object({ ...TimeWindowShape, ... })`.
+ * `since` is inclusive, `until` exclusive. The brain works out time words such
+ * as "today" itself and fills these in, so the model never does date maths.
+ */
+export const TimeWindowShape = {
+  since: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Only items at or after this instant (ISO 8601). Copy it from the clock note; never work it out yourself"),
+  until: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Only items before this instant (ISO 8601). Copy it from the clock note"),
+};
+
+/**
+ * Every windowed input adds this check: `z.object({...}).refine(sinceBeforeUntil, WINDOW_ORDER)`,
+ * so a reversed window is refused with invalid_input. It would return nothing, and "nothing" then
+ * reads as "no such thing".
+ */
+export function sinceBeforeUntil(input: { since?: string | undefined; until?: string | undefined }): boolean {
+  return input.since === undefined || input.until === undefined || Date.parse(input.since) < Date.parse(input.until);
+}
+export const WINDOW_ORDER = { message: "`since` must be before `until`", path: ["until"] };
+
+/** True when a tool's input takes the time window, so the brain may fill it in. */
+export function takesTimeWindow(tool: Pick<ToolDefinition, "input">): boolean {
+  const shape = tool.input.shape;
+  return "since" in shape && "until" in shape;
+}
+
 // ── Read tools ──────────────────────────────────────────────────────────────
 
 export interface ReadTool<I extends ObjectSchema = ObjectSchema, O extends z.ZodType = z.ZodType>
@@ -121,6 +159,11 @@ export const DraftPreviewSchema = z.object({
     .array(z.object({ label: z.string().min(1).max(60), value: z.string().max(2_000) }))
     .max(20)
     .optional(),
+  /**
+   * Things Majed must notice before approving, shown in red at the top of the
+   * card: "This event is in the past (2025)". Plain text, one line each.
+   */
+  warnings: z.array(z.string().min(1).max(300)).max(20).optional(),
 });
 export type DraftPreview = z.infer<typeof DraftPreviewSchema>;
 
@@ -130,6 +173,13 @@ export interface DraftTool<
   R extends z.ZodType = z.ZodType,
 > extends ToolBase<I> {
   readonly kind: "draft";
+  /**
+   * True when the draft changes, deletes or replies to something a read tool
+   * found (an event, a thread, a chat), rather than making something new.
+   * The brain refuses such a draft while the last read from the same package
+   * came back empty or with several candidates: the model has to ask first.
+   */
+  readonly changesExisting?: boolean;
   /** Exactly what will run if approved. Stored, shown, editable, hashed. */
   readonly payload: P;
   readonly result: R;
@@ -216,6 +266,8 @@ export const ToolErrorCodeSchema = z.enum([
   "step_cap",
   /** An egress tool, refused because the conversation has read private messages. */
   "egress_blocked",
+  /** A draft refused by the brain because the request is unclear: the model must ask Majed first. */
+  "needs_clarification",
 ]);
 export type ToolErrorCode = z.infer<typeof ToolErrorCodeSchema>;
 
@@ -301,6 +353,12 @@ export interface ToolPackage {
   readonly doctor?: readonly DoctorCheck[];
   /** Optional HTTP endpoints. Most packages have none. */
   readonly routes?: readonly PackageRoute[];
+  /**
+   * Optional lines for the context packet the brain gives the model each turn,
+   * naming Majed's accounts: "Calendars: Home (default), BAU". Names only,
+   * never message text. The brain caches them and skips a package that is slow.
+   */
+  contextLines?(): Promise<string[]>;
 }
 
 /**

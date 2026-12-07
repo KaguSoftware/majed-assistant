@@ -55,7 +55,16 @@ The brain speaks its own small event format, not the Vercel AI SDK's wire format
 
 ## Who answers
 
-`src/router.ts`. Qwen answers unless the message starts with "ask Claude" or "tell Claude", or it is a coding task. Nothing else switches it.
+`src/router.ts`. Qwen answers unless the message starts with "ask Claude" or "tell Claude", or it is a coding task. Nothing else switches it. Qwen thinks for long messages and for any message with more than one question (`countQuestions`), so it answers all of them.
+
+## Dates, context and "I don't know" (Round 2)
+
+- **Time words** (`src/time-words.ts`): "today", "yesterday", "this week", "since Monday", "last year" and their Turkish and Arabic forms become exact windows in Europe/Istanbul before the model sees the message. "Today" is local midnight to the next midnight. Text Majed dictates ("Reply to Ali: I'll send it today", "tell her I've been busy lately") is content and is not read for dates or names.
+- **Context packet** (`src/context-packet.ts`): after Majed's message, a note with the date and the week ahead, the worked-out windows, and, labelled as outside data, the people the message names (`src/people.ts`, from `assistant.people`, see `sql/0003_people.sql`) and his calendars and mail accounts (each package's `contextLines`). Both are cached and refreshed in the background. Another admin gets the date only.
+- **Turn guard** (`src/turn-guard.ts`), run inside the gateway on every call from either model:
+  - For a single ask with a single time word (weekday names and calendar dates count too) that has started and spans at most 62 days, every read with a window is kept inside it: a narrower window inside is kept, anything reaching outside or missing an end is pulled back. Several asks or several time words force nothing; the windows are only in the note. A vague "what's new?" gets the last 24 hours, or the time since Majed last asked, on message and mail listings only, never on a lookup of one person or chat.
+  - It refuses a draft with `needs_clarification` only when the doubt is about that draft: a name that fits two people and is who the draft is for (only Majed's own words settle which one, never the model's lookups or guesses; a draft that names someone waits for the directory's first load after a restart), a vague date on a draft that sets a date or acts on an event by id, or, for drafts marked `changesExisting`, a lookup of that same chat or record that found nothing or several. A later lookup of that record clears a lookup doubt.
+  - A colon starts dictated text only after a drafting verb and who it is for ("reply to Ali:", "tell Leyla:", "Leyla'ya yaz:"); the draft's own recipient is always checked against the directory, dictation or not.
 
 ## Limits, in code
 

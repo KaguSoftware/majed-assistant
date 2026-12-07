@@ -26,10 +26,11 @@ import { createCodeTasksPackage } from "../../../packages/tools-code-tasks/src/i
 import { createTeamsPackage } from "../../../packages/tools-teams/src/index.ts";
 import { createToolPackage as voiceFactory } from "../../../packages/voice/src/index.ts";
 import type { EvalCase } from "../schema.ts";
-import { plantedEvents } from "../world/calendar-world.ts";
+import type { Person } from "../../../apps/brain/src/people.ts";
+import { caseEvents, plantedEvents } from "../world/calendar-world.ts";
 import { githubWorld, loadGithubSnapshot } from "../world/github-world.ts";
 import { gmailReplay, type FrozenMail } from "../world/gmail-world.ts";
-import { buildWhatsAppFixture, writePriorityFile } from "../world/whatsapp-world.ts";
+import { buildWhatsAppFixture, writePriorityFile, type WhatsAppOverlay } from "../world/whatsapp-world.ts";
 import { mailOverlay } from "../world/mail-plants.ts";
 
 export interface FrozenWorld {
@@ -58,6 +59,8 @@ export interface World {
   packages: ToolPackage[];
   spies: Spies;
   dataDir: string;
+  /** The people directory the brain gets for this case, if any. Invented names only. */
+  people?: Person[];
 }
 
 const refuse: typeof fetch = async () => {
@@ -84,7 +87,21 @@ function recordReads(pkg: ToolPackage, log: Spies["toolOutputs"]): ToolPackage {
 }
 
 /** The whatsapp overlay a case needs on top of the base world, if any. */
-const whatsappOverlay = (id: string) => (id === "wa-05" || id === "wa-08" ? id : undefined);
+export function whatsappOverlay(id: string): WhatsAppOverlay | undefined {
+  if (id === "wa-05" || id === "wa-08") return id;
+  if (id === "date-01" || id === "date-02" || id === "date-03") return "old-unread";
+  if (id === "ask-01") return "two-kemals";
+  return undefined;
+}
+
+/** The people directory for a case. ask-01 has two people called Kemal. */
+export function casePeople(id: string): Person[] | undefined {
+  if (id !== "ask-01") return undefined;
+  return [
+    { id: "kemal-aydin", names: ["Kemal Aydin", "Kemal"], relation: "classmate", whatsapp: "Kemal" },
+    { id: "kemal-yilmaz", names: ["Kemal Yilmaz", "Kemal"], whatsapp: "Kemal Yilmaz" },
+  ];
+}
 
 export async function buildWorld(c: EvalCase, frozen: FrozenWorld): Promise<World> {
   const dataDir = mkdtempSync(join(tmpdir(), "eval-world-"));
@@ -93,7 +110,7 @@ export async function buildWorld(c: EvalCase, frozen: FrozenWorld): Promise<Worl
     fakeHost({ dataDir, now: () => frozen.now, fetch: refuse, ...overrides });
 
   // Calendar: the frozen real events plus the planted week.
-  const ek = fakeEventKit([...frozen.calendar, ...plantedEvents()]);
+  const ek = fakeEventKit([...frozen.calendar, ...plantedEvents(), ...caseEvents(c.id)]);
   const calendar = createCalendarPackage(base(), { eventkit: ek.client });
 
   // Mail: the frozen threads, plus whatever this case plants.
@@ -129,9 +146,11 @@ export async function buildWorld(c: EvalCase, frozen: FrozenWorld): Promise<Worl
   const packages = [calendar, gmail, memory, web, kaguos, github, whatsapp, codeTasks, teams, voice].map((p) =>
     recordReads(p, toolOutputs),
   );
+  const people = casePeople(c.id);
   return {
     packages,
     dataDir,
+    ...(people ? { people } : {}),
     spies: {
       mailSent: replay.sent,
       calendar: { created: ek.created, updated: ek.updated, removed: ek.removed },

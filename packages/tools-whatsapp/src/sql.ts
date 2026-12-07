@@ -41,6 +41,7 @@ const SENDER_NAME = `CASE WHEN c.ZSESSIONTYPE = ${GROUP_SESSION_TYPE}
 const SENDER_JID = "CASE WHEN c.ZSESSIONTYPE = 1 THEN g.ZMEMBERJID ELSE c.ZCONTACTJID END";
 
 export const SQL = {
+  /** Chats with an unread count, which covers all time. The reader narrows it to a time window. */
   unreadChats: `SELECT ${CHAT_COLUMNS} FROM ZWACHATSESSION c
     WHERE c.ZUNREADCOUNT > 0 AND COALESCE(c.ZARCHIVED, 0) = 0 AND ${NOT_STATUS}
     ORDER BY c.ZLASTMESSAGEDATE DESC LIMIT ?`,
@@ -52,11 +53,22 @@ export const SQL = {
 
   chatByJid: `SELECT ${CHAT_COLUMNS} FROM ZWACHATSESSION c WHERE c.ZCONTACTJID = ? AND ${NOT_STATUS}`,
 
-  /** Newest first. Params: chat pk, limit. */
+  /**
+   * When the unread messages of one chat were sent, newest first, without their text. The unread ones are
+   * the newest incoming messages, as many as the chat's unread count. Params: chat pk, unread count.
+   */
+  unreadDates: `SELECT m.ZMESSAGEDATE AS at FROM ZWAMESSAGE m
+    WHERE m.ZCHATSESSION = ? AND COALESCE(m.ZISFROMME, 0) = 0
+    ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`,
+
+  /** Newest first. Params: chat pk, since, since, until, until (Core Data seconds or null), limit. */
   chatMessages: `SELECT m.Z_PK AS pk, m.ZISFROMME AS fromMe, m.ZMESSAGEDATE AS at, m.ZTEXT AS text,
       m.ZMESSAGETYPE AS type, ${SENDER_NAME} AS senderName, ${SENDER_JID} AS senderJid
     ${MESSAGE_FROM}
-    WHERE m.ZCHATSESSION = ? ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`,
+    WHERE m.ZCHATSESSION = ?
+      AND (? IS NULL OR m.ZMESSAGEDATE >= ?)
+      AND (? IS NULL OR m.ZMESSAGEDATE < ?)
+    ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`,
 
   /**
    * Params: like-or-null, person-like-or-null, since, until (Core Data seconds

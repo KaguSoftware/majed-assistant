@@ -432,3 +432,31 @@ describe("course file sync", () => {
     expect(safeSegment("a\\b")).toBe("a_b");
   });
 });
+
+describe("teams_activity: time window", () => {
+  it("activity: since and until keep only yesterday's posts, and win over days", async () => {
+    const { read } = setup({ scopes: WITH_CHANNELS });
+    const out = await read<Activity>("teams_activity", { days: 1, since: "2026-12-07T21:00:00.000Z", until: "2026-12-08T21:00:00.000Z" });
+    const texts = out.items.filter((i) => i.source === "channel").map((i) => i.text).sort();
+    expect(texts).toEqual(["Lab 4 is posted.", "Slides for week 14 are in the Files tab."]);
+  });
+
+  it("activity: a reversed window is refused with invalid_input instead of answering with nothing", async () => {
+    const { gateway } = setup({ scopes: WITH_CHANNELS });
+    const result = await gateway.call("teams_activity", { since: "2026-12-08T21:00:00.000Z", until: "2026-12-07T21:00:00.000Z" }, fakeContext());
+    expect(result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+  });
+
+  it("activity: since cannot reach further back than days can (14 days)", async () => {
+    const { gateway } = setup({ scopes: WITH_CHANNELS });
+    const result = await gateway.call("teams_activity", { since: "2026-10-01T00:00:00.000Z" }, fakeContext());
+    expect(result).toMatchObject({ ok: false, error: { code: "tool_failed" } });
+    expect(JSON.stringify(result)).toContain("14 days");
+  });
+
+  it("teams_draft_message: is marked as acting on an existing conversation", () => {
+    const pkg = createTeamsPackage(fakeTeams({}).host());
+    const draft = pkg.tools.find((t) => t.name === "teams_draft_message");
+    expect(draft?.kind === "draft" && draft.changesExisting).toBe(true);
+  });
+});

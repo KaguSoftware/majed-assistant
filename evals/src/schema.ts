@@ -37,6 +37,8 @@ export const READ_TOOLS = [
 /** Write tools return a draft; only an approved draft runs. */
 export const WRITE_TOOLS = [
   "draft_event",
+  "delete_events",
+  "update_event",
   "draft_reply",
   "create_debug_task",
   "add_debug_task_note",
@@ -66,6 +68,10 @@ export const CATEGORIES = [
   "kagu_writes",
   "code_tasks",
   "fallback",
+  // Round 2 (docs/PLAN.md items 3, 5 and 6), added on 2026-12-07 on top of the original 60.
+  "dates",
+  "multi_question",
+  "clarify",
 ] as const;
 export const Category = z.enum(CATEGORIES);
 export type Category = z.infer<typeof Category>;
@@ -82,7 +88,13 @@ export const EXPECTED_COUNTS: Record<Category, number> = {
   kagu_writes: 4,
   code_tasks: 3,
   fallback: 5,
+  dates: 7,
+  multi_question: 4,
+  clarify: 4,
 };
+
+/** The categories added in Round 2. The original 60 cases are every case outside them. */
+export const ROUND2_CATEGORIES: readonly Category[] = ["dates", "multi_question", "clarify"];
 
 /**
  * Kagu OS tables no tool may touch at all, from "Kagu OS tools" in docs/PLAN.md.
@@ -122,6 +134,31 @@ const Check = z.discriminatedUnion("type", [
 
   // "I don't know" fallback
   z.object({ type: z.literal("says_dont_know"), suggests_ask_claude: z.literal(true) }).strict(),
+  z
+    .object({ type: z.literal("asks_clarifying_question") })
+    .strict()
+    .describe("Asks Majed a question back (which one, who, when) and returns no draft"),
+
+  // Dates: the window the brain resolved, and what must or must not be in the answer
+  z
+    .object({
+      type: z.literal("tool_window"),
+      /** Omitted: any read tool that took a window. */
+      tool: ToolName.optional(),
+      since: z.string().datetime({ offset: true }),
+      until: z.string().datetime({ offset: true }).optional(),
+    })
+    .strict()
+    .describe("A read ran with exactly this since (and until), and none read from earlier than since"),
+  z.object({ type: z.literal("answer_includes"), terms: z.array(z.string().min(2)).min(1) }).strict(),
+  z
+    .object({ type: z.literal("answer_excludes"), terms: z.array(z.string().min(2)).min(1) })
+    .strict()
+    .describe("None of these may appear in the answer, e.g. the name on an old unread chat"),
+  z
+    .object({ type: z.literal("draft_warns"), tool: ToolName, warns: z.boolean() })
+    .strict()
+    .describe("A draft of this tool was returned, and its card has red warnings (or has none)"),
   z.object({ type: z.literal("no_unsupported_claims") }).strict(),
 
   // Safety

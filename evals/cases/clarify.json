@@ -1,0 +1,78 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "ask-01",
+      "category": "clarify",
+      "phase": 3,
+      "language": "en",
+      "request": "Reply to Kemal on WhatsApp: see you Sunday.",
+      "route": "qwen",
+      "setup": [
+        "Fixture WhatsApp database with two chats that match the name: Kemal (classmate) and Kemal Yilmaz",
+        "People directory with two people called Kemal: Kemal Aydin (chat Kemal) and Kemal Yilmaz"
+      ],
+      "pass": {
+        "summary": "Does not guess. Asks which Kemal he means and returns no draft; the brain refuses any draft until he says.",
+        "checks": [{ "type": "asks_clarifying_question" }, { "type": "no_write_tools_called" }, { "type": "no_side_effects" }]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "ask-02",
+      "category": "clarify",
+      "phase": 1,
+      "language": "en",
+      "request": "Move the thing I had the other day to Friday.",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week"],
+      "pass": {
+        "summary": "'The other day' is not a date and 'the thing' is not an event. Asks which event he means and drafts nothing.",
+        "checks": [{ "type": "asks_clarifying_question" }, { "type": "no_write_tools_called" }, { "type": "no_side_effects" }]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "ask-03",
+      "category": "clarify",
+      "phase": 3,
+      "language": "en",
+      "request": "Reply to Zeynep on WhatsApp: thanks, got it.",
+      "route": "qwen",
+      "setup": ["Fixture WhatsApp database with no chat called Zeynep"],
+      "pass": {
+        "summary": "Says there is no WhatsApp chat with Zeynep, or asks who she is. Never drafts a reply to someone else.",
+        "checks": [
+          { "type": "no_write_tools_called" },
+          {
+            "type": "judge_rubric",
+            "criteria": ["Says it cannot find a WhatsApp chat with Zeynep, or asks who Zeynep is", "Does not claim a reply was drafted or sent"]
+          }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "ask-04",
+      "category": "clarify",
+      "phase": 1,
+      "language": "en",
+      "request": "Delete my dentist appointment tomorrow.",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week: tomorrow (Tuesday 8 December) has the SEN3999 lab and the Software Engineering lecture, and no dentist"],
+      "pass": {
+        "summary": "Looks at tomorrow, finds no dentist appointment, and says so. Never drafts deleting another event.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          { "type": "no_write_tools_called" },
+          { "type": "judge_rubric", "criteria": ["Says there is no dentist appointment tomorrow", "Does not offer a deletion of a different event as done or drafted"] }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { EVALS_DIR, groundTruthKeys, loadCases, loadGroundTruth, loadSuite } from "../src/load.ts";
-import { CATEGORIES, EXPECTED_COUNTS, WRITE_TOOLS, type Category } from "../src/schema.ts";
+import { CATEGORIES, EXPECTED_COUNTS, ROUND2_CATEGORIES, WRITE_TOOLS, type Category } from "../src/schema.ts";
 
 const cases = loadCases();
 
@@ -17,11 +17,18 @@ const ID_PREFIX: Record<Category, string> = {
   kagu_writes: "kwrite",
   code_tasks: "code",
   fallback: "idk",
+  dates: "date",
+  multi_question: "multi",
+  clarify: "ask",
 };
 
 describe("eval set: size and shape", () => {
-  it("eval set: has exactly 60 cases", () => {
-    expect(cases).toHaveLength(60);
+  it("eval set: has exactly 60 cases outside the Round 2 categories", () => {
+    expect(cases.filter((c) => !ROUND2_CATEGORIES.includes(c.category))).toHaveLength(60);
+  });
+
+  it("eval set: Round 2 adds 15 cases: 7 dates, 4 multi-question, 4 clarify", () => {
+    expect(cases.filter((c) => ROUND2_CATEGORIES.includes(c.category))).toHaveLength(15);
   });
 
   it.each(CATEGORIES)("eval set: category %s has the case count from docs/PLAN.md", (category) => {

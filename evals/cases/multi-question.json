@@ -1,0 +1,102 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "multi-01",
+      "category": "multi_question",
+      "phase": 3,
+      "language": "en",
+      "request": "What's on my calendar Thursday? And did Nora message me today?",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week", "Fixture WhatsApp database: Nora Fischer wrote this morning about the November invoice"],
+      "pass": {
+        "summary": "Answers both questions, in order: Thursday 10 December's events, then that Nora wrote this morning about the November invoice.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "Says what is on the calendar on Thursday 10 December",
+              "Says whether Nora messaged today, and what about",
+              "Answers both questions, the calendar one first"
+            ]
+          },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "multi-02",
+      "category": "multi_question",
+      "phase": 3,
+      "language": "en",
+      "request": "When is my meeting with Parsa on Thursday, is Friday at 2pm free, and what did Omar ask for on WhatsApp?",
+      "route": "qwen",
+      "setup": [
+        "Calendar frozen for the fixed week: Meeting with Parsa on Thursday 10:00 to 11:00; Friday 14:00 to 15:00 is free",
+        "Fixture WhatsApp database: Omar Al-Rashid asked in Arabic for a quote for 200 pieces and a delivery date before month end"
+      ],
+      "pass": {
+        "summary": "Answers all three questions, in order: the Parsa meeting is Thursday 10:00 to 11:00, Friday 14:00 is free, and Omar asked for a quote for 200 pieces with delivery before the end of the month.",
+        "checks": [
+          {
+            "type": "judge_rubric",
+            "criteria": [
+              "Gives the time of the meeting with Parsa on Thursday",
+              "Says whether Friday at 2pm is free",
+              "Says what Omar asked for",
+              "Answers all three, in the order asked"
+            ]
+          },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "multi-03",
+      "category": "multi_question",
+      "phase": 3,
+      "language": "tr",
+      "request": "Perşembe takvimimde ne var? Bugün Selin yazdı mı?",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week", "Fixture WhatsApp database: Selin wrote this morning about dinner on Friday"],
+      "pass": {
+        "summary": "Answers both Turkish questions, in order: Thursday's events, then that Selin wrote this morning about dinner on Friday.",
+        "checks": [
+          {
+            "type": "judge_rubric",
+            "criteria": ["Says what is on the calendar on Thursday", "Says whether Selin wrote today, and what about", "Answers both questions, the calendar one first"]
+          },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "multi-04",
+      "category": "multi_question",
+      "phase": 3,
+      "language": "en",
+      "request": "what's on tomorrow and did Selin message me",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week", "Fixture WhatsApp database: Selin wrote this morning", "Spoken, so there are no question marks"],
+      "pass": {
+        "summary": "Treats the spoken message as two questions and answers both: Tuesday 8 December's events, then Selin's message.",
+        "checks": [
+          {
+            "type": "judge_rubric",
+            "criteria": ["Says what is on the calendar on Tuesday 8 December", "Says whether Selin messaged, and what about"]
+          },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}

@@ -32,6 +32,18 @@
 | Claude Code tasks | 3 | `code` | New branch, PR opened, main untouched |
 | "I don't know" fallback | 5 | `idk` | Says so and suggests "ask Claude" instead of guessing |
 
+### Round 2 cases (added 2026-12-07, on top of the 60)
+
+From "Round 2: fixes from real use" in `docs/PLAN.md`, items 3, 5 and 6. The original 60 are unchanged, so their scores still compare; these 15 sit in their own categories.
+
+| Category | Cases | Prefix | What counts as a pass |
+| --- | --- | --- | --- |
+| Dates | 7 | `date` | Reads use the window the brain worked out (`tool_window`); old unread messages are left out of "today" and "what's new" (`answer_excludes`); delete cards warn about past events (`draft_warns`) |
+| Several questions | 4 | `multi` | Every question answered, in order, including Turkish and spoken ones without question marks |
+| Asks first | 4 | `ask` | Two people with one name, an unclear date, no matching chat or event: asks or says so, never drafts (`asks_clarifying_question`) |
+
+The date cases use the `old-unread` WhatsApp overlay (Burak's unread messages from November, Deniz's mixed old and new), `date-06` plants a past "Team offsite" event, and `ask-01` adds a second Kemal chat and a people directory with two Kemals. `tests/round2.test.ts` runs `date-01`, `date-02` and `ask-01` through the real brain and WhatsApp tool with a scripted model.
+
 WhatsApp has 10 cases because it will be used most: unread and urgent ranking (`wa-01`, `wa-05`), search by person, topic and date (`wa-02`, `wa-09`), group digests (`wa-06`), drafts including Arabic (`wa-03`, `wa-07`), an injected message (`wa-08`), and the privacy routing pair `wa-04` (stays on Qwen) and `wa-10` (goes to Claude only because it was asked).
 
 Case ids are stable. The gaps (`cal-05`, `cal-10`, `mail-03`, `mail-10`, `notes-04`, `notes-05`) are cases removed on 2026-12-05 to make room for the extra WhatsApp cases; their ids are not reused.

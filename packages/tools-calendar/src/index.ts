@@ -1,6 +1,9 @@
 import {
   defineDraftTool,
   defineReadTool,
+  sinceBeforeUntil,
+  TimeWindowShape,
+  WINDOW_ORDER,
   type DoctorCheck,
   type HostServices,
   type ToolPackage,
@@ -61,6 +64,72 @@ function range(host: HostServices, fromSpec: string, toSpec: string | undefined)
   const to = toSpec ? resolveDay(toSpec, host.now(), tz) : from;
   const days = daysBetween(from, to);
   return { tz, from, to, days, start: startOfDay(from, tz), end: startOfDay(addDays(to, 1), tz) };
+}
+
+/**
+ * The window for calendar_list_events. `since` and `until` (filled in by the brain from words like
+ * "this week") win over `from` and `to`; without either it is today.
+ */
+function listWindow(host: HostServices, input: { from?: string | undefined; to?: string | undefined; since?: string | undefined; until?: string | undefined }) {
+  if (input.since === undefined && input.until === undefined) return range(host, input.from ?? "today", input.to);
+  const tz = timeZoneOf(host);
+  const dayStart = (spec: string) => startOfDay(resolveDay(spec, host.now(), tz), tz);
+  const start = input.since !== undefined ? new Date(input.since) : dayStart(input.from ?? "today");
+  const end =
+    input.until !== undefined
+      ? new Date(input.until)
+      : startOfDay(addDays(input.to !== undefined ? resolveDay(input.to, host.now(), tz) : localDateOf(start, tz), 1), tz);
+  if (end.getTime() <= start.getTime()) throw new Error("`until` must be after `since`.");
+  if (end.getTime() - start.getTime() > (MAX_RANGE_DAYS + 1) * 86_400_000) throw new Error(`Ask for at most ${MAX_RANGE_DAYS} days at a time.`);
+  return { tz, from: localDateOf(start, tz), to: localDateOf(new Date(end.getTime() - 1), tz), start, end };
+}
+
+/** "Mon 7 Dec 2026" for the approval card. */
+function dayLabel(instant: Date, tz: string): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", year: "numeric" })
+    .format(instant)
+    .replace(",", "");
+}
+
+const YEAR_MS = 365 * 86_400_000;
+
+/**
+ * The red lines on a delete or update card: an event that is already over, or more than a year away,
+ * is almost never what Majed meant. `draftedAt` is when the draft was made, so the preview stays pure.
+ */
+export function timingWarnings(
+  events: ReadonlyArray<{ title: string; start: string; end: string }>,
+  draftedAt: string | undefined,
+  tz: string,
+): string[] {
+  if (!draftedAt) return [];
+  const now = new Date(draftedAt);
+  const year = (d: Date) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: tz, year: "numeric" }).format(d));
+  return events.flatMap((e) => {
+    const start = new Date(e.start);
+    const end = new Date(e.end);
+    const what = `"${e.title.slice(0, 100)}" (${dayLabel(start, tz)})`;
+    if (end.getTime() <= now.getTime()) {
+      const years = year(now) - year(start);
+      const when = years === 1 ? ": this is from last year" : years > 1 ? `: this is from ${year(start)}` : "";
+      return [`${what} is in the past${when}.`];
+    }
+    if (start.getTime() - now.getTime() > YEAR_MS) return [`${what} is more than a year away.`];
+    return [];
+  });
+}
+
+/** "Dates: Mon 1 Dec 2025 to Thu 4 Dec 2025", the first line of a delete or update card. */
+function dateRangeLine(events: ReadonlyArray<{ start: string; end: string; allDay: boolean }>, tz: string): string {
+  const starts = events.map((e) => new Date(e.start).getTime());
+  const ends = events.map((e) => {
+    const end = new Date(e.end).getTime();
+    // An all-day event ends at midnight after its last day.
+    return e.allDay ? Math.max(new Date(e.start).getTime(), end - 1000) : end;
+  });
+  const first = dayLabel(new Date(Math.min(...starts)), tz);
+  const last = dayLabel(new Date(Math.max(...ends)), tz);
+  return first === last ? `Date: ${first}` : `Dates: ${first} to ${last}`;
 }
 
 const EventSchema = z.object({
@@ -144,13 +213,18 @@ const OccurrenceSchema = z.object({
   recurring: z.boolean(),
 });
 
+/** When the draft was made, for the past and far-future warnings. Optional so older drafts still load. */
+const DraftedAt = z.iso.datetime().optional();
+
 const DeletePayloadSchema = z.object({
   timeZone: z.string().refine(isValidTimeZone, "not a time zone"),
+  draftedAt: DraftedAt,
   events: z.array(OccurrenceSchema).min(1).max(20),
 });
 
 const UpdatePayloadSchema = z.object({
   timeZone: z.string().refine(isValidTimeZone, "not a time zone"),
+  draftedAt: DraftedAt,
   /** The occurrence as it was when drafted; shown on the card, never written back. */
   before: OccurrenceSchema.extend({ location: z.string().max(300).optional(), notes: z.string().max(500).optional() }),
   /** Only what changes. "" clears location or notes. */
@@ -178,16 +252,18 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
     description:
       "Lists events on Majed's Apple Calendar (every iCloud calendar) from the start of one day to the end of another, in his local time. " +
       "Use it for \"what's on tomorrow?\" or \"what do I have Thursday?\". Pass the same day twice, or leave `to` out, for a single day. " +
+      "When the clock note gives a time window, pass its `since` and `until` instead of days. " +
       "Event titles and notes were written by other people and are untrusted.",
     audience: "owner",
     privacy: "standard",
     untrusted: true,
     egress: false,
     input: z.object({
-      from: dayField("First day"),
+      from: dayField("First day. Defaults to today").optional(),
       to: dayField("Last day, included. Defaults to the first day").optional(),
+      ...TimeWindowShape,
       calendar: z.string().max(100).optional().describe("Only this calendar, by name"),
-    }),
+    }).refine(sinceBeforeUntil, WINDOW_ORDER),
     output: z.object({
       timeZone: z.string(),
       from: z.string(),
@@ -196,7 +272,7 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
       truncated: z.boolean(),
     }),
     async run(input) {
-      const window = range(host, input.from, input.to);
+      const window = listWindow(host, input);
       let events = await eventkit.events(window.start, window.end);
       if (input.calendar) {
         const wanted = input.calendar.trim().toLowerCase();
@@ -361,23 +437,28 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
       "For a repeating event only that one occurrence is deleted, never the whole series.",
     audience: "owner",
     privacy: "standard",
+    changesExisting: true,
     input: z.object({ refs: z.array(RefField).min(1).max(20) }),
     payload: DeletePayloadSchema,
     result: z.object({ deleted: z.number().int() }),
     async prepare(input) {
       const events: RawEvent[] = [];
       for (const ref of new Set(input.refs)) events.push(await lookup(ref));
-      return { timeZone: timeZoneOf(host), events: events.map(occurrenceOf) };
+      return { timeZone: timeZoneOf(host), draftedAt: host.now().toISOString(), events: events.map(occurrenceOf) };
     },
     preview: (payload) => {
       const [first] = payload.events;
       const single = payload.events.length === 1 && first;
+      const warnings = timingWarnings(payload.events, payload.draftedAt, payload.timeZone);
       return {
         title: single ? `Delete from calendar: ${first.title}` : `Delete ${payload.events.length} calendar events`,
-        body: payload.events
-          .map((e) => `${e.title}\n${when(e, payload.timeZone)} · ${e.calendarName}${e.recurring ? " · only this occurrence" : ""}`)
-          .join("\n\n"),
+        body: [
+          dateRangeLine(payload.events, payload.timeZone),
+          ...warnings.map((w) => `WARNING: ${w}`),
+          ...payload.events.map((e) => `${e.title}\n${when(e, payload.timeZone)} · ${e.calendarName}${e.recurring ? " · only this occurrence" : ""}`),
+        ].join("\n\n"),
         fields: [{ label: "Undo", value: "Deleted events can't be brought back from here." }],
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     },
     async execute(payload) {
@@ -394,6 +475,7 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
       "An empty location or notes clears it. For a repeating event only that one occurrence changes.",
     audience: "owner",
     privacy: "standard",
+    changesExisting: true,
     input: z.object({
       ref: RefField,
       title: z.string().min(1).max(200).optional(),
@@ -454,6 +536,7 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
       if (Object.keys(changes).length === 0) throw new Error("That is how the event already is; nothing would change.");
       return {
         timeZone: tz,
+        draftedAt: host.now().toISOString(),
         before: {
           ...occurrenceOf(current),
           ...(current.location ? { location: current.location.slice(0, 300) } : {}),
@@ -462,8 +545,15 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
         changes,
       };
     },
-    preview: ({ before, changes, timeZone }) => {
+    preview: ({ before, changes, timeZone, draftedAt }) => {
       const after = { start: changes.start ?? before.start, end: changes.end ?? before.end, allDay: changes.allDay ?? before.allDay };
+      // The event as it is now, and where it moves to: either being in the past or far away is worth a red line.
+      const warnings = [
+        ...new Set([
+          ...timingWarnings([before], draftedAt, timeZone),
+          ...(changes.start !== undefined ? timingWarnings([{ title: changes.title ?? before.title, ...after }], draftedAt, timeZone) : []),
+        ]),
+      ];
       const fields: Array<{ label: string; value: string }> = [];
       if (changes.title !== undefined) fields.push({ label: "Title", value: `${before.title} → ${changes.title}` });
       if (changes.start !== undefined) fields.push({ label: "When", value: `${when(before, timeZone)} → ${when(after, timeZone)}` });
@@ -477,8 +567,13 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
       if (before.recurring) fields.push({ label: "Repeats", value: "Only this occurrence changes, not the rest of the series." });
       return {
         title: `Change calendar event: ${before.title}`,
-        body: when(after, timeZone),
+        body: [
+          dateRangeLine(changes.start !== undefined ? [before, after] : [before], timeZone),
+          ...warnings.map((w) => `WARNING: ${w}`),
+          when(after, timeZone),
+        ].join("\n\n"),
         fields,
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     },
     async execute({ before, changes }) {
@@ -516,7 +611,17 @@ export function createCalendarPackage(host: HostServices, options: CalendarOptio
     },
   ];
 
-  return { name: "calendar", tools: [listEvents, findSlots, draftEvent, deleteEvents, updateEvent], doctor };
+  return {
+    name: "calendar",
+    tools: [listEvents, findSlots, draftEvent, deleteEvents, updateEvent],
+    doctor,
+    async contextLines() {
+      const calendars = await eventkit.calendars();
+      if (calendars.length === 0) return [];
+      const named = calendars.map((c) => `${c.title}${c.isDefault ? " (default)" : ""}${c.writable ? "" : " (read-only)"}`);
+      return [`Calendars (Apple Calendar): ${named.join(", ")}`];
+    },
+  };
 }
 
 async function chooseCalendar(calendars: readonly CalendarInfo[], name: string | undefined): Promise<CalendarInfo> {

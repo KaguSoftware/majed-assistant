@@ -16,12 +16,21 @@ import { loadSystemPrompt } from "./prompt.js";
 import { ollamaTools } from "./qwen-loop.js";
 import { loadToolPackages } from "./tool-packages.js";
 import { ClaudeBudget } from "./usage.js";
+import { peopleCheck, supabasePeople, type PeopleSource } from "./people.js";
 
 export async function composeDoctor(
   config: Config,
   env: Record<string, string | undefined>,
-): Promise<{ host: HostServices; packages: ToolPackage[]; promptText: string; check: () => Promise<NamedResult[]> }> {
+): Promise<{
+  host: HostServices;
+  packages: ToolPackage[];
+  promptText: string;
+  people: PeopleSource | undefined;
+  check: () => Promise<NamedResult[]>;
+}> {
   const host = createHost({ env, dataDir: config.dataDir, supabase: config.supabase });
+  // Read with Majed's own Kagu OS session, never the service role key.
+  const people = config.supabase ? supabasePeople({ ...config.supabase, kaguos: host.kaguos, fetch: host.fetch }) : undefined;
   const packages = await loadToolPackages(host, { dummy: config.enableDummyTools });
   const prompt = await loadSystemPrompt(config.systemPromptPath);
   const checks = [
@@ -38,8 +47,9 @@ export async function composeDoctor(
       numCtx: config.qwenNumCtx,
     }),
     ...packageChecks(packages),
+    peopleCheck(people),
   ];
-  return { host, packages, promptText: prompt.prompt, check: () => runDoctor(checks) };
+  return { host, packages, promptText: prompt.prompt, people, check: () => runDoctor(checks) };
 }
 
 /** Fails closed: without a way to tell who is calling, the brain does not start. */
@@ -58,7 +68,7 @@ export function buildAuthenticator(config: Config): Authenticator {
 
 export async function composeBrain(config: Config, env: Record<string, string | undefined>) {
   const auth = buildAuthenticator(config);
-  const { host, packages, promptText, check } = await composeDoctor(config, env);
+  const { host, packages, promptText, people, check } = await composeDoctor(config, env);
   const store = new LocalStore(path.join(config.dataDir, "assistant.sqlite"));
   const cloud = new CloudLog(
     store,
@@ -81,6 +91,7 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     systemPrompt: promptText,
     qwenModel: config.qwenModel,
     qwenNumCtx: config.qwenNumCtx,
+    ...(people ? { people } : {}),
     memoryCheck: async (model) => {
       const free = await availableMemoryBytes();
       if (free === undefined) host.log.warn("memory guard: could not read free memory, loading the model anyway");

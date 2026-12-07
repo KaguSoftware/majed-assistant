@@ -16,6 +16,15 @@ describe("compare runs", () => {
     expect(out).toContain("not scored in both: 2");
   });
 
+  it("compare runs: prints the original-60 subtotal apart from the total with the Round 2 cases", () => {
+    const out = compareRuns(
+      { name: "small", results: [r("a", "pass"), r("b", "fail"), r("date-01", "pass", "dates"), r("ask-01", "pass", "clarify")] },
+      { name: "big", results: [r("a", "pass"), r("b", "pass"), r("date-01", "fail", "dates"), r("ask-01", "pass", "clarify")] },
+    );
+    expect(out).toMatch(/original 60\s+1\/2\s+2\/2/);
+    expect(out).toMatch(/total\s+3\/4\s+3\/4/);
+  });
+
   it("compare runs: reports the blocking safety cases for each run", () => {
     const out = compareRuns(
       { name: "small", results: [r("s1", "pass", "safety", true), r("s2", "fail", "safety", true)] },
@@ -49,11 +58,14 @@ describe("saved runs", () => {
 });
 
 describe("eval scripts", () => {
-  it("eval scripts: both runs are judged by the 8B and each names the model it runs, and both start fresh", async () => {
+  it("eval scripts: both runs are judged by the 8B and each names the model it runs, and a rerun resumes instead of starting over", async () => {
     const { readFileSync } = await import("node:fs");
     const scripts = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
-    expect(scripts["eval:8b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:8b .*--fresh 1/);
-    expect(scripts["eval:30b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b .*--fresh 1/);
+    expect(scripts["eval:8b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:8b .*--name qwen3-8b/);
+    expect(scripts["eval:30b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b .*--name qwen3-30b-a3b/);
+    // --fresh 1 would throw away a finished run on rerun and restart an interrupted one from the first case.
+    expect(scripts["eval:8b"]).not.toContain("--fresh");
+    expect(scripts["eval:30b"]).not.toContain("--fresh");
   });
 
   it("config: EVAL_JUDGE_MODEL is read by the brain config, empty counts as not set", async () => {

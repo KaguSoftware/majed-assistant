@@ -11,6 +11,7 @@ import type { ClaudeCode } from "../../../apps/brain/src/claude-code.ts";
 import { CloudLog } from "../../../apps/brain/src/cloud-log.ts";
 import { LocalStore } from "../../../apps/brain/src/local-store.ts";
 import { McpRuns } from "../../../apps/brain/src/mcp-http.ts";
+import { staticPeople } from "../../../apps/brain/src/people.ts";
 import type { OllamaClient } from "../../../apps/brain/src/ollama.ts";
 import { route } from "../../../apps/brain/src/router.ts";
 import { ClaudeBudget } from "../../../apps/brain/src/usage.ts";
@@ -84,6 +85,7 @@ export async function runCase(c: EvalCase, asked: "qwen" | "claude", deps: RunDe
     systemPrompt: deps.systemPrompt,
     qwenModel: deps.qwenModel,
     qwenNumCtx: deps.qwenNumCtx,
+    ...(world.people ? { people: staticPeople(world.people) } : {}),
     now,
   });
   deps.onBrain?.(brain, mcpRuns);

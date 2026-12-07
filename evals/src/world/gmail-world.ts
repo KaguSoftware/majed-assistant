@@ -87,6 +87,10 @@ export function matchesQuery(thread: RawThread, query: string, now: number): boo
       } else if (key === "older_than") {
         const days = Number(/^(\d+)d$/.exec(value)?.[1] ?? "0");
         hit = lastDate(thread) < now - days * 86_400_000;
+      } else if ((key === "after" || key === "before") && /^\d+$/.test(value)) {
+        // The gmail package turns since and until into after: and before: in Unix seconds.
+        const at = Number(value) * 1000;
+        hit = thread.messages.some((m) => (key === "after" ? Number(m.internalDate) >= at : Number(m.internalDate) < at));
       } else hit = true; // an operator this replay does not know matches everything, so it never hides mail
     } else {
       hit = thread.messages.some((m) => haystack(m).includes(token.toLowerCase()));

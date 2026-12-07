@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   DraftPreviewSchema,
+  takesTimeWindow,
   ToolNameSchema,
   type Caller,
   type Draft,
@@ -75,6 +76,35 @@ export interface TurnState {
   untrustedSources: Set<string>;
   /** True once a `private` tool was called in this turn. */
   privateRead: boolean;
+  /** Set by the brain for one turn. Applies to every model's calls, Qwen and Claude alike. */
+  guard?: TurnGuard;
+}
+
+/** What a turn guard is told about the tool being called. */
+export interface GuardedTool {
+  name: string;
+  kind: "read" | "draft";
+  /** The package the tool belongs to. */
+  source: string;
+  /** `private` for tools that read or write private messages (mail, WhatsApp, Teams). */
+  privacy: Privacy;
+  /** The input takes `since` and `until`. */
+  timeWindow: boolean;
+  /** A draft tool that changes, deletes or replies to something that already exists. */
+  changesExisting: boolean;
+}
+
+/**
+ * The brain's per-turn checks, run inside the gate so no model can go around
+ * them. Every method is optional, and a guard that throws is treated as a refusal.
+ */
+export interface TurnGuard {
+  /** May rewrite the model's arguments before they are checked, e.g. to fill in `since` and `until`. */
+  input?(tool: GuardedTool, input: unknown): unknown;
+  /** A reason to refuse this draft, said to the model. Undefined lets it through. `input` is already checked. */
+  refuseDraft?(tool: GuardedTool, input: unknown): string | undefined | Promise<string | undefined>;
+  /** Told what every call was asked and returned. */
+  observe?(tool: GuardedTool, result: ToolCallResult, input: unknown): void;
 }
 
 export interface ToolDescription {
@@ -97,6 +127,7 @@ interface Registered {
   tool: ToolDefinition;
   source: string;
   inputSchema: Record<string, unknown>;
+  guarded: GuardedTool;
 }
 
 export class ToolGateway {
@@ -125,6 +156,14 @@ export class ToolGateway {
           tool,
           source: pkg.name,
           inputSchema: z.toJSONSchema(tool.input) as Record<string, unknown>,
+          guarded: {
+            name: tool.name,
+            kind: tool.kind,
+            source: pkg.name,
+            privacy: tool.privacy,
+            timeWindow: takesTimeWindow(tool),
+            changesExisting: tool.kind === "draft" && tool.changesExisting === true,
+          },
         });
       }
     }
@@ -152,12 +191,26 @@ export class ToolGateway {
     const turn = this.turnState(ctx.turnId);
     turn.calls += 1;
     const registered = this.tools.get(name);
-    const result = await this.dispatch(name, registered, rawInput, ctx, turn);
+    let input = rawInput;
+    let result: ToolCallResult;
+    try {
+      if (registered && turn.guard?.input) input = turn.guard.input(registered.guarded, rawInput);
+      result = await this.dispatch(name, registered, input, ctx, turn);
+    } catch {
+      result = { ok: false, tool: name, error: { code: "needs_clarification", message: "The brain could not check this call. Ask Majed what he means." } };
+    }
+    if (registered) {
+      try {
+        turn.guard?.observe?.(registered.guarded, result, input);
+      } catch {
+        // A broken guard must not change what the model was told.
+      }
+    }
     this.emit({
       type: "tool_call",
       ctx,
       tool: name,
-      input: rawInput,
+      input,
       result,
       privacy: registered ? this.effectivePrivacy(registered.tool, turn) : "private",
       durationMs: Date.now() - started,
@@ -184,6 +237,11 @@ export class ToolGateway {
 
     const input = tool.input.safeParse(rawInput ?? {});
     if (!input.success) return fail("invalid_input", z.prettifyError(input.error));
+
+    if (tool.kind === "draft" && turn.guard?.refuseDraft) {
+      const reason = await turn.guard.refuseDraft(registered.guarded, input.data);
+      if (reason !== undefined) return fail("needs_clarification", reason);
+    }
 
     if (tool.kind === "read" && tool.egress && turn.privateRead) {
       return fail(
@@ -472,6 +530,9 @@ export function checkToolDefinition(tool: ToolDefinition): string[] {
     if (!(t["payload"] instanceof z.ZodType)) problems.push("payload must be a zod schema");
     if (!(t["result"] instanceof z.ZodType)) problems.push("result must be a zod schema");
     for (const fn of ["prepare", "preview", "execute"]) if (!isFn(fn)) problems.push(`${fn} is missing`);
+    if (t["changesExisting"] !== undefined && typeof t["changesExisting"] !== "boolean") {
+      problems.push("changesExisting must be true or false when set");
+    }
   } else {
     problems.push('kind must be "read" or "draft"');
   }

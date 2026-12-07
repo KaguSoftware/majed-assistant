@@ -13,6 +13,7 @@ See docs/PLAN.md for the full spec.
 - `src/sql.ts`: every query against WhatsApp's `ChatStorage.sqlite`. A WhatsApp update that changes the layout is fixed here only; `pnpm doctor` ("whatsapp database") names the missing column.
 - `src/reader.ts`: read-only reader (opens the file read-only, fresh handle per call, zod-checked rows).
 - Tools: `whatsapp_unread`, `whatsapp_chat`, `whatsapp_search` (read, private, untrusted) and `whatsapp_draft` (draft: approving it only produces an Open in WhatsApp link; nothing is ever sent).
+- Time window: the three read tools take `since` and `until`, which the brain fills in from words like "today". With a window, `whatsapp_unread` counts only unread messages sent inside it, so weeks-old unread messages never show up for "today"; without one it lists every unread chat, as before. Its answer repeats the window used. A reversed window is refused.
 - `src/watcher.ts`: checks all chats for new incoming messages: at once when WhatsApp writes to its database files (file watching, about a second), and every 30 s as a safety net. It never selects message text. It keeps one number on disk (the last message id) and pushes only for priority senders. The push says "The message you were waiting for came": no name, number or text.
 - `src/push.ts`: reads my own device tokens from Kagu OS with my own session (row-level security, no service role) and sends through Expo.
 - `src/priority.ts`: the priority list, `whatsapp-priority.json` in the assistant data folder:

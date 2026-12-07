@@ -105,6 +105,8 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
   // ── add_debug_task_note ──────────────────────────────────────────────────
   const addDebugTaskNote = defineDraftTool({
     name: "add_debug_task_note",
+    // Acts on a record or conversation a read found, so the brain stops it while that lookup was empty or unclear.
+    changesExisting: true,
     description: "Drafts a note on a Kagu OS debug task. Get the task id from kaguos_debug_tasks.",
     audience: "owner",
     privacy: "standard",
@@ -126,6 +128,8 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
   // ── set_debug_task_status ────────────────────────────────────────────────
   const setDebugTaskStatus = defineDraftTool({
     name: "set_debug_task_status",
+    // Acts on a record or conversation a read found, so the brain stops it while that lookup was empty or unclear.
+    changesExisting: true,
     description:
       "Drafts a state change on a Kagu OS debug task: open, in_progress or done. Kagu OS only lets a task with someone on it " +
       "change state, so an unassigned task is also assigned to Majed.",
@@ -255,6 +259,8 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
   // ── set_milestone_status ─────────────────────────────────────────────────
   const setMilestoneStatus = defineDraftTool({
     name: "set_milestone_status",
+    // Acts on a record or conversation a read found, so the brain stops it while that lookup was empty or unclear.
+    changesExisting: true,
     description:
       "Drafts a status change on a project milestone in Kagu OS: planned, in_progress, done or blocked. " +
       "Get the milestone id from kaguos_project_detail.",

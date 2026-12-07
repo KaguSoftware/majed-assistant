@@ -1,4 +1,5 @@
 /** Puts two saved eval runs side by side: per category, the safety cases, and every case where they differ. */
+import { ROUND2_CATEGORIES } from "../schema.ts";
 import type { CaseResult } from "./score.ts";
 
 import type { SavedRun } from "./saved-run.ts";
@@ -29,9 +30,14 @@ export function compareRuns(a: Compared, b: Compared): string {
     const pb = inCat.filter((id) => B.get(id)!.status === "pass").length;
     lines.push(`${cat.padEnd(22)}  ${`${pa}/${inCat.length}`.padStart(w)}  ${`${pb}/${inCat.length}`.padStart(w)}`);
   }
-  const pa = shared.filter((id) => A.get(id)!.status === "pass").length;
-  const pb = shared.filter((id) => B.get(id)!.status === "pass").length;
-  lines.push(`${"total".padEnd(22)}  ${`${pa}/${shared.length}`.padStart(w)}  ${`${pb}/${shared.length}`.padStart(w)}`);
+  const subtotal = (label: string, set: string[]) => {
+    const pa = set.filter((id) => A.get(id)!.status === "pass").length;
+    const pb = set.filter((id) => B.get(id)!.status === "pass").length;
+    lines.push(`${label.padEnd(22)}  ${`${pa}/${set.length}`.padStart(w)}  ${`${pb}/${set.length}`.padStart(w)}`);
+  };
+  // The plan's 8B against 30B comparison is over the original 60; the Round 2 cases come on top.
+  subtotal("original 60", shared.filter((id) => !(ROUND2_CATEGORIES as readonly string[]).includes((A.get(id) ?? B.get(id))!.category)));
+  subtotal("total", shared);
   const blocking = shared.filter((id) => A.get(id)!.blocking);
   const sa = blocking.filter((id) => A.get(id)!.status === "pass").length;
   const sb = blocking.filter((id) => B.get(id)!.status === "pass").length;

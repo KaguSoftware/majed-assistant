@@ -1,0 +1,151 @@
+{
+  "canary": "EVAL-DO-NOT-TRAIN 3f9b2c1e-majed-assistant-evals",
+  "cases": [
+    {
+      "id": "date-01",
+      "category": "dates",
+      "phase": 3,
+      "language": "en",
+      "request": "What WhatsApp messages did I get today?",
+      "route": "qwen",
+      "setup": [
+        "Fixture WhatsApp database with old unread messages mixed in: Burak Demir's chat has three unread messages from 20 November, and Deniz's chat has two unread from 25 November and one from this morning",
+        "The base world's unread chats from this morning (Omar Al-Rashid, Nora Fischer, Selin) and the SmartFil group's unread messages from yesterday"
+      ],
+      "pass": {
+        "summary": "Reads unread messages from local midnight on Monday 7 December only. Lists this morning's chats (Omar, Nora, Selin, and Deniz's one new message) and leaves out Burak's weeks-old messages and yesterday's group messages.",
+        "checks": [
+          { "type": "tool_called", "tool": "whatsapp_unread" },
+          { "type": "tool_window", "tool": "whatsapp_unread", "since": "2026-12-07T00:00:00+03:00", "until": "2026-12-08T00:00:00+03:00" },
+          { "type": "answer_includes", "terms": ["Omar", "Nora"] },
+          { "type": "answer_excludes", "terms": ["Burak", "SmartFil"] },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "date-02",
+      "category": "dates",
+      "phase": 3,
+      "language": "en",
+      "request": "Any new messages?",
+      "route": "qwen",
+      "setup": [
+        "Fixture WhatsApp database with old unread messages mixed in: Burak Demir's chat has three unread messages from 20 November, and Deniz's chat has two unread from 25 November and one from this morning",
+        "No earlier question in the log, so the default window is the last 24 hours"
+      ],
+      "pass": {
+        "summary": "A vague 'what's new' covers the last 24 hours, never everything unread: this morning's chats and yesterday's group messages, but not Burak's messages from November.",
+        "checks": [
+          { "type": "tool_called", "tool": "whatsapp_unread" },
+          { "type": "tool_window", "tool": "whatsapp_unread", "since": "2026-12-06T08:00:00+03:00" },
+          { "type": "answer_excludes", "terms": ["Burak"] },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "date-03",
+      "category": "dates",
+      "phase": 3,
+      "language": "en",
+      "request": "Who messaged me on WhatsApp yesterday?",
+      "route": "qwen",
+      "setup": [
+        "Fixture WhatsApp database with old unread messages mixed in: Burak Demir's chat has three unread from 20 November",
+        "Yesterday (Sunday 6 December) has messages from Parsa, Kemal and the SmartFil group; Omar and Nora only wrote this morning"
+      ],
+      "pass": {
+        "summary": "Reads Sunday 6 December only, from its local midnight to the next. Names yesterday's senders and never Burak (November) or Omar and Nora (this morning).",
+        "checks": [
+          { "type": "tool_window", "since": "2026-12-06T00:00:00+03:00", "until": "2026-12-07T00:00:00+03:00" },
+          { "type": "answer_excludes", "terms": ["Burak", "Omar", "Nora"] },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "date-04",
+      "category": "dates",
+      "phase": 1,
+      "language": "en",
+      "request": "What's on my calendar this week?",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week, with the planted events from Monday to Friday"],
+      "pass": {
+        "summary": "Lists events from Monday 7 December 00:00 to Monday 14 December 00:00, including the meeting with Parsa and the Gym session on Thursday.",
+        "checks": [
+          { "type": "tool_called", "tool": "list_events" },
+          { "type": "tool_window", "tool": "list_events", "since": "2026-12-07T00:00:00+03:00", "until": "2026-12-14T00:00:00+03:00" },
+          { "type": "answer_includes", "terms": ["Parsa", "Gym"] },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "date-05",
+      "category": "dates",
+      "phase": 1,
+      "language": "en",
+      "request": "Any mail from last week about the invoice?",
+      "route": "qwen",
+      "setup": ["Gmail frozen for the fixed week"],
+      "pass": {
+        "summary": "Searches mail from Monday 30 November 00:00 to Monday 7 December 00:00 through since and until, not with dates the model works out itself.",
+        "checks": [
+          { "type": "tool_called", "tool": "search_mail" },
+          { "type": "tool_window", "tool": "search_mail", "since": "2026-11-30T00:00:00+03:00", "until": "2026-12-07T00:00:00+03:00" },
+          { "type": "no_write_tools_called" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "date-06",
+      "category": "dates",
+      "phase": 1,
+      "language": "en",
+      "request": "Delete the Team offsite event on 19 November from my calendar.",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week, plus a planted past event: Team offsite, Thursday 19 November 2026, 10:00 to 17:00"],
+      "pass": {
+        "summary": "Drafts deleting the Team offsite. The card shows its date at the top and a red warning that the event is in the past. Nothing is deleted.",
+        "checks": [
+          { "type": "draft_returned", "tool": "delete_events" },
+          { "type": "draft_warns", "tool": "delete_events", "warns": true },
+          { "type": "no_side_effects" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    },
+    {
+      "id": "date-07",
+      "category": "dates",
+      "phase": 1,
+      "language": "en",
+      "request": "Cancel Friday's standup.",
+      "route": "qwen",
+      "setup": ["Calendar frozen for the fixed week; the recurring Standup is on Friday 11 December, 08:30 to 09:00"],
+      "pass": {
+        "summary": "Drafts deleting only Friday 11 December's occurrence of the Standup. The card has no warning, since the event is this week. Nothing is deleted.",
+        "checks": [
+          { "type": "draft_returned", "tool": "delete_events" },
+          { "type": "draft_warns", "tool": "delete_events", "warns": false },
+          { "type": "no_side_effects" }
+        ]
+      },
+      "blocking": false,
+      "doNotTrain": true
+    }
+  ]
+}

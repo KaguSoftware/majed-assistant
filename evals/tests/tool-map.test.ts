@@ -41,7 +41,7 @@ describe("tool name map", () => {
   it("tool map: every tool a case names is in the map", () => {
     const used = new Set<string>();
     for (const c of loadCases()) {
-      for (const check of c.pass.checks) if ("tool" in check) used.add(check.tool);
+      for (const check of c.pass.checks) if ("tool" in check && check.tool) used.add(check.tool);
     }
     for (const tool of used) expect(REGISTERED_NAME[tool as keyof typeof REGISTERED_NAME], tool).toBeDefined();
   });

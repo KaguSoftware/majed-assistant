@@ -25,6 +25,13 @@ describe("gmail replay", () => {
     expect(t.filter((x) => matchesQuery(x, "-from:parsa newer_than:30d", NOW.getTime())).map((x) => x.id)).toEqual(["t2"]);
   });
 
+  it("gmail replay: after: and before: in Unix seconds keep only threads with mail inside the window", () => {
+    const t = mail.personal.threads;
+    const at = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+    expect(t.filter((x) => matchesQuery(x, `after:${at("2026-12-06T00:00:00Z")}`, NOW.getTime())).map((x) => x.id)).toEqual(["t2"]);
+    expect(t.filter((x) => matchesQuery(x, `in:inbox before:${at("2026-12-06T00:00:00Z")}`, NOW.getTime())).map((x) => x.id)).toEqual(["t1", "t3"]);
+  });
+
   it("gmail replay: the real gmail tools search and read the frozen threads", async () => {
     const replay = gmailReplay(mail, NOW);
     const pkg = createGmailPackage(replay.host());

@@ -218,6 +218,8 @@ export interface TestBrainOptions {
   cloudDown?: boolean;
   /** The free-memory check before Qwen loads. Without it nothing is checked. */
   memoryCheck?: BrainDeps["memoryCheck"];
+  /** The people directory. Without it nobody is looked up. */
+  people?: BrainDeps["people"];
 }
 
 export function testBrain(options: TestBrainOptions = {}) {
@@ -254,6 +256,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     qwenModel: "qwen3:8b",
     qwenNumCtx: 8192,
     ...(options.memoryCheck ? { memoryCheck: options.memoryCheck } : {}),
+    ...(options.people ? { people: options.people } : {}),
     now,
   });
   mcpApp = createMcpApp(brain.gateway, mcpRuns);

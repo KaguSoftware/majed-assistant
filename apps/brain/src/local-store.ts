@@ -242,6 +242,18 @@ export class LocalStore {
       .reverse();
   }
 
+  /** The newest finished requests of one user across all conversations, newest first. Local only. */
+  recentRequests(userId: string, limit = 50): Array<{ createdAt: string; request: string }> {
+    return z
+      .array(z.object({ created_at: z.string(), request: z.string() }))
+      .parse(
+        this.db
+          .prepare("select created_at, request from turns where user_id = ? and finished_at is not null order by created_at desc, rowid desc limit ?")
+          .all(userId, limit),
+      )
+      .map((r) => ({ createdAt: r.created_at, request: r.request }));
+  }
+
   conversationOwner(id: string): string | undefined {
     const row = this.db.prepare(CONVERSATION_SELECT).get(id);
     return row ? ConversationRow.parse(row).user_id : undefined;
