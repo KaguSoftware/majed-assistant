@@ -49,7 +49,7 @@ Every shape is a zod schema in `src/api.ts`. The Kagu OS panel builds on that fi
 
 Every `/v1` route needs `Authorization: Bearer <token>`: a Kagu OS login token of an admin, or `BRAIN_LOCAL_TOKEN` on this Mac. The brain checks the Kagu OS token with Supabase and reads the caller's own `profiles.is_admin` as that user. Majed's user id makes the caller the `owner`; any other admin is `admin` and only gets tools marked for admins. With no way to tell who is calling, the brain refuses to start.
 
-The chat stream sends one `turn.started`, then any number of `text.delta`, `tool.call` and `draft.created`, then exactly one `turn.finished` with the final answer, the model that wrote it and a `stopReason` (`answered`, `step_cap`, `claude_limit` or `error`). Replace streamed text with `turn.finished.answer`.
+The chat stream sends one `turn.started`, then any number of `text.delta`, `tool.call` and `draft.created`, then exactly one `turn.finished` with the final answer, the model that wrote it and a `stopReason` (`answered`, `step_cap`, `claude_limit`, `error` or `interrupted`). `interrupted` means the caller went away mid-answer, as when Majed talks over a live voice answer; `answer` is then the text streamed before that, or "Stopped.". It is opt-in: only a client that sends `X-Assistant-Stop-Reasons: interrupted` gets it, on `/v1/chat` and `GET /v1/conversations/:id`; everyone else gets `error` and, for its own cut-off turns, "Stopped." as before. Replace streamed text with `turn.finished.answer`.
 
 The brain speaks its own small event format, not the Vercel AI SDK's wire format. The Kagu OS server sits between the panel and the brain anyway, so it translates there, and the brain stays independent of AI SDK versions.
 

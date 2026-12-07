@@ -106,6 +106,16 @@ describe("brain client", () => {
     expect(JSON.parse(String(seen?.init.body))).toEqual({ message: "what's on tomorrow", conversationId: CONVERSATION });
   });
 
+  it("brain client: chat opts in to the interrupted stop reason, so a cut-off answer is kept", async () => {
+    let headers: Record<string, string> | undefined;
+    const fakeFetch = (async (_url: string, init: RequestInit) => {
+      headers = init.headers as Record<string, string>;
+      return new Response(new Blob([]).stream());
+    }) as unknown as typeof fetch;
+    for await (const _ of createBrainClient("http://127.0.0.1:8787", "t", fakeFetch).chat("hi", undefined, new AbortController().signal)) void _;
+    expect(headers?.["x-assistant-stop-reasons"]).toBe("interrupted");
+  });
+
   it("brain client: turns a brain error body into a BrainError with its code", async () => {
     const fakeFetch = (async () => Response.json({ error: { code: "no_speech", message: "nothing heard" } }, { status: 422 })) as unknown as typeof fetch;
     const client = createBrainClient("http://127.0.0.1:8787", "t", fakeFetch);

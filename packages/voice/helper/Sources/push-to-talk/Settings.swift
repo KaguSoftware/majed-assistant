@@ -400,6 +400,14 @@ struct Settings {
     var hotkey: Hotkey
     /// Set when VOICE_HOTKEY was given but could not be read; the default is used instead.
     var hotkeyProblem: String?
+    /** Starts and ends a live conversation. VOICE_LIVE_HOTKEY, default Control+Option+L. */
+    var liveHotkey: Hotkey = parseHotkey(defaultLiveHotkeyText)!
+    /// Set when VOICE_LIVE_HOTKEY could not be read or is the push-to-talk key; the menu item still works.
+    var liveHotkeyProblem: String?
+    /// False when the live hotkey would clash with push to talk, so it is not registered.
+    var liveHotkeyEnabled: Bool = true
+    /** A live conversation ends by itself after this many minutes without speech. VOICE_LIVE_IDLE_MINUTES, 1 to 120, default 5. */
+    var liveIdleMinutes: Int = defaultLiveIdleMinutes
     /** Short sounds when listening starts and stops. VOICE_SOUNDS=off turns them off. */
     var sounds: Bool = true
     /** The floating status panel. VOICE_HUD=off leaves only the menu bar icon. */
@@ -430,17 +438,32 @@ struct Settings {
         if let text = value("VOICE_HOTKEY") {
             if let parsed = parseHotkey(text) { hotkey = parsed } else { problem = "VOICE_HOTKEY \"\(text)\" is not a hotkey; using \(hotkey.label)" }
         }
+        var liveHotkey: Hotkey? = parseHotkey(defaultLiveHotkeyText)!
+        var liveProblem: String?
+        if let text = value("VOICE_LIVE_HOTKEY") {
+            if let parsed = parseHotkey(text) { liveHotkey = parsed } else { liveProblem = "VOICE_LIVE_HOTKEY \"\(text)\" is not a hotkey; using \(liveHotkey!.label)" }
+        }
+        if liveHotkey == hotkey {
+            liveProblem = "VOICE_LIVE_HOTKEY is the same key as push to talk; use the menu to start a conversation"
+            liveHotkey = nil
+        }
         let port = value("BRAIN_PORT").flatMap { Int($0) }.flatMap { (1...65535).contains($0) ? $0 : nil } ?? 8787
         let on = { (name: String) -> Bool in !["off", "false", "0", "no"].contains((value(name) ?? "on").lowercased()) }
         // Opt-in: anything but a clear yes leaves the always-on microphone off.
         let optIn = { (name: String) -> Bool in ["on", "true", "1", "yes"].contains((value(name) ?? "off").lowercased()) }
         let phrase = wakeWords(value("VOICE_WAKE_PHRASE") ?? "").joined(separator: " ")
-        return Settings(
+        var settings = Settings(
             token: value("BRAIN_LOCAL_TOKEN"), port: port, hotkey: hotkey, hotkeyProblem: problem,
             sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: optIn("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase,
             wakeTools: parseWakeTools(value("VOICE_WAKE_TOOLS")),
             voiceNames: ["en": value("VOICE_EN") ?? defaultVoiceNames["en"]!, "ar": value("VOICE_AR") ?? defaultVoiceNames["ar"]!, "tr": value("VOICE_TR") ?? defaultVoiceNames["tr"]!],
             recognition: Recognition.parse(value("VOICE_RECOGNITION")), envFile: envFile)
+        settings.liveHotkey = liveHotkey ?? settings.liveHotkey
+        settings.liveHotkeyEnabled = liveHotkey != nil
+        settings.liveHotkeyProblem = liveProblem
+        // There is no "never": a forgotten conversation must not keep the microphone open and read answers to the room.
+        settings.liveIdleMinutes = value("VOICE_LIVE_IDLE_MINUTES").flatMap { Int($0) }.flatMap { (1...120).contains($0) ? $0 : nil } ?? defaultLiveIdleMinutes
+        return settings
     }
 
     /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
@@ -657,6 +680,72 @@ func runSelfTest() -> Bool {
     log.add("record", seconds: 3.2)
     log.add("apple", seconds: 0.153)
     check("timings: steps are names and whole milliseconds", log.line == "record 3200ms, apple 153ms" && log.json == ["record": 3200, "apple": 153])
+
+    check("live hotkey: the default is Control+Option+L", empty.liveHotkey.label == "⌃⌥L" && empty.liveHotkeyEnabled && empty.liveHotkeyProblem == nil)
+    let liveSet = Settings.from(environment: [:], file: ["VOICE_LIVE_HOTKEY": "cmd+shift+l"], envFile: nil)
+    check("live hotkey: VOICE_LIVE_HOTKEY sets it", liveSet.liveHotkey.label == "⇧⌘L" && liveSet.liveHotkeyEnabled)
+    let liveBad = Settings.from(environment: ["VOICE_LIVE_HOTKEY": "nonsense"], file: [:], envFile: nil)
+    check("live hotkey: a bad VOICE_LIVE_HOTKEY falls back to the default and says so", liveBad.liveHotkey.label == "⌃⌥L" && liveBad.liveHotkeyEnabled && liveBad.liveHotkeyProblem != nil)
+    let liveClash = Settings.from(environment: ["VOICE_LIVE_HOTKEY": "ctrl+opt+space"], file: [:], envFile: nil)
+    check("live hotkey: the push-to-talk key is refused, so one key never does both", !liveClash.liveHotkeyEnabled && liveClash.liveHotkeyProblem != nil)
+
+    check("live page: messages with a known state are read", parseLiveMessage(["state": "listening"]) == LiveMessage(state: .listening, detail: nil) && parseLiveMessage(["state": "problem", "detail": "no worker"]) == LiveMessage(state: .problem, detail: "no worker"))
+    check("live page: unknown states and other shapes are ignored", parseLiveMessage(["state": "approve"]) == nil && parseLiveMessage("listening") == nil && parseLiveMessage(["state": 3]) == nil && parseLiveMessage([String: Any]()) == nil)
+    check("live page: a long detail is cut to 300 characters", parseLiveMessage(["state": "problem", "detail": String(repeating: "x", count: 900)])?.detail?.count == 300)
+    check("live page: only http://127.0.0.1:7890 may load or use the microphone", liveOriginAllowed(scheme: "http", host: "127.0.0.1", port: 7890) && !liveOriginAllowed(scheme: "http", host: "localhost", port: 7890) && !liveOriginAllowed(scheme: "https", host: "127.0.0.1", port: 7890) && !liveOriginAllowed(scheme: "http", host: "127.0.0.1", port: 8787) && !liveOriginAllowed(scheme: "http", host: "evil.example", port: 7890) && !liveOriginAllowed(scheme: nil, host: nil, port: nil))
+    check("live page: the panel opens the embedded page on the page server", livePageURL.absoluteString == "http://127.0.0.1:7890/?embedded=1")
+
+    var hold = WakeHold()
+    check("live wake: a running wake phrase is stopped when a conversation starts", hold.begin(wakeRunning: true))
+    check("live wake: starting twice does not stop it twice or forget it was on", !hold.begin(wakeRunning: false) && hold.restore)
+    check("live wake: it comes back on when the conversation ends", hold.end())
+    check("live wake: ending twice does not start it twice", !hold.end())
+    var offHold = WakeHold()
+    check("live wake: a wake phrase that was off stays off after the conversation", !offHold.begin(wakeRunning: false) && !offHold.end())
+    check("live status: listening shows the red mic, thinking and speaking show their icons, ended shows nothing", liveStatus(.listening)?.phase == .recording && liveStatus(.thinking)?.phase == .working && liveStatus(.speaking)?.phase == .speaking && liveStatus(.ended) == nil && liveStatus(.problem) == nil)
+
+    check("live idle: the default is 5 minutes, VOICE_LIVE_IDLE_MINUTES changes it, and a bad or zero value keeps 5", empty.liveIdleMinutes == 5 && Settings.from(environment: [:], file: ["VOICE_LIVE_IDLE_MINUTES": "10"], envFile: nil).liveIdleMinutes == 10 && Settings.from(environment: ["VOICE_LIVE_IDLE_MINUTES": "0"], file: [:], envFile: nil).liveIdleMinutes == 5 && Settings.from(environment: ["VOICE_LIVE_IDLE_MINUTES": "never"], file: [:], envFile: nil).liveIdleMinutes == 5)
+
+    // Every way a live conversation ends brings the wake phrase back if it was on, through `ended`.
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    func liveStarted(wake: Bool = true) -> LiveController {
+        var c = LiveController()
+        _ = c.start(now: t0, wakeRunning: wake)
+        c.state(.listening, now: t0.addingTimeInterval(2))
+        return c
+    }
+    var menuEnd = liveStarted()
+    check("live end (menu or hotkey): asks the page to stop, then the end restores the wake phrase with no problem shown", menuEnd.requestEnd() == [.stopConversation] && menuEnd.requestEnd() == [] && menuEnd.ended(problem: nil) == LiveEnd(restartWake: true, message: nil, problem: false) && !menuEnd.active)
+    var panelClosed = liveStarted()
+    check("live end (panel closed): the wake phrase comes back", panelClosed.ended(problem: nil)?.restartWake == true)
+    var pageProblem = liveStarted()
+    check("live end (worker left, page error): the problem is shown and the wake phrase comes back", pageProblem.ended(problem: "The assistant left the conversation.") == LiveEnd(restartWake: true, message: "The assistant left the conversation.", problem: true))
+    var neverConnected = LiveController()
+    check("live start: a running wake phrase is stopped", neverConnected.start(now: t0, wakeRunning: true) == [.stopWake])
+    check("live timeout: no state from the page for 20 seconds ends it", neverConnected.tick(now: t0.addingTimeInterval(19)) == [] && neverConnected.tick(now: t0.addingTimeInterval(20)) == [.stopConversation])
+    let timedOut = neverConnected.ended(problem: nil)
+    check("live timeout: shown as a problem that says to run pnpm doctor, and the wake phrase comes back", timedOut?.problem == true && timedOut?.message?.contains("pnpm doctor") == true && timedOut?.restartWake == true)
+    var idle = liveStarted()
+    idle.state(.thinking, now: t0.addingTimeInterval(60))
+    idle.state(.speaking, now: t0.addingTimeInterval(70))
+    idle.state(.listening, now: t0.addingTimeInterval(90))
+    check("live idle: speech or a spoken answer keeps it going", idle.tick(now: t0.addingTimeInterval(90 + 299)) == [])
+    check("live idle: 5 minutes without speech after the answer ends it", idle.tick(now: t0.addingTimeInterval(90 + 300)) == [.stopConversation])
+    check("live idle: said plainly, not as a problem, and the wake phrase comes back", idle.ended(problem: nil) == LiveEnd(restartWake: true, message: "Live conversation ended after 5 minutes without speech.", problem: false))
+    var longAnswer = liveStarted()
+    longAnswer.state(.thinking, now: t0.addingTimeInterval(10))
+    check("live idle: an ask-Claude answer that stays in thinking longer than the limit is not ended for no speech", longAnswer.tick(now: t0.addingTimeInterval(10 + 400)) == [])
+    longAnswer.state(.speaking, now: t0.addingTimeInterval(420))
+    check("live idle: a spoken answer longer than the limit is not ended either", longAnswer.tick(now: t0.addingTimeInterval(420 + 400)) == [])
+    longAnswer.state(.listening, now: t0.addingTimeInterval(900))
+    check("live idle: the idle clock starts when it goes back to listening, and silence for the limit ends it", longAnswer.tick(now: t0.addingTimeInterval(900 + 299)) == [] && longAnswer.tick(now: t0.addingTimeInterval(900 + 300)) == [.stopConversation])
+    var wakeWasOff = liveStarted(wake: false)
+    check("live end: a wake phrase that was off stays off", wakeWasOff.ended(problem: nil)?.restartWake == false)
+    var twice = liveStarted()
+    _ = twice.ended(problem: nil)
+    check("live end: a second end report is ignored, so the wake phrase is not started twice", twice.ended(problem: nil) == nil)
+    var startedTwice = liveStarted()
+    check("live start: a second start while one is on does nothing", startedTwice.start(now: t0, wakeRunning: false) == [])
 
     for name in failures { print("FAILED  \(name)") }
     print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")

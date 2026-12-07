@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Live conversation, 1 of 3: the LiveKit server, at login, restarted if it stops.
+  It listens on 127.0.0.1 only (see packages/voice-live/livekit.yaml).
+
+  Do not copy this file by hand: the placeholders are filled in by
+    pnpm --filter @assistant/voice-live run services:install
+  which installs all three live conversation services. `pnpm doctor` checks them.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.majed.assistant.livekit</string>
+  <key>WorkingDirectory</key>
+  <string>REPO_PATH/packages/voice-live</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>LIVEKIT_SERVER_PATH</string>
+    <string>--config</string>
+    <string>REPO_PATH/packages/voice-live/livekit.yaml</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>PATH_VALUE</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>REPO_PATH/data/voice-live-livekit.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPO_PATH/data/voice-live-livekit.log</string>
+</dict>
+</plist>

@@ -17,6 +17,9 @@ const ChatEventSchema = z.discriminatedUnion("type", [
 ]);
 export type BrainChatEvent = z.infer<typeof ChatEventSchema>;
 
+/** Mirrors STOP_REASONS_HEADER in apps/brain/src/api.ts (this package never imports the brain). */
+export const STOP_REASONS_HEADER = "x-assistant-stop-reasons";
+
 const ErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 
 export class BrainError extends Error {
@@ -60,7 +63,8 @@ export function createBrainClient(baseUrl: string, token: string, fetchImpl: typ
     async *chat(message, conversationId, signal) {
       const response = await fetchImpl(`${baseUrl}/v1/chat`, {
         method: "POST",
-        headers: headers("application/json"),
+        // Opts in to the brain's `interrupted` stop reason: talking over an answer keeps what was already said.
+        headers: { ...headers("application/json"), [STOP_REASONS_HEADER]: "interrupted" },
         body: JSON.stringify(conversationId ? { message, conversationId } : { message }),
         signal,
       });

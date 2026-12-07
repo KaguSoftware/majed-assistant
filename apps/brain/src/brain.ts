@@ -138,12 +138,25 @@ export class Brain {
     return id;
   }
 
-  async runTurn(caller: Caller, conversationId: string, request: ChatRequest, emit: Emit, signal: AbortSignal): Promise<void> {
+  /** `options.interrupted`: the client opted in to `interrupted` (see api.ts); without it a cut-off turn is stored as before. */
+  async runTurn(caller: Caller, conversationId: string, request: ChatRequest, emit: Emit, signal: AbortSignal, options: { interrupted?: boolean } = {}): Promise<void> {
     const { store, cloud } = this.deps;
     const started = Date.now();
     const createdAt = this.now().toISOString();
     const routed = route(request.message);
     const turnId = randomUUID();
+    // What was streamed so far, kept as the answer if the caller goes away mid-answer.
+    // A tool call or draft between model rounds starts a new paragraph, so the rounds' text does not run together.
+    let streamed = "";
+    let newRound = false;
+    const send = emit;
+    emit = (event) => {
+      if (event.type === "text.delta") {
+        streamed = newRound && streamed.trim() ? `${streamed.trimEnd()}\n\n${event.text.trimStart()}` : streamed + event.text;
+        newRound = false;
+      } else if (event.type === "tool.call" || event.type === "draft.created") newRound = true;
+      send(event);
+    };
     const ctx: ToolContext = { caller, conversationId, turnId, model: routed.model, signal };
     const conversation = store.openConversation(conversationId, caller.userId, createdAt);
     const wasPrivate = conversation.private;
@@ -186,6 +199,7 @@ export class Brain {
     } catch (error) {
       outcome = { answer: explain(error, signal), stopReason: "error" };
     }
+    if (options.interrupted && signal.aborted && outcome.stopReason === "error") outcome = { ...outcome, ...interrupted(streamed) };
 
     const isPrivate = wasPrivate || state.privateRead;
     store.updateConversation(conversationId, { private: isPrivate, taintedBy: [...state.untrustedSources] });
@@ -396,6 +410,17 @@ export class Brain {
       this.live.get(draft.createdBy.turnId)?.({ type: "draft.created", draft });
     }
   }
+}
+
+/**
+ * A turn cut off because the caller went away, as when Majed talks over the live
+ * voice answer. The text already streamed stays the answer, so the next turn
+ * knows what was said; the stop reason keeps it out of the error count.
+ */
+function interrupted(streamed: string): { answer: string; stopReason: StopReason } {
+  // Thinking is never part of the answer, even when the cut came before its closing tag.
+  const text = streamed.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, "").trim();
+  return { answer: text || "Stopped.", stopReason: "interrupted" };
 }
 
 function explain(error: unknown, signal: AbortSignal): string {

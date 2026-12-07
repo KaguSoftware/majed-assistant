@@ -11,6 +11,11 @@
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>When you turn on the wake phrase ("Hey bro"), Majed's assistant listens for it with speech recognition that runs on this Mac only; Apple's servers are not used.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Majed's assistant records while you hold the push-to-talk key and, if you turn on the wake phrase, listens for it all the time. Audio is only sent to the assistant on this Mac; the question's text is then logged like a typed question.</string>
+    <string>Majed's assistant records while you hold the push-to-talk key and, if you turn on the wake phrase, listens for it all the time. During a live conversation, which you start from the menu, it listens until you end it. Audio is only sent to the assistant on this Mac; the question's text is then logged like a typed question.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
 </dict>
 </plist>

@@ -8,7 +8,11 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:safety": "vitest run safety",
+    "worker": "tsx --env-file=../../.env.local src/worker.ts start",
+    "page-server": "tsx --env-file=../../.env.local src/page-server.ts",
+    "services:install": "tsx src/install-services.ts"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",

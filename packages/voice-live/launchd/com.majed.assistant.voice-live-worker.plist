@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Live conversation, 2 of 3: the agent worker, at login, restarted if it stops.
+  It joins each room, listens, asks the brain on 127.0.0.1 and speaks the answer.
+  It never loads the tool packages. Settings come from REPO_PATH/.env.local.
+
+  Do not copy this file by hand: the placeholders are filled in by
+    pnpm --filter @assistant/voice-live run services:install
+  which installs all three live conversation services. `pnpm doctor` checks them.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.majed.assistant.voice-live-worker</string>
+  <key>WorkingDirectory</key>
+  <string>REPO_PATH</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>PNPM_PATH</string>
+    <string>--silent</string>
+    <string>--filter</string>
+    <string>@assistant/voice-live</string>
+    <string>run</string>
+    <string>worker</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>PATH_VALUE</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>REPO_PATH/data/voice-live-worker.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPO_PATH/data/voice-live-worker.log</string>
+</dict>
+</plist>

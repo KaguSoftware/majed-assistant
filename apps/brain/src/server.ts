@@ -11,7 +11,10 @@ import {
   DraftListQuerySchema,
   EditRequestSchema,
   FeedbackRequestSchema,
+  STOP_REASONS_HEADER,
   StopReasonSchema,
+  acceptsInterrupted,
+  stopReasonFor,
   type ApiErrorCode,
   type ChatEvent,
   type ConversationResponse,
@@ -83,7 +86,8 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
       const emit = (event: ChatEvent): void => {
         queue = queue.then(() => stream.writeSSE({ event: event.type, data: JSON.stringify(event) })).catch(() => {});
       };
-      await brain.runTurn(caller, conversationId, request, emit, abort.signal);
+      // Only a client that opted in has a cut-off turn kept as `interrupted`; for the rest it stays as before.
+      await brain.runTurn(caller, conversationId, request, emit, abort.signal, { interrupted: acceptsInterrupted(c.req.header(STOP_REASONS_HEADER)) });
       await queue;
     });
   });
@@ -91,6 +95,7 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
   app.get("/v1/conversations/:id", (c) => {
     const turns = brain.conversation(c.get("caller"), c.req.param("id"));
     if (!turns) return fail(c, 404, "not_found", "There is no such conversation.");
+    const interruptedOk = acceptsInterrupted(c.req.header(STOP_REASONS_HEADER));
     const response: ConversationResponse = {
       conversationId: c.req.param("id"),
       turns: turns.map((t) => ({
@@ -99,7 +104,7 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
         model: t.model,
         request: t.request,
         answer: t.answer ?? "",
-        stopReason: StopReasonSchema.catch("error").parse(t.stopReason),
+        stopReason: stopReasonFor(StopReasonSchema.catch("error").parse(t.stopReason), interruptedOk),
       })),
     };
     return c.json(response);

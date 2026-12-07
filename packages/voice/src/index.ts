@@ -1,6 +1,7 @@
 import type { ToolPackageFactory } from "@assistant/mcp-server";
 import { loadVoiceConfig } from "./config.js";
 import { createDoctorChecks } from "./doctor.js";
+import { createLiveServiceChecks } from "./live-services.js";
 import { createVoiceRoutes } from "./routes.js";
 import { systemRun } from "./run.js";
 import { createSynthesizer } from "./speak.js";
@@ -9,6 +10,7 @@ import { createWhisperServer } from "./whisper-server.js";
 
 export * from "./config.js";
 export * from "./language.js";
+export * from "./live-services.js";
 export * from "./routes.js";
 export * from "./speak.js";
 export * from "./transcribe.js";
@@ -27,7 +29,8 @@ export const createToolPackage: ToolPackageFactory = (host) => {
   return {
     name: "voice",
     tools: [],
-    doctor: createDoctorChecks(config, systemRun),
+    // The live conversation services are checked here too, so the brain never loads LiveKit to check them.
+    doctor: [...createDoctorChecks(config, systemRun), ...createLiveServiceChecks({ run: systemRun, fetch: host.fetch })],
     routes: createVoiceRoutes(config, { transcribe: createTranscriber(config, systemRun, whisper), speak: createSynthesizer(config, systemRun) }, host.log),
   };
 };

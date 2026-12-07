@@ -12,6 +12,10 @@
 // A wake-started answer is only spoken if every tool it used is on the
 // VOICE_WAKE_TOOLS allowlist (web search and web fetch by default).
 //
+// "Start conversation" in the menu (or VOICE_LIVE_HOTKEY, default Control+Option+L)
+// starts a hands-free live conversation through the live voice services on this
+// Mac (see Live.swift); the wake phrase is off until it ends.
+//
 //   push-to-talk                              run the menu bar helper
 //   push-to-talk --check                      print what it found (hotkey, token, brain), no secrets
 //   push-to-talk --ask q.m4a [--out a.m4a]    send a recorded question, no microphone or hotkey needed
@@ -21,6 +25,9 @@ import AppKit
 import AVFoundation
 import Carbon.HIToolbox
 import Speech
+
+/// The live conversation hotkey's id; push to talk is 1.
+let liveHotKeyId: UInt32 = 2
 
 struct ApiFailure: Error {
     var message: String
@@ -153,6 +160,12 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private var work: Task<Void, Never>?
     private var wake: WakeListener?
     private let wakeItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let liveItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private var liveHotKeyRef: EventHotKeyRef?
+    /// The live conversation, while one is on.
+    private var live: LiveConversation?
+    private var liveControl = LiveController()
+    private var liveTimer: Timer?
     /// Follow-up questions stay in one conversation until "New conversation" is chosen. Wake-phrase questions keep their own.
     private var conversations = Conversations()
 
@@ -174,6 +187,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         menu.addItem(stateLine)
         menu.addItem(hintLine)
         menu.addItem(.separator())
+        liveItem.action = #selector(toggleLive)
+        liveItem.target = self
+        menu.addItem(liveItem)
+        setLiveItem()
         wakeItem.title = "Listen for “\(wakeName)”"
         wakeItem.action = #selector(toggleWake)
         wakeItem.target = self
@@ -203,6 +220,9 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             show(.idle, "Push to talk is ready", detail: settings.hotkeyProblem ?? how, stayFor: 3.5)
             setMenu(.idle, "Ready")
             if wakeEnabled { startWake() }
+            if settings.liveHotkeyEnabled && !registerLiveHotKey() {
+                NSLog("live conversation hotkey %@ is taken by another app; the menu item still works", settings.liveHotkey.label)
+            }
         }
         // Same for speech recognition, which the hotkey now uses while you talk.
         if settings.recognition == .apple { SFSpeechRecognizer.requestAuthorization { _ in } }
@@ -216,6 +236,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
     /// Quitting while the hotkey is held: the recording was never sent, so it is deleted rather than left in the temp folder.
     func applicationWillTerminate(_ notification: Notification) {
+        live?.stop()
         dictation?.cancel()
         recorder?.stop()
         recorder = nil
@@ -272,6 +293,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleWake() {
+        if live != nil {
+            show(.idle, "“\(wakeName)” is off during a live conversation", detail: "It comes back on by itself when the conversation ends.", stayFor: 3)
+            return
+        }
         let on = !(wake?.isRunning ?? false)
         UserDefaults.standard.set(on, forKey: "wakeEnabled")
         if on {
@@ -360,8 +385,13 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             guard let event, let userData else { return noErr }
             let app = Unmanaged<PushToTalk>.fromOpaque(userData).takeUnretainedValue()
             let kind = GetEventKind(event)
+            var key = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
             DispatchQueue.main.async {
-                if kind == UInt32(kEventHotKeyPressed) { app.keyDown() } else if kind == UInt32(kEventHotKeyReleased) { app.keyUp() }
+                if key.id == liveHotKeyId {
+                    // The live key toggles on press; its release means nothing.
+                    if kind == UInt32(kEventHotKeyPressed) { app.toggleLive() }
+                } else if kind == UInt32(kEventHotKeyPressed) { app.keyDown() } else if kind == UInt32(kEventHotKeyReleased) { app.keyUp() }
             }
             return noErr
         }
@@ -371,10 +401,107 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         return RegisterEventHotKey(settings.hotkey.keyCode, settings.hotkey.modifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef) == noErr
     }
 
+    /// The live conversation key, on the same handler as push to talk (registered first).
+    private func registerLiveHotKey() -> Bool {
+        let id = EventHotKeyID(signature: OSType(0x5054_5431), id: liveHotKeyId)
+        return RegisterEventHotKey(settings.liveHotkey.keyCode, settings.liveHotkey.modifiers, id, GetApplicationEventTarget(), 0, &liveHotKeyRef) == noErr
+    }
+
+    // ── Live conversation ─────────────────────────────────────────────────────
+
+    private func setLiveItem() {
+        let key = settings.liveHotkeyEnabled ? " (\(settings.liveHotkey.label))" : ""
+        liveItem.title = live == nil ? "Start conversation\(key)" : "End conversation\(key)"
+        liveItem.state = live == nil ? .off : .on
+    }
+
+    @objc func toggleLive() {
+        if live != nil { apply(liveControl.requestEnd()) } else { startLive() }
+    }
+
+    private func apply(_ actions: [LiveAction]) {
+        for action in actions {
+            switch action {
+            case .stopWake:
+                wake?.stop()
+                wake = nil
+                wakeItem.state = .off
+            case .stopConversation:
+                // The conversation reports back through onEnd, which runs liveEnded: one cleanup for every way of ending.
+                live?.stop()
+            }
+        }
+    }
+
+    private func startLive() {
+        guard live == nil, !liveControl.active else { return }
+        guard settings.token != nil else {
+            show(.problem, "BRAIN_LOCAL_TOKEN is not set in .env.local", stayFor: 6)
+            return
+        }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            microphoneOff()
+            return
+        }
+        // A question in progress is dropped; the conversation takes the microphone and the speaker.
+        if recorder != nil { return }
+        work?.cancel()
+        work = nil
+        speaker.stop()
+        liveControl.idleLimit = TimeInterval(settings.liveIdleMinutes * 60)
+        apply(liveControl.start(now: Date(), wakeRunning: wake?.isRunning ?? false))
+        let conversation = LiveConversation()
+        conversation.onState = { [weak self] state in
+            guard let self, self.live === conversation else { return }
+            self.liveControl.state(state, now: Date())
+            if let status = liveStatus(state) { self.setMenu(status.phase, status.text) }
+        }
+        conversation.onEnd = { [weak self] problem in
+            guard let self, self.live === conversation else { return }
+            self.liveEnded(problem)
+        }
+        live = conversation
+        setLiveItem()
+        // The connect timeout and the idle end.
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.apply(self.liveControl.tick(now: Date()))
+        }
+        play("Tink")
+        let end = settings.liveHotkeyEnabled ? "Press \(settings.liveHotkey.label) or close the panel to end it." : "Close the panel to end it."
+        show(.working, "Starting a live conversation…", detail: liveControl.hold.restore ? "“\(wakeName)” is off until it ends. \(end)" : end, stayFor: 3)
+        setMenu(.working, "Live: starting…")
+        conversation.start()
+    }
+
+    /// The conversation is over, however it ended: puts the wake phrase back as it was and says why.
+    private func liveEnded(_ problem: String?) {
+        live = nil
+        liveTimer?.invalidate()
+        liveTimer = nil
+        setLiveItem()
+        guard let end = liveControl.ended(problem: problem) else { return }
+        if end.restartWake && wake == nil { startWake() }
+        if end.problem, let message = end.message {
+            show(.problem, message, stayFor: 8)
+            setMenu(.problem, message)
+        } else {
+            play("Pop")
+            let wakeLine = end.restartWake ? "“\(wakeName)” is listening again." : nil
+            show(.idle, end.message ?? "Live conversation ended", detail: wakeLine, stayFor: 3)
+            setMenu(.idle, "Ready")
+        }
+    }
+
     // ── Recording ─────────────────────────────────────────────────────────────
 
     private func keyDown() {
         guard recorder == nil else { return }
+        if live != nil {
+            let end = settings.liveHotkeyEnabled ? "Press \(settings.liveHotkey.label) to end it first." : "End it from the menu first."
+            show(.idle, "A live conversation is on", detail: end, stayFor: 2.5)
+            return
+        }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             microphoneOff()
             return

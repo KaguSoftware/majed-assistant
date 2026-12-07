@@ -3,10 +3,11 @@
  * with Silero VAD, transcribes with the brain's Whisper, answers through the
  * brain's /v1/chat and speaks with `say`. It never loads the tool packages.
  *
- *   tsx --env-file=<repo>/.env.local src/worker.ts dev
+ * At login it runs as a launchd service (launchd/, `pnpm run services:install`) with `start`:
+ *   tsx --env-file=<repo>/.env.local src/worker.ts start
  */
 import { fileURLToPath } from "node:url";
-import { systemRun } from "@assistant/voice";
+import { WORKER_HEALTH_PORT, systemRun } from "@assistant/voice";
 import { ServerOptions, cli, defineAgent, voice, type JobContext, type JobProcess } from "@livekit/agents";
 import * as silero from "@livekit/agents-plugin-silero";
 import { BrainLLM, BrainSTT, SayTTS } from "./adapters.js";
@@ -26,6 +27,20 @@ export const SESSION_OPTIONS = {
     preemptiveGeneration: { enabled: false },
   },
   connOptions: { llmConnOptions: { maxRetry: 0 }, sttConnOptions: { maxRetry: 1 } },
+} as const;
+
+/**
+ * How the worker runs. `start` (production mode) would otherwise keep four idle
+ * processes and refuse rooms when the Mac's CPU is over 70% busy, which it often
+ * is while Claude Code runs; one person needs one warm process and no load limit.
+ * The health check (200 while registered with the LiveKit server) is what
+ * `pnpm doctor` reads, on 127.0.0.1 only.
+ */
+export const SERVER_SETTINGS = {
+  host: "127.0.0.1",
+  port: WORKER_HEALTH_PORT,
+  numIdleProcesses: 1,
+  loadThreshold: Number.POSITIVE_INFINITY,
 } as const;
 
 export default defineAgent({
@@ -55,7 +70,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       wsURL: config.liveKitUrl,
       apiKey: config.liveKitKey,
       apiSecret: config.liveKitSecret,
-      host: "127.0.0.1",
+      ...SERVER_SETTINGS,
     }),
   );
 }

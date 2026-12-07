@@ -43,8 +43,29 @@ export const StopReasonSchema = z.enum([
   "claude_limit",
   /** Something failed; `answer` explains it in plain words. */
   "error",
+  /**
+   * The caller went away mid-answer (Majed talked over the live voice answer).
+   * `answer` is the text streamed before that, or "Stopped." if there was none.
+   * Opt-in: only a client that sends `X-Assistant-Stop-Reasons: interrupted`
+   * gets it, on /v1/chat and /v1/conversations/:id. Everyone else gets `error`,
+   * as before this value existed, so an older panel never sees it.
+   */
+  "interrupted",
 ]);
 export type StopReason = z.infer<typeof StopReasonSchema>;
+
+/** The request header a client sends to receive `interrupted`. Comma-separated stop reasons beyond the original four. */
+export const STOP_REASONS_HEADER = "x-assistant-stop-reasons";
+
+/** True when the header's value lists `interrupted`. */
+export function acceptsInterrupted(header: string | undefined): boolean {
+  return (header ?? "").split(",").some((part) => part.trim().toLowerCase() === "interrupted");
+}
+
+/** What a client sees: `interrupted` becomes `error` for one that has not opted in. */
+export function stopReasonFor(stored: StopReason, interruptedOk: boolean): StopReason {
+  return stored === "interrupted" && !interruptedOk ? "error" : stored;
+}
 
 /**
  * Server-sent events, in order: one `turn.started`, then any number of

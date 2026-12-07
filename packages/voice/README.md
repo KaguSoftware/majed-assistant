@@ -30,6 +30,15 @@ The helper can also listen for a wake phrase, so no key is needed: say "Hey bro"
 - Turn it on or off with "Listen for “Hey Bro”" in the helper's menu; the choice is remembered and wins over `.env.local`. With no choice saved, `VOICE_WAKE=on` in `.env.local` turns it on at start. `VOICE_WAKE_PHRASE` changes the phrase.
 - The first time, macOS asks to allow Speech Recognition for Push to Talk.
 
+### Live conversation
+
+"Start conversation" in the helper's menu, or `⌃⌥L` (`VOICE_LIVE_HOTKEY`), starts a hands-free conversation: just talk, it talks back, and talking over it cuts it off. Press the key again, pick "End conversation", or close the small "Live conversation" panel to end it. No terminal and no browser: the panel shows the live voice page from the page server on this Mac, which joins a LiveKit room with the microphone. It needs the three live voice services (the LiveKit server, the worker and the page server) installed once with `pnpm --filter @assistant/voice-live run services:install`; `pnpm doctor` shows them as "live: ...". See `packages/voice-live/README.md`.
+
+- The wake phrase is off while a conversation is on and comes back on by itself when it ends, if it was on before. The push-to-talk key does nothing until the conversation ends.
+- The panel loads only `http://127.0.0.1:7890` and gives the microphone to nothing else.
+- It ends by itself after 5 minutes without speech (`VOICE_LIVE_IDLE_MINUTES`), so a forgotten panel does not keep the microphone open.
+- If a service is down or the page reports nothing within 20 seconds, the panel closes and the status panel says what to run.
+
 Build it and open it:
 
 ```
@@ -44,6 +53,8 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 | Name | Default | What it does |
 | --- | --- | --- |
 | `VOICE_HOTKEY` | `ctrl+opt+space` | The key to hold, for example `cmd+shift+k`. It needs at least one modifier. |
+| `VOICE_LIVE_HOTKEY` | `ctrl+opt+l` | Starts and ends a live conversation. It cannot be the push-to-talk key; the menu item works either way. |
+| `VOICE_LIVE_IDLE_MINUTES` | `5` | A live conversation ends by itself after this many minutes without speech. 1 to 120; there is no "never". |
 | `BRAIN_LOCAL_TOKEN` | none | How the helper signs in to the brain as me. Read at start, never stored in the app. |
 | `BRAIN_PORT` | `8787` | The brain's port. |
 | `VOICE_WAKE` | `off` | `on` makes the helper start out listening for the wake phrase. The menu item's saved choice overrides it. |
