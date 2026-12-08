@@ -77,14 +77,6 @@ struct BrainApi {
         return data
     }
 
-    func transcribe(_ audio: Data) async throws -> String {
-        let data = try await send(request("v1/voice/transcribe", contentType: "audio/m4a", body: audio))
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let text = json["text"] as? String else {
-            throw ApiFailure(message: "The transcript came back in an unexpected shape")
-        }
-        return text
-    }
-
     /// How a chat turn ended for the helper.
     enum ChatOutcome {
         case answered(ChatReply)
@@ -225,7 +217,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             }
         }
         // Same for speech recognition, which the hotkey now uses while you talk.
-        if settings.recognition == .apple { SFSpeechRecognizer.requestAuthorization { _ in } }
+        SFSpeechRecognizer.requestAuthorization { _ in }
         // Ask for the microphone at launch, so the prompt does not appear mid-sentence.
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
@@ -348,9 +340,16 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         wake?.resume()
     }
 
-    /// The phrase was heard on this Mac, but Whisper's transcript does not have it, so nothing was sent: what it caught may be someone else.
+    /// The phrase was heard on this Mac, but Apple's English result for the recording does not have it, so nothing was sent: what it caught may be someone else.
     private func noQuestionCaught() {
         show(.idle, "Heard “\(wakeName)”, but no question was caught", detail: "Nothing was sent. Say “\(wakeName)” and ask again, or hold \(settings.hotkey.label).", stayFor: 3.5)
+        setMenu(.idle, "Ready")
+        wake?.resume()
+    }
+
+    /// Apple's on-device recogniser gave nothing usable (empty, partial or low confidence). Nothing is sent, and there is no other recogniser to ask.
+    private func didNotCatch() {
+        show(.idle, "I didn't catch that", detail: "Say it again.", stayFor: 3)
         setMenu(.idle, "Ready")
         wake?.resume()
     }
@@ -534,11 +533,9 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         recorder = made
         recordingURL = url
         recordingStarted = Date()
-        // Apple's recogniser listens while you talk, so the text is ready when the key is let go. Whisper is the backup.
-        if settings.recognition == .apple {
-            let live = LiveDictation(mode: settings.appleMode, minimum: settings.appleMinConfidence)
-            dictation = live.start() ? live : nil
-        }
+        // Apple's recogniser listens while you talk, so the text is ready when the key is let go.
+        let live = LiveDictation(mode: settings.appleMode, minimum: settings.appleMinConfidence)
+        dictation = live.start() ? live : nil
         show(.recording, "Listening…", detail: "Let go of \(settings.hotkey.label) when you are done.")
         meter = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
             guard let self, let recorder = self.recorder else { return }
@@ -595,34 +592,35 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             if let recordSeconds { log.add("record", seconds: recordSeconds) }
             let uptime = { ProcessInfo.processInfo.systemUptime }
             var spoken: String?
-            var engine = "whisper"
-            if let recognised {
+            let engine = engineName(mode: settings.appleMode)
+            if afterWake {
+                // A wake-started recording is recognised on this Mac by Apple only. The phrase must be in Apple's English
+                // result with every word confident; if it is not, nothing is sent: what woke it may be someone else.
+                let began = uptime()
+                let results = await recogniseRecording(audio, mode: settings.appleMode)
+                log.add("apple", seconds: uptime() - began)
+                switch wakeQuestion(from: results, mode: settings.appleMode, phrase: settings.wakePhrase, minimum: settings.appleMinConfidence) {
+                case .noPhrase:
+                    noQuestionCaught()
+                    return
+                case .unclear:
+                    didNotCatch()
+                    return
+                case .question(let text):
+                    spoken = text
+                }
+            } else if let recognised {
                 spoken = recognised.text
-                engine = engineName(apple: true, mode: settings.appleMode)
                 log.add("apple", seconds: recognitionSeconds)
             }
-            // A wake-started question always goes to Whisper: Apple's recogniser woke it, and Whisper is the independent second check of the phrase.
-            if spoken == nil {
-                let whisperStarted = uptime()
-                spoken = try await api.transcribe(audio)
-                log.add("whisper", seconds: uptime() - whisperStarted)
+            guard let transcript = spoken else {
+                didNotCatch()
+                return
             }
-            let transcript = spoken ?? ""
             try Task.checkCancellation()
             let timer = TurnTimer(log: log, engine: engine)
             turnTimer = timer
-            let heard: String
-            if afterWake {
-                // A wake-started recording begins a little before the phrase. Only what follows the phrase is sent;
-                // if Whisper's transcript does not have the phrase, nothing is.
-                guard let question = textAfterWakePhrase(transcript, phrase: settings.wakePhrase) else {
-                    noQuestionCaught()
-                    return
-                }
-                heard = question
-            } else {
-                heard = transcript
-            }
+            let heard = transcript
             guard !heard.isEmpty else {
                 nothingAsked()
                 return
@@ -714,8 +712,12 @@ func runAsk(_ settings: Settings, audioPath: String, outPath: String?) -> Never 
             let clock = ContinuousClock()
             let seconds = { (d: Duration) in String(format: "%.1fs", Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18) }
             var mark = clock.now
-            let heard = try await api.transcribe(audio)
-            print("heard       \(heard)  (\(seconds(clock.now - mark)))")
+            let settings = settings
+            guard let recognised = chooseApple(await recogniseRecording(audio, mode: settings.appleMode), mode: settings.appleMode, minimum: settings.appleMinConfidence) else {
+                throw ApiFailure(message: "Apple's on-device recogniser heard nothing usable")
+            }
+            let heard = recognised.text
+            print("heard       \(heard)  (\(seconds(clock.now - mark)), apple \(recognised.locale))")
             mark = clock.now
             var firstText: Duration?
             guard case .answered(let reply) = try await api.chat(heard, conversationId: nil, gate: AnswerGate(afterWake: false), onText: { _ in if firstText == nil { firstText = clock.now - mark } }) else {

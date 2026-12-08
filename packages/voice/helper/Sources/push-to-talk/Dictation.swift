@@ -5,7 +5,7 @@ import Speech
 /// Apple's on-device speech recognition for questions. Every request requires on-device recognition, so audio
 /// never goes to Apple's servers; a language that cannot be recognised on this Mac is simply left out.
 /// English, Arabic and Turkish are recognised side by side and the language that fits the speech wins
-/// (`chooseTranscript`); when none is usable the caller asks Whisper instead. With VOICE_APPLE_MODE=english only the
+/// (`chooseTranscript`); when none is usable the caller asks you to say it again. With VOICE_APPLE_MODE=english only the
 /// English recogniser runs and its result must pass `trustedEnglish`.
 let dictationLocales = ["en-US", "ar-SA", "tr-TR"]
 
@@ -19,7 +19,7 @@ func missingOnDeviceLocales() -> [String] {
 
 /// The recognisers to run side by side, or none. They are used only when English, Arabic and Turkish all have
 /// an on-device recogniser: with one missing, speech in that language would be guessed by another language's
-/// recogniser and look confident, so every question goes to Whisper instead, as before.
+/// recogniser and look confident, so nothing is recognised and you are asked to say it again.
 private func onDeviceRecognisers(mode: AppleMode) -> [SFSpeechRecognizer] {
     guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return [] }
     let missing = missingOnDeviceLocales()
@@ -34,11 +34,11 @@ private func makeHeard(_ result: SFSpeechRecognitionResult, locale: String) -> H
     let segments = result.bestTranscription.segments
     let total = segments.reduce(Float(0)) { $0 + $1.confidence }
     let confidence = segments.isEmpty ? 0 : total / Float(segments.count)
-    return Heard(text: result.bestTranscription.formattedString, confidence: confidence, locale: locale, isFinal: result.isFinal, words: segments.map { $0.confidence })
+    let parts = segments.map { Part(text: $0.substring, start: $0.timestamp, end: $0.timestamp + $0.duration, confidence: $0.confidence) }
+    return Heard(text: result.bestTranscription.formattedString, confidence: confidence, locale: locale, isFinal: result.isFinal, words: segments.map { $0.confidence }, parts: parts)
 }
 
 /// Listens while the hotkey is held, on its own microphone tap, and has the text ready the moment it is let go.
-/// The hotkey's own recording still runs for Whisper to use as the backup.
 final class LiveDictation {
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "dictation")
@@ -57,7 +57,7 @@ final class LiveDictation {
         self.minimum = minimum
     }
 
-    /// False when nothing can run on-device (no permission, or no language available), so Whisper is used.
+    /// False when nothing can run on-device (no permission, or no language available), so the question cannot be recognised.
     func start() -> Bool {
         let recognisers = onDeviceRecognisers(mode: mode)
         guard !recognisers.isEmpty else { return false }
@@ -94,7 +94,7 @@ final class LiveDictation {
         return true
     }
 
-    /// Stops listening and waits (at most two seconds) for the recognisers to finish. Nil means ask Whisper.
+    /// Stops listening and waits (at most two seconds) for the recognisers to finish. Nil means nothing usable was heard.
     func finish() async -> Heard? {
         stopEngine()
         return await withCheckedContinuation { continuation in
@@ -134,5 +134,54 @@ final class LiveDictation {
         self.waiter = nil
         tasks.forEach { $0.cancel() }
         waiter.resume(returning: chooseApple(Array(latest.values), mode: mode, minimum: minimum))
+    }
+}
+
+/// Recognises a finished recording (a wake question, or a file) with Apple's on-device recognisers, side by side,
+/// and returns each final result. Empty when nothing can run on-device or nothing finished within `limit` seconds.
+func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10) async -> [Heard] {
+    let recognisers = onDeviceRecognisers(mode: mode)
+    guard !recognisers.isEmpty else { return [] }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("recognise-\(UUID().uuidString).m4a")
+    guard (try? audio.write(to: url)) != nil else { return [] }
+    defer { try? FileManager.default.removeItem(at: url) }
+    return await withTaskGroup(of: Heard?.self) { group in
+        for recogniser in recognisers {
+            group.addTask {
+                await withCheckedContinuation { continuation in
+                    let request = SFSpeechURLRecognitionRequest(url: url)
+                    request.requiresOnDeviceRecognition = true
+                    request.shouldReportPartialResults = false
+                    request.taskHint = .dictation
+                    let locale = recogniser.locale.identifier(.bcp47)
+                    let once = OnceFlag()
+                    let task = recogniser.recognitionTask(with: request) { result, error in
+                        if let result, result.isFinal {
+                            if once.take() { continuation.resume(returning: makeHeard(result, locale: locale)) }
+                        } else if error != nil {
+                            if once.take() { continuation.resume(returning: nil) }
+                        }
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
+                        if once.take() { task.cancel(); continuation.resume(returning: nil) }
+                    }
+                }
+            }
+        }
+        var heard: [Heard] = []
+        for await item in group { if let item { heard.append(item) } }
+        return heard
+    }
+}
+
+/// True for the first caller only, so a continuation is resumed exactly once.
+final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func take() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if taken { return false }
+        taken = true
+        return true
     }
 }

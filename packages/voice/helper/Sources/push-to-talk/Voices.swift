@@ -41,6 +41,14 @@ func chooseVoice(_ candidates: [VoiceCandidate], language: String, names: [Strin
 
 // ── Recognition choice ──────────────────────────────────────────────────────
 
+/// One recognised word or group of words: when it starts and ends in the recording, and how sure the recogniser is.
+struct Part: Equatable {
+    var text: String
+    var start: TimeInterval
+    var end: TimeInterval
+    var confidence: Float
+}
+
 /// What Apple's recogniser heard, in one language.
 struct Heard: Equatable {
     var text: String
@@ -51,18 +59,20 @@ struct Heard: Equatable {
     var isFinal: Bool
     /// The confidence of each word, in order, for the English-only check.
     var words: [Float]
+    /// The recognised words with their timing and confidence, in order. Used to cut the wake phrase off a wake question.
+    var parts: [Part] = []
 }
 
 /// VOICE_APPLE_MODE. `all`: Apple's recognisers run only when English, Arabic and Turkish all work on-device, and the
 /// most confident language wins. `english`: only the English recogniser runs, and its answer is used only when it is
-/// trustworthy (`trustedEnglish`); anything else goes to Whisper.
+/// trustworthy (`trustedEnglish`); anything else is not used and the assistant asks again.
 enum AppleMode: String {
     case all, english
     static func parse(_ text: String?) -> AppleMode { AppleMode(rawValue: (text ?? "").lowercased()) ?? .all }
 }
 
 /// English-only mode is stricter than `all` (0.45) because there is no other language to outvote a misreading:
-/// Arabic or Turkish speech heard by the English recogniser has to fall below the bar and go to Whisper.
+/// Arabic or Turkish speech heard by the English recogniser has to fall below the bar and be asked again.
 /// 0.8 is an unmeasured starting point, not a known property of Apple's recogniser: it has not been checked
 /// against real Arabic or Turkish speech. Raise VOICE_APPLE_MIN_CONFIDENCE if such speech is ever taken as English.
 let defaultEnglishConfidence: Float = 0.8
@@ -88,7 +98,7 @@ func appleConfidenceProblem(_ text: String?) -> String? {
 
 /// The English recogniser's result when it can be trusted: en-US, a final result, at least 3 words, every word at
 /// least 0.5, and an average that is above zero (partial results report zero) and at or above the minimum.
-/// Otherwise nil, and the audio goes to Whisper.
+/// Otherwise nil, and you are asked to say it again.
 func trustedEnglish(_ candidates: [Heard], minimum: Float = defaultEnglishConfidence) -> Heard? {
     candidates.first { heard in
         heard.locale == "en-US" && heard.isFinal && heard.confidence > 0 && heard.confidence >= minimum
@@ -106,13 +116,13 @@ func chooseApple(_ candidates: [Heard], mode: AppleMode, minimum: Float = defaul
 }
 
 /// The engine name in the timing report: which recogniser answered.
-func engineName(apple: Bool, mode: AppleMode) -> String { apple ? (mode == .english ? "apple_english" : "apple") : "whisper" }
+func engineName(mode: AppleMode) -> String { mode == .english ? "apple_english" : "apple" }
 
-/// Below this, the recogniser is guessing (wrong language, noise) and Whisper is asked instead.
+/// Below this, the recogniser is guessing (wrong language, noise) and you are asked to say it again.
 let minimumConfidence: Float = 0.45
 
 /// The best of the recognisers that ran side by side (English, Arabic, Turkish), or nil when none is usable,
-/// which sends the question to Whisper. The language that fits the speech scores highest.
+/// which asks you to say it again. The language that fits the speech scores highest.
 func chooseTranscript(_ candidates: [Heard], minimum: Float = minimumConfidence) -> Heard? {
     let usable = candidates.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     // Ties go to the longer text, then the locale name, so the winner never depends on which recogniser answered first.
@@ -133,11 +143,6 @@ struct StepLog {
     var json: [String: Int] { Dictionary(steps.map { ($0.name, $0.ms) }, uniquingKeysWith: { $1 }) }
 }
 
-/// Which recogniser to use first. VOICE_RECOGNITION=whisper skips Apple's.
-enum Recognition: String {
-    case apple, whisper
-    static func parse(_ text: String?) -> Recognition { Recognition(rawValue: (text ?? "").lowercased()) ?? .apple }
-}
 
 /// Times one question from the recogniser to the first spoken sentence. Reported once, to the log and the brain.
 final class TurnTimer {
@@ -177,4 +182,53 @@ final class TurnTimer {
         reported = true
         return log
     }
+}
+
+
+// ── The wake question, from Apple's results only ────────────────────────────
+
+/// What a wake-started recording turned into.
+enum WakeQuestion: Equatable {
+    /// The words after the phrase. Empty when only the phrase was said.
+    case question(String)
+    /// Apple's English result does not have the phrase, so what woke it may be someone else: nothing is sent.
+    case noPhrase
+    /// The phrase was there but a word of it, or the question, was not recognised confidently enough: nothing is sent.
+    case unclear
+}
+
+/// The positions in `heard.parts` that hold the wake phrase, or nil.
+func phraseParts(in heard: Heard, phrase: String) -> Range<Int>? {
+    let groups = heard.parts.map { wakeWords($0.text) }
+    guard let index = wakePhraseIndex(groups.flatMap { $0 }, phrase: phrase) else { return nil }
+    let last = index + wakeWords(phrase).count - 1
+    var seen = 0
+    var first: Int?
+    for (position, group) in groups.enumerated() {
+        let span = seen..<(seen + group.count)
+        if first == nil, span.contains(index) { first = position }
+        if let first, span.contains(last) { return first..<(position + 1) }
+        seen += group.count
+    }
+    return nil
+}
+
+/// The question after the wake phrase in a wake-started recording, using only Apple's on-device results.
+/// The phrase is English, so it is looked for in the en-US result, and every word of it must reach `minimum`.
+/// The question comes from the recogniser that fits the speech best (`chooseApple`); when that is not English, the
+/// phrase is cut off by time, at the end of the English phrase. Nothing here asks any other engine.
+func wakeQuestion(from candidates: [Heard], mode: AppleMode, phrase: String, minimum: Float) -> WakeQuestion {
+    guard let english = candidates.first(where: { $0.locale == "en-US" && $0.isFinal }),
+          let range = phraseParts(in: english, phrase: phrase)
+    else { return .noPhrase }
+    guard (english.parts[range].map(\.confidence).min() ?? 0) >= minimum else { return .unclear }
+    guard let best = chooseApple(candidates, mode: mode, minimum: minimum) else { return .unclear }
+    let after: [Part]
+    if best.locale == "en-US" {
+        after = Array(english.parts[range.upperBound...])
+    } else {
+        let phraseEnd = english.parts[range].map(\.end).max() ?? 0
+        after = best.parts.filter { $0.start >= phraseEnd - 0.05 }
+    }
+    return .question(after.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines))
 }

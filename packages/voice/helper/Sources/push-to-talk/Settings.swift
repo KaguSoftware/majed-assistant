@@ -217,7 +217,7 @@ func wakePhraseIndex(_ words: [String], phrase: String = defaultWakePhrase) -> I
     return nil
 }
 
-/// The question in Whisper's transcript of a wake-started recording: the words after the wake phrase, or nil when the
+/// The question in a transcript of a wake-started recording: the words after the wake phrase, or nil when the
 /// phrase is not in it. The recording starts a little before the phrase (up to 4 s when the recogniser gives no timing),
 /// so anything before the phrase may be someone else talking; it is dropped, and with no phrase found nothing is sent.
 /// "Hey bro, what's on tomorrow?" gives "what's on tomorrow?"; the phrase alone gives "".
@@ -420,8 +420,6 @@ struct Settings {
     var wakeTools: [String] = defaultWakeTools
     /** The voice per language: VOICE_EN, VOICE_AR, VOICE_TR. The Premium version is used if it is downloaded, then Enhanced, then compact. */
     var voiceNames: [String: String] = defaultVoiceNames
-    /** Apple's on-device recogniser first, Whisper as the backup. VOICE_RECOGNITION=whisper skips Apple's. */
-    var recognition: Recognition = .apple
     /** VOICE_APPLE_MODE: `all` (default) or `english`. See AppleMode. */
     var appleMode: AppleMode = .all
     /** VOICE_APPLE_MIN_CONFIDENCE for `english` mode, default 0.8. */
@@ -463,7 +461,7 @@ struct Settings {
             sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: optIn("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase,
             wakeTools: parseWakeTools(value("VOICE_WAKE_TOOLS")),
             voiceNames: ["en": value("VOICE_EN") ?? defaultVoiceNames["en"]!, "ar": value("VOICE_AR") ?? defaultVoiceNames["ar"]!, "tr": value("VOICE_TR") ?? defaultVoiceNames["tr"]!],
-            recognition: Recognition.parse(value("VOICE_RECOGNITION")), appleMode: AppleMode.parse(value("VOICE_APPLE_MODE")),
+            appleMode: AppleMode.parse(value("VOICE_APPLE_MODE")),
             appleMinConfidence: parseAppleConfidence(value("VOICE_APPLE_MIN_CONFIDENCE")),
             appleMinConfidenceProblem: appleConfidenceProblem(value("VOICE_APPLE_MIN_CONFIDENCE")), envFile: envFile)
         settings.liveHotkey = liveHotkey ?? settings.liveHotkey
@@ -505,8 +503,13 @@ func findEnvFile(from start: URL) -> URL? {
 }
 
 /// A recogniser result for the self-test. Every field is stated; the word confidences default to the mean for each word.
-func testHeard(text: String, confidence: Float, locale: String, isFinal: Bool = true, words: [Float]? = nil) -> Heard {
-    Heard(text: text, confidence: confidence, locale: locale, isFinal: isFinal, words: words ?? Array(repeating: confidence, count: max(1, text.split(separator: " ").count)))
+func testHeard(text: String, confidence: Float, locale: String, isFinal: Bool = true, words: [Float]? = nil, parts: [Part] = []) -> Heard {
+    Heard(text: text, confidence: confidence, locale: locale, isFinal: isFinal, words: words ?? Array(repeating: confidence, count: max(1, text.split(separator: " ").count)), parts: parts)
+}
+
+/// One recognised word for the self-test: its text, when it starts and ends in the recording, and its confidence.
+func testPart(_ text: String, _ start: Double, _ end: Double, _ confidence: Float = 0.95) -> Part {
+    Part(text: text, start: start, end: end, confidence: confidence)
 }
 
 /// Checks the pure parts. Prints the name of each failed check, so a failure says exactly what broke.
@@ -684,29 +687,39 @@ func runSelfTest() -> Bool {
     check("voice: nothing installed gives none, so the system voice is used", chooseVoice([], language: "tr", names: defaultVoiceNames) == nil)
     let voiceEnv = Settings.from(environment: ["VOICE_EN": "Zoe"], file: ["VOICE_TR": "Cem"], envFile: nil)
     check("settings: VOICE_EN and VOICE_TR override, VOICE_AR keeps its default", voiceEnv.voiceNames == ["en": "Zoe", "ar": "Majed", "tr": "Cem"])
-    check("settings: Apple's recogniser is the default, VOICE_RECOGNITION=whisper turns it off", Settings.from(environment: [:], file: [:], envFile: nil).recognition == .apple && Settings.from(environment: ["VOICE_RECOGNITION": "whisper"], file: [:], envFile: nil).recognition == .whisper)
     check("recognition: the language with the highest confidence wins", chooseTranscript([testHeard(text: "ذهب الولد", confidence: 0.2, locale: "tr-TR"), testHeard(text: "what time is it", confidence: 0.9, locale: "en-US")])?.locale == "en-US")
-    check("recognition: empty or low-confidence text goes to Whisper", chooseTranscript([testHeard(text: "  ", confidence: 0.9, locale: "en-US")]) == nil && chooseTranscript([testHeard(text: "mumble", confidence: 0.2, locale: "en-US")]) == nil && chooseTranscript([]) == nil)
+    check("recognition: empty or low-confidence text is not used", chooseTranscript([testHeard(text: "  ", confidence: 0.9, locale: "en-US")]) == nil && chooseTranscript([testHeard(text: "mumble", confidence: 0.2, locale: "en-US")]) == nil && chooseTranscript([]) == nil)
     check("recognition: a tie is won by the longer text, then the locale, in any order", chooseTranscript([testHeard(text: "hi", confidence: 0.8, locale: "tr-TR"), testHeard(text: "hello there friend", confidence: 0.8, locale: "en-US")])?.locale == "en-US" && chooseTranscript([testHeard(text: "hello", confidence: 0.8, locale: "tr-TR"), testHeard(text: "hello", confidence: 0.8, locale: "ar-SA")])?.locale == "ar-SA" && chooseTranscript([testHeard(text: "hello", confidence: 0.8, locale: "ar-SA"), testHeard(text: "hello", confidence: 0.8, locale: "tr-TR")])?.locale == "ar-SA")
-    check("recognition: a result with no confidence (a partial result) goes to Whisper", chooseTranscript([testHeard(text: "what time is it", confidence: 0, locale: "en-US")]) == nil)
+    check("recognition: a result with no confidence (a partial result) is not used", chooseTranscript([testHeard(text: "what time is it", confidence: 0, locale: "en-US")]) == nil)
     let confident = testHeard(text: "what is on my calendar", confidence: 0.9, locale: "en-US")
     check("apple mode: all is the default and behaves as before, the most confident language wins", Settings.from(environment: [:], file: [:], envFile: nil).appleMode == .all && chooseApple([testHeard(text: "ذهب الولد", confidence: 0.6, locale: "ar-SA"), testHeard(text: "hello", confidence: 0.5, locale: "en-US")], mode: .all)?.locale == "ar-SA" && chooseApple([testHeard(text: "hello", confidence: 0.5, locale: "en-US")], mode: .all)?.locale == "en-US")
     check("apple mode: VOICE_APPLE_MODE=english is read, anything else is all", Settings.from(environment: ["VOICE_APPLE_MODE": "english"], file: [:], envFile: nil).appleMode == .english && Settings.from(environment: ["VOICE_APPLE_MODE": "englsh"], file: [:], envFile: nil).appleMode == .all)
     check("apple mode: the English threshold defaults to 0.8, is stricter than all's 0.45, and a bad value falls back", Settings.from(environment: [:], file: [:], envFile: nil).appleMinConfidence == 0.8 && defaultEnglishConfidence > minimumConfidence && parseAppleConfidence("0.9") == 0.9 && parseAppleConfidence("0") == 0.8 && parseAppleConfidence("2") == 0.8 && parseAppleConfidence("high") == 0.8)
     check("apple english: a confident final English result is used", chooseApple([confident], mode: .english)?.text == "what is on my calendar")
-    check("apple english: a result between 0.45 and 0.8 goes to Whisper, though all mode would take it", chooseApple([testHeard(text: "kind of english", confidence: 0.6, locale: "en-US")], mode: .english) == nil && chooseApple([testHeard(text: "kind of english", confidence: 0.6, locale: "en-US")], mode: .all) != nil)
-    check("apple english: a partial result goes to Whisper, even a confident-looking one", chooseApple([testHeard(text: "what is on", confidence: 0.9, locale: "en-US", isFinal: false)], mode: .english) == nil)
-    check("apple english: zero confidence goes to Whisper", chooseApple([testHeard(text: "what is on my calendar", confidence: 0, locale: "en-US")], mode: .english, minimum: 0.0001) == nil)
-    check("apple english: empty text goes to Whisper", chooseApple([testHeard(text: "   ", confidence: 0.95, locale: "en-US")], mode: .english) == nil)
-    check("apple english: nothing from the recogniser (en-US unavailable) goes to Whisper", chooseApple([], mode: .english) == nil && chooseApple([testHeard(text: "hello", confidence: 0.95, locale: "tr-TR")], mode: .english) == nil)
+    check("apple english: a result between 0.45 and 0.8 is not used, though all mode would take it", chooseApple([testHeard(text: "kind of english", confidence: 0.6, locale: "en-US")], mode: .english) == nil && chooseApple([testHeard(text: "kind of english", confidence: 0.6, locale: "en-US")], mode: .all) != nil)
+    check("apple english: a partial result is not used, even a confident-looking one", chooseApple([testHeard(text: "what is on", confidence: 0.9, locale: "en-US", isFinal: false)], mode: .english) == nil)
+    check("apple english: zero confidence is not used", chooseApple([testHeard(text: "what is on my calendar", confidence: 0, locale: "en-US")], mode: .english, minimum: 0.0001) == nil)
+    check("apple english: empty text is not used", chooseApple([testHeard(text: "   ", confidence: 0.95, locale: "en-US")], mode: .english) == nil)
+    check("apple english: nothing from the recogniser (en-US unavailable) is not used", chooseApple([], mode: .english) == nil && chooseApple([testHeard(text: "hello", confidence: 0.95, locale: "tr-TR")], mode: .english) == nil)
     check("apple english: the threshold is the setting's value", chooseApple([testHeard(text: "hello there friend", confidence: 0.8, locale: "en-US")], mode: .english, minimum: 0.9) == nil && chooseApple([testHeard(text: "hello there friend", confidence: 0.8, locale: "en-US")], mode: .english, minimum: 0.8) != nil)
-    check("timings: the engine name says which recogniser answered", engineName(apple: true, mode: .all) == "apple" && engineName(apple: true, mode: .english) == "apple_english" && engineName(apple: false, mode: .english) == "whisper")
-    check("apple english: a short result of fewer than 3 words goes to Whisper", chooseApple([testHeard(text: "what time", confidence: 0.95, locale: "en-US")], mode: .english) == nil)
-    check("apple english: one low word (under 0.5) sends the result to Whisper though the mean passes", chooseApple([testHeard(text: "what is on my calendar", confidence: 0.85, locale: "en-US", words: [0.95, 0.95, 0.95, 0.45, 0.95])], mode: .english) == nil)
-    check("apple english: \"sugar on yeah\" at 0.8, 0.7, 0.8 (mean 0.77) goes to Whisper", chooseApple([testHeard(text: "sugar on yeah", confidence: 0.7667, locale: "en-US", words: [0.8, 0.7, 0.8])], mode: .english) == nil)
+    check("timings: the engine name says which recogniser answered, and is never whisper", engineName(mode: .all) == "apple" && engineName(mode: .english) == "apple_english")
+    check("apple english: a short result of fewer than 3 words is not used", chooseApple([testHeard(text: "what time", confidence: 0.95, locale: "en-US")], mode: .english) == nil)
+    check("apple english: one low word (under 0.5) rejects the result though the mean passes", chooseApple([testHeard(text: "what is on my calendar", confidence: 0.85, locale: "en-US", words: [0.95, 0.95, 0.95, 0.45, 0.95])], mode: .english) == nil)
+    check("apple english: \"sugar on yeah\" at 0.8, 0.7, 0.8 (mean 0.77) is not used", chooseApple([testHeard(text: "sugar on yeah", confidence: 0.7667, locale: "en-US", words: [0.8, 0.7, 0.8])], mode: .english) == nil)
     check("apple english: three confident words are enough", chooseApple([testHeard(text: "open my calendar", confidence: 0.9, locale: "en-US")], mode: .english) != nil)
     check("apple english: the confidence setting only accepts 0.5 to 1, otherwise the default", parseAppleConfidence("0.075") == 0.8 && parseAppleConfidence("0.4") == 0.8 && parseAppleConfidence("0.5") == 0.5 && parseAppleConfidence("1") == 1 && parseAppleConfidence("1.5") == 0.8)
     check("apple english: a rejected confidence value is reported, a good or unset one is not", appleConfidenceProblem("0.075") != nil && appleConfidenceProblem("0.8") == nil && appleConfidenceProblem(nil) == nil && Settings.from(environment: ["VOICE_APPLE_MIN_CONFIDENCE": "0.075"], file: [:], envFile: nil).appleMinConfidenceProblem != nil && Settings.from(environment: [:], file: [:], envFile: nil).appleMinConfidenceProblem == nil)
+    let heyBro = [testPart("Hey", 0.4, 0.7), testPart("bro", 0.7, 1.1)]
+    let englishAsk = testHeard(text: "Hey bro what time is it", confidence: 0.95, locale: "en-US", parts: heyBro + [testPart("what", 1.2, 1.4), testPart("time", 1.4, 1.6), testPart("is", 1.6, 1.7), testPart("it", 1.7, 1.9)])
+    check("wake question (apple only): an English question is the words after the phrase", wakeQuestion(from: [englishAsk], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .question("what time is it"))
+    check("wake question (apple only): no phrase in Apple's English result sends nothing", wakeQuestion(from: [testHeard(text: "what time is it", confidence: 0.95, locale: "en-US", parts: [testPart("what", 0, 0.2), testPart("time", 0.2, 0.4), testPart("is", 0.4, 0.5), testPart("it", 0.5, 0.7)])], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .noPhrase)
+    check("wake question (apple only): a phrase word under the confidence minimum is unclear, not sent", wakeQuestion(from: [testHeard(text: "Hey bro what time is it", confidence: 0.9, locale: "en-US", parts: [testPart("Hey", 0.4, 0.7, 0.6), testPart("bro", 0.7, 1.1), testPart("what", 1.2, 1.4), testPart("time", 1.4, 1.6)])], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .unclear)
+    check("wake question (apple only): the phrase alone gives an empty question", wakeQuestion(from: [testHeard(text: "Hey bro", confidence: 0.95, locale: "en-US", parts: heyBro)], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .question(""))
+    let arabicAsk = testHeard(text: "هاي برو كم الساعة", confidence: 0.9, locale: "ar-SA", parts: [testPart("هاي", 0.4, 0.7), testPart("برو", 0.7, 1.1), testPart("كم", 1.2, 1.4), testPart("الساعة", 1.4, 1.9)])
+    let englishOfArabic = testHeard(text: "Hey bro come a sir", confidence: 0.5, locale: "en-US", parts: heyBro + [testPart("come", 1.2, 1.4, 0.4), testPart("a", 1.4, 1.5, 0.3), testPart("sir", 1.5, 1.9, 0.3)])
+    check("wake question (apple only): an Arabic question is cut at the end of the English phrase by time", wakeQuestion(from: [englishOfArabic, arabicAsk], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .question("كم الساعة"))
+    check("wake question (apple only): english mode with a weak question is unclear, never guessed", wakeQuestion(from: [englishOfArabic], mode: .english, phrase: defaultWakePhrase, minimum: 0.8) == .unclear)
+    check("wake question (apple only): no Apple result at all is unclear or no phrase, never a question", wakeQuestion(from: [], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .noPhrase)
     var log = StepLog()
     log.add("record", seconds: 3.2)
     log.add("apple", seconds: 0.153)

@@ -327,7 +327,7 @@ describe("doctor: on-device recognition", () => {
   it("doctor: english mode with English available warns that Arabic and Turkish rely on the confidence fallback", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
     expect(result.status).toBe("skip");
-    expect(result.detail).toMatch(/^WARNING: English-only mode is on.*Arabic and Turkish.*confidence fallback/);
+    expect(result.detail).toMatch(/^WARNING: English-only mode is on.*Arabic and Turkish.*confidence check.*say it again/);
   });
   it("doctor: english mode shows the minimum confidence actually in use", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\nmin_confidence 0.85\n");
