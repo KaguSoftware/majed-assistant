@@ -51,7 +51,7 @@ The install script refuses to install over a LiveKit server, worker or page serv
 
 The worker runs with `start` (production mode), but with one warm process and no CPU load limit: by default it would keep four processes and refuse rooms whenever the Mac is over 70% busy, which it often is while Claude Code works.
 
-`livekit.yaml` keeps signalling (TCP 7880) and media (UDP 7882) on 127.0.0.1 and turns the TCP media fallback off. `livekit-server --dev` alone would open media ports on Wi-Fi and the tailnet. The key pair is LiveKit's dev pair, which is acceptable only because nothing outside this Mac can reach the server.
+The LiveKit service starts through `src/livekit-launch.ts`, which builds the server's config: signalling (TCP 7880) and media (UDP 7882) on 127.0.0.1, the TCP media fallback off, and nothing on Wi-Fi. With `LIVEKIT_BIND` set to this Mac's tailnet address (for the phone) it adds that one address and its interface, and refuses to start on LiveKit's public dev key pair or a secret shorter than 32 characters, saying why in `data/voice-live-livekit.log` (`pnpm doctor`'s "live: network" line says the same). The key pair is read by name, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`, from `.env.local` or the Keychain (service `majed-assistant`), and handed to the server in its environment; it is never written to a plist, a config file or the repo. On 127.0.0.1 only, the dev pair is acceptable because nothing outside this Mac can reach the server. `livekit.yaml` is the same loopback-only config, for running the server by hand.
 
 http://127.0.0.1:7890 in Chrome still works as the test page. To run the three by hand instead of as services (from this folder):
 
@@ -75,44 +75,68 @@ pnpm exec tsx --env-file=../../.env.local src/smoke.ts
 
 ## Interrupted answers
 
-When I cut an answer off while the brain is still writing it, the brain keeps the text it had streamed (thinking left out, separate model rounds as separate paragraphs) as the turn's answer and stores the stop reason `interrupted` (apps/brain/src/brain.ts, `runTurn`), so the next turn knows what was said and the logs do not count it as an error. Cut off before any text, the answer is "Stopped.". Approved in docs/PLAN.md, Round 2 item 7.
+When I cut an answer off, the turn keeps only what I heard, with the stop reason `interrupted`, so the next turn's context holds only that and the logs do not count it as an error. Approved in docs/PLAN.md, Round 2 item 7, and the spoken-text route on 8 Dec.
 
-**`interrupted` is opt-in per client.** Only a request with the header `X-Assistant-Stop-Reasons: interrupted` gets this behaviour; the worker sends it on every `/v1/chat`. Without the header, a cut-off turn is stored and returned exactly as before ("Stopped.", `error`), and reading a conversation back with `GET /v1/conversations/:id` turns any stored `interrupted` (from a live voice session) into `error`. So the Kagu OS panel, which parses the stop reason with the original four values, keeps working whatever order things are merged in.
+Two pieces do it:
 
-What is and is not covered today:
+- **While the brain is still writing:** the brain keeps the text it had streamed (thinking left out, separate model rounds as separate paragraphs) when the worker closes the request (apps/brain/src/brain.ts, `runTurn`). Cut off before any text, the answer is "Stopped.".
+- **After the brain has finished writing**, which is the usual case because Qwen writes much faster than `say` speaks: LiveKit adds the assistant message with only the text that was played (its synchronized transcript) and `interrupted` set. The worker matches it to the brain turn it came from (it keeps each turn's id from `turn.started` and the text it streamed) and sends it to `POST /v1/turns/:id/spoken`. The brain shortens the stored answer to it. The next chat waits for that report, 2 seconds at most, so its history is already shortened.
 
-- **Covered:** I talk over the answer while the brain is still writing it (long answers, tool calls, "ask Claude"). The kept text is what was streamed, which can be a sentence or two ahead of what `say` had spoken.
-- **Not covered, and the usual case:** Qwen often finishes writing long before the answer is read out. Cut off after that, the turn was already stored as `answered` with the whole answer. Nothing is lost, but the model thinks I heard all of it, and the turn does not show `interrupted`.
+`POST /v1/turns/:id/spoken` takes `{ "spoken": "<text actually played>" }` (at most 20,000 characters, no other fields) and answers `{ "turnId", "answer", "stopReason" }`. It only ever shortens one turn (apps/brain/src/spoken.ts):
 
-**Proposed, not built (needs Majed's OK, since it is a new brain route):** `POST /v1/turns/:id/spoken` with `{ "spoken": "<the text that was actually played>" }`, sent by the worker when a turn's speech is cut off (LiveKit's synchronized transcript gives the played text). Local token or owner only, only for the caller's own turn, only once, and only if `spoken` is a prefix of the stored answer (so it can shorten an answer, never write a new one). It would set the answer to `spoken` and the stop reason to `interrupted` locally, and add a cloud log row with no text for private turns. The worker would need the `turnId`, which `turn.started` already carries.
+- owner only (the local token, or Majed's own login), and only for his own turn;
+- only the latest finished turn of its conversation, within 10 minutes of it finishing, and only once;
+- only for a turn that ended with an answer (`answered`, `step_cap` or `interrupted`), and only for text that is not empty;
+- only if the text, with thinking removed and spaces ignored, is how the stored answer starts or how everything the turn streamed starts (text before a tool call, Claude's in-between messages), so it can never write new words. The streamed text is kept for this in the local SQLite file only, never in Supabase or the cloud log;
+- it changes that turn's answer and stop reason and nothing else: no draft is made, run or approved, and nothing new goes to Supabase or the cloud log, so a private answer stays local.
+
+If nothing at all was played, LiveKit adds no message, and the turn keeps its whole answer.
+
+**`interrupted` is opt-in per client.** Only a request with the header `X-Assistant-Stop-Reasons: interrupted` gets it; the worker sends it on `/v1/chat` and on the spoken-text call. Without the header, a cut-off turn is stored and returned exactly as before ("Stopped.", `error`), and `GET /v1/conversations/:id` turns any stored `interrupted` (from a live voice session) into `error`, as does the spoken-text response. So the Kagu OS panel, which parses the stop reason with the original four values, never sees it.
 
 Also open, from Round 2 item 2: live voice still hears through the brain's Whisper, not Apple's on-device recognition.
 
+## Phone: setting it up
+
+The brain side is built; nothing is exposed until these settings are changed by hand. All of them are names in `.env.local` (or, for the key pair, the Keychain):
+
+| Name | Default | What it does |
+| --- | --- | --- |
+| `LIVEKIT_BIND` | `127.0.0.1` | Where LiveKit can be reached besides this Mac. Only this Mac's tailnet address (`tailscale ip -4`, 100.64.0.0/10) is accepted; never `0.0.0.0` or a Wi-Fi address. |
+| `LIVE_PUBLIC_URL` | none | What the phone connects to: `wss://<mac>.<tailnet>.ts.net:7443`, from `tailscale serve`. Tailnet addresses only. |
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | LiveKit's dev pair | The server's key pair. Required (secret at least 32 characters) once `LIVEKIT_BIND` is not 127.0.0.1. In `.env.local`, or in the Keychain under the service `majed-assistant` with the name as the account. |
+
+Signalling goes over TLS through `tailscale serve` to 127.0.0.1:7880; media goes over UDP 7882 on the tailnet address directly (Funnel cannot carry WebRTC media), so the phone must have Tailscale on. `pnpm doctor`'s "live: network" line checks the bind, the key pair, the public URL and that Tailscale has the address; the install script makes the same checks and refuses to install a server that would refuse to start. The exact steps are in the pull request that added this.
+
 ## Handoff: the live-talk button in the Kagu OS app
 
-The phone button lives in the KaguOS repo. Nothing there is changed by this lane; this is what it needs. **Two Mac-side pieces are not built yet, because each needs Majed's OK first** (they change the brain's API and what the tailnet can reach):
-
-- **A room-token route on the brain**, `POST /v1/voice/live/token`, added by the voice package, so it goes through the existing Funnel and gate like every other `/v1/` call.
-- **LiveKit reachable on the tailnet**: signalling over TLS with `tailscale serve --bg --https=7443 http://127.0.0.1:7880` (so the phone uses `wss://<mac>.<tailnet>.ts.net:7443`), media on UDP 7882 on the Mac's tailnet address (`rtc.node_ip` and `rtc.ips` in `livekit.yaml`), and the dev key pair replaced by a real one in a `key_file` under `data/` that only Majed's user can read. Funnel cannot carry WebRTC media, so the phone must have Tailscale on.
+The phone button lives in the KaguOS repo. Nothing there is changed by this lane; this is what it needs. The Mac side is built: the route below and LiveKit on the tailnet, once Majed has done the setup above.
 
 ### What the button calls
 
 1. The app asks the Kagu OS server for a room, with Majed's Kagu OS login as for chat.
-2. The Kagu OS server calls the brain, as it does for `/v1/chat`: `POST /v1/voice/live/token` with `Authorization: Bearer <Majed's Kagu OS access token>` and the gate's secret header. Empty JSON body `{}`.
+2. The Kagu OS server calls the brain, as it does for `/v1/chat`: `POST /v1/voice/live/token` with `Authorization: Bearer <Majed's Kagu OS access token>` and the gate's secret header. Body: `{}` (or empty; anything else is refused).
 3. The brain answers `200` with
 
    ```json
-   { "url": "wss://<mac>.<tailnet>.ts.net:7443", "token": "<LiveKit JWT>", "room": "live-<uuid>", "expiresAt": "2026-12-08T10:15:00.000Z" }
+   { "url": "wss://<mac>.<tailnet>.ts.net:7443", "token": "<LiveKit JWT>", "room": "live-<uuid>", "identity": "majed", "expiresAt": "2026-12-08T10:15:00.000Z" }
    ```
 
-   The token is for one new room, identity `majed`, 15 minutes, may publish audio and subscribe, may not send data messages or administer the room.
-4. The app joins with `@livekit/react-native` (needs a development build, not Expo Go, and the microphone permission), turns the microphone on with echo cancellation, plays the agent's audio, and shows the agent's state from the participant attribute `lk.agent.state` (`initializing`, `listening`, `thinking`, `speaking`). The button's second press calls `room.disconnect()`. If no agent joins within about 12 seconds, it disconnects and says the assistant's live voice is not running.
+   The token is for that one new room, identity `majed`, 15 minutes, may publish audio and subscribe, may not send data messages, create or administer rooms: exactly what the Mac's panel gets (both come from `mintRoomToken` in packages/voice). The worker joins every new room by itself.
+4. The app joins `url` with `token` using `@livekit/react-native` (needs a development build, not Expo Go, and the microphone permission), turns the microphone on with echo cancellation, plays the agent's audio, and shows the agent's state from the participant attribute `lk.agent.state` (`initializing`, `listening`, `thinking`, `speaking`). The button's second press calls `room.disconnect()`. If no agent joins within about 12 seconds, or the agent leaves, it disconnects and says the assistant's live voice is not running. It should also end after a few minutes without speech, as the Mac does.
 
-**Auth: Majed only, as his own user.** The Kagu OS server calls the brain with Majed's own Kagu OS login token, never the Supabase service role key. The route answers only for the owner (`caller.role === "owner"`), whatever `VOICE_ACCESS` says. Errors use the brain's shape `{ "error": { "code", "message" } }`: `403 forbidden` for any other admin, `401` for no or a bad login, `503 live_unavailable` when the LiveKit server or the worker is down. The reason is that the worker answers through the brain with the local token, which is Majed, so anyone else in the room would hear Majed's mail and messages. The button shows only for Majed; other admins never see it.
+**Auth: Majed only, as his own user.** The Kagu OS server calls the brain with Majed's own Kagu OS login token, never the Supabase service role key. The route answers only for the owner (`caller.role === "owner"`), whatever `VOICE_ACCESS` says, because the worker answers through the brain with the local token, which is Majed, so anyone else in the room would hear his mail and messages. The button shows only for Majed; other admins never see it.
+
+Errors use `{ "error": { "code", "message" } }`:
+
+- `401` no or a bad login (the brain's sign-in check);
+- `403 forbidden` any other admin;
+- `400 invalid_request` a body other than `{}`;
+- `503 live_unavailable` the phone path is not set up (local bind, no `LIVE_PUBLIC_URL`, or the dev key pair), or the LiveKit server or the worker is not running. `message` says which, in plain words.
 
 ### The panel can opt in to `interrupted` later
 
-Today the panel never receives `interrupted`: it does not send the opt-in header, so it gets `error` as before. To opt in, the panel must, in one change:
+Today the panel never receives `interrupted`: it does not send the opt-in header, so it gets `error`. To opt in, the panel must, in one change:
 
 1. add `"interrupted"` to its stop reason enum (kagu-os `src/lib/assistant/brain-api.ts`),
 2. send `X-Assistant-Stop-Reasons: interrupted` on `/v1/chat` and `GET /v1/conversations/:id` (through its server route to the brain),
@@ -122,8 +146,9 @@ Opting in also changes what its own Stop button stores: the text streamed so far
 
 ### What to test
 
-- Unit, in KaguOS: the server route forwards Majed's own token (never the service role key) and refuses everyone else before calling the brain; the button is hidden for other admins; once the panel opts in, it parses `interrupted` in both the stream and the history, and without the header it still only sees the four old values.
-- On the phone (by hand, Tailscale on): start, ask "what time is it", hear the answer, talk over a long answer and hear it stop, ask a follow-up that needs the previous answer, end the call, and check that the turns show in the chat with `interrupted` where I cut in.
+- Unit, in KaguOS: the server route forwards Majed's own token (never the service role key) and refuses everyone else before calling the brain; the button is hidden for other admins; it handles each error above; once the panel opts in, it parses `interrupted` in both the stream and the history, and without the header it still only sees the four old values.
+- On the phone (by hand, Tailscale on): start, ask "what time is it", hear the answer, talk over a long answer and hear it stop, ask a follow-up that needs what it said, end the call. The cut-off turn keeps only the part that was spoken.
 - With Tailscale off: the button says it cannot reach the Mac, and nothing hangs.
 - As another admin: no button, and the route returns 403.
+- With the Mac's worker stopped: the route returns 503 and the button says so.
 - A write request by voice ("draft a reply to ..."): only a draft appears in the approvals inbox; nothing is sent.

@@ -9,7 +9,7 @@ const TranscribeSchema = z.object({ text: z.string(), language: z.enum(["en", "a
 export type Transcript = z.infer<typeof TranscribeSchema>;
 
 const ChatEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("turn.started"), conversationId: z.uuid() }).loose(),
+  z.object({ type: z.literal("turn.started"), turnId: z.uuid(), conversationId: z.uuid() }).loose(),
   z.object({ type: z.literal("text.delta"), text: z.string() }),
   z.object({ type: z.literal("tool.call") }).loose(),
   z.object({ type: z.literal("draft.created") }).loose(),
@@ -19,6 +19,8 @@ export type BrainChatEvent = z.infer<typeof ChatEventSchema>;
 
 /** Mirrors STOP_REASONS_HEADER in apps/brain/src/api.ts (this package never imports the brain). */
 export const STOP_REASONS_HEADER = "x-assistant-stop-reasons";
+
+const SpokenResponseSchema = z.object({ turnId: z.uuid(), answer: z.string(), stopReason: z.string() });
 
 const ErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 
@@ -36,6 +38,8 @@ export interface BrainClient {
   transcribe(wav: Uint8Array, signal?: AbortSignal): Promise<Transcript>;
   /** Streams one turn. Aborting `signal` closes the stream, which makes the brain stop the turn. */
   chat(message: string, conversationId: string | undefined, signal: AbortSignal): AsyncGenerator<BrainChatEvent>;
+  /** Tells the brain what was actually played of a turn Majed cut off, so it keeps only that. */
+  spoken(turnId: string, text: string): Promise<void>;
 }
 
 export function createBrainClient(baseUrl: string, token: string, fetchImpl: typeof fetch = fetch): BrainClient {
@@ -58,6 +62,17 @@ export function createBrainClient(baseUrl: string, token: string, fetchImpl: typ
       });
       if (!response.ok) throw await refusal(response);
       return TranscribeSchema.parse(await response.json());
+    },
+
+    async spoken(turnId, text) {
+      const response = await fetchImpl(`${baseUrl}/v1/turns/${encodeURIComponent(turnId)}/spoken`, {
+        method: "POST",
+        headers: { ...headers("application/json"), [STOP_REASONS_HEADER]: "interrupted" },
+        body: JSON.stringify({ spoken: text.slice(0, 20_000) }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) throw await refusal(response);
+      SpokenResponseSchema.parse(await response.json());
     },
 
     async *chat(message, conversationId, signal) {

@@ -2,7 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Live conversation, 1 of 3: the LiveKit server, at login, restarted if it stops.
-  It listens on 127.0.0.1 only (see packages/voice-live/livekit.yaml).
+  Started through src/livekit-launch.ts, which builds its config from LIVEKIT_BIND
+  (127.0.0.1 only unless set) and passes the key pair in the environment, read by
+  name from REPO_PATH/.env.local or the Keychain. No key is ever in this file.
 
   Do not copy this file by hand: the placeholders are filled in by
     pnpm --filter @assistant/voice-live run services:install
@@ -13,17 +15,22 @@
   <key>Label</key>
   <string>com.majed.assistant.livekit</string>
   <key>WorkingDirectory</key>
-  <string>REPO_PATH/packages/voice-live</string>
+  <string>REPO_PATH</string>
   <key>ProgramArguments</key>
   <array>
-    <string>LIVEKIT_SERVER_PATH</string>
-    <string>--config</string>
-    <string>REPO_PATH/packages/voice-live/livekit.yaml</string>
+    <string>PNPM_PATH</string>
+    <string>--silent</string>
+    <string>--filter</string>
+    <string>@assistant/voice-live</string>
+    <string>run</string>
+    <string>livekit</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
     <string>PATH_VALUE</string>
+    <key>LIVEKIT_SERVER</key>
+    <string>LIVEKIT_SERVER_PATH</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

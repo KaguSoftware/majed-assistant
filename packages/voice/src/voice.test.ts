@@ -185,6 +185,6 @@ describe("voice package", () => {
   it("voice package: its routes pass the brain's route path rules", async () => {
     const pkg = await createToolPackage(host);
     expect(packageRouteProblems(pkg)).toEqual([]);
-    expect(pkg.routes?.map((r) => r.path)).toEqual(["/v1/voice/transcribe", "/v1/voice/speak", "/v1/voice/timings"]);
+    expect(pkg.routes?.map((r) => r.path)).toEqual(["/v1/voice/transcribe", "/v1/voice/speak", "/v1/voice/timings", "/v1/voice/live/token"]);
   });
 });

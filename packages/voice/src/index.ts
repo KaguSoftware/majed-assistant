@@ -1,7 +1,9 @@
 import type { ToolPackageFactory } from "@assistant/mcp-server";
 import { loadVoiceConfig } from "./config.js";
 import { createDoctorChecks } from "./doctor.js";
+import { networkInterfaces } from "node:os";
 import { createLiveServiceChecks } from "./live-services.js";
+import { createLiveNetworkCheck, createLiveTokenRoute } from "./live-token-route.js";
 import { createVoiceRoutes } from "./routes.js";
 import { systemRun } from "./run.js";
 import { createSynthesizer } from "./speak.js";
@@ -11,6 +13,8 @@ import { createWhisperServer } from "./whisper-server.js";
 export * from "./config.js";
 export * from "./language.js";
 export * from "./live-services.js";
+export * from "./live-settings.js";
+export * from "./live-token-route.js";
 export * from "./routes.js";
 export * from "./speak.js";
 export * from "./transcribe.js";
@@ -30,7 +34,15 @@ export const createToolPackage: ToolPackageFactory = (host) => {
     name: "voice",
     tools: [],
     // The live conversation services are checked here too, so the brain never loads LiveKit to check them.
-    doctor: [...createDoctorChecks(config, systemRun), ...createLiveServiceChecks({ run: systemRun, fetch: host.fetch })],
-    routes: createVoiceRoutes(config, { transcribe: createTranscriber(config, systemRun, whisper), speak: createSynthesizer(config, systemRun) }, host.log),
+    doctor: [
+      ...createDoctorChecks(config, systemRun),
+      ...createLiveServiceChecks({ run: systemRun, fetch: host.fetch }),
+      createLiveNetworkCheck({ env: (name) => host.env(name), secret: (name) => host.secrets.get(name), interfaces: networkInterfaces }),
+    ],
+    routes: [
+      ...createVoiceRoutes(config, { transcribe: createTranscriber(config, systemRun, whisper), speak: createSynthesizer(config, systemRun) }, host.log),
+      // The phone's live-talk button. Owner only; see live-token-route.ts.
+      createLiveTokenRoute({ env: (name) => host.env(name), secret: (name) => host.secrets.get(name), fetch: host.fetch, now: () => host.now() }),
+    ],
   };
 };

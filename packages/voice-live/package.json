@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:safety": "vitest run safety",
+    "livekit": "tsx --env-file=../../.env.local src/livekit-launch.ts",
     "worker": "tsx --env-file=../../.env.local src/worker.ts start",
     "page-server": "tsx --env-file=../../.env.local src/page-server.ts",
     "services:install": "tsx src/install-services.ts"

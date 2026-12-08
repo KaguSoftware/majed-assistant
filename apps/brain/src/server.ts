@@ -12,12 +12,14 @@ import {
   EditRequestSchema,
   FeedbackRequestSchema,
   STOP_REASONS_HEADER,
+  SpokenRequestSchema,
   StopReasonSchema,
   acceptsInterrupted,
   stopReasonFor,
   type ApiErrorCode,
   type ChatEvent,
   type ConversationResponse,
+  type SpokenResponse,
   type StatusResponse,
 } from "./api.js";
 import { bearerToken, type Authenticator } from "./auth.js";
@@ -40,6 +42,9 @@ const APPROVAL_STATUS: Record<ApprovalErrorCode, Status> = {
 };
 
 /** The first path segment of every route this file owns. No package may mount routes under these. */
+/** Bytes. The spoken text is at most 20,000 characters, which is at most 80,000 bytes of UTF-8. */
+const SPOKEN_BODY_LIMIT = 100_000;
+
 const RESERVED_PATHS: ReadonlySet<string> = new Set(["chat", "conversations", "turns", "drafts", "status"]);
 
 export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
@@ -115,6 +120,26 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
     if (request instanceof Response) return request;
     const saved = brain.addFeedback(c.get("caller"), c.req.param("id"), request.rating, request.note);
     return saved ? c.json({ ok: true }) : fail(c, 404, "not_found", "There is no such turn.");
+  });
+
+  // Live voice: what was actually heard of a cut-off answer. It can only shorten that turn's answer.
+  app.post("/v1/turns/:id/spoken", async (c) => {
+    if (Number(c.req.header("content-length") ?? 0) > SPOKEN_BODY_LIMIT) return fail(c, 400, "invalid_request", "The body is too large.");
+    const raw = await c.req.text().catch(() => "");
+    if (raw.length > SPOKEN_BODY_LIMIT) return fail(c, 400, "invalid_request", "The body is too large.");
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      return fail(c, 400, "invalid_request", "The body is not JSON.");
+    }
+    const request = SpokenRequestSchema.safeParse(json);
+    if (!request.success) return fail(c, 400, "invalid_request", z.prettifyError(request.error));
+    const turnId = c.req.param("id");
+    const result = brain.recordSpoken(c.get("caller"), turnId, request.data.spoken);
+    if (!result.ok) return fail(c, result.status, result.code, result.message);
+    const response: SpokenResponse = { turnId, answer: result.answer, stopReason: stopReasonFor("interrupted", acceptsInterrupted(c.req.header(STOP_REASONS_HEADER))) };
+    return c.json(response);
   });
 
   // ── Drafts: the approvals inbox ───────────────────────────────────────────

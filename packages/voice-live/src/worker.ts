@@ -7,12 +7,12 @@
  *   tsx --env-file=<repo>/.env.local src/worker.ts start
  */
 import { fileURLToPath } from "node:url";
-import { WORKER_HEALTH_PORT, systemRun } from "@assistant/voice";
+import { WORKER_HEALTH_PORT, keychainSecret, systemRun } from "@assistant/voice";
 import { ServerOptions, cli, defineAgent, voice, type JobContext, type JobProcess } from "@livekit/agents";
 import * as silero from "@livekit/agents-plugin-silero";
-import { BrainLLM, BrainSTT, SayTTS } from "./adapters.js";
+import { BrainLLM, BrainSTT, SayTTS, createSpokenReporter } from "./adapters.js";
 import { createBrainClient } from "./brain.js";
-import { loadLiveConfig } from "./config.js";
+import { loadLiveConfig, loadLiveConfigWithKeys } from "./config.js";
 
 /** Turn-taking settings, kept in one place so tests can check them. */
 export const SESSION_OPTIONS = {
@@ -50,20 +50,24 @@ export default defineAgent({
   entry: async (ctx: JobContext) => {
     const config = loadLiveConfig(process.env);
     const brain = createBrainClient(config.brainUrl, config.brainToken);
+    const model = new BrainLLM(brain);
     const session = new voice.AgentSession({
       vad: ctx.proc.userData.vad as silero.VAD,
       stt: new BrainSTT(brain),
-      llm: new BrainLLM(brain),
+      llm: model,
       tts: new SayTTS(systemRun),
       ...SESSION_OPTIONS,
     });
+    // When Majed cuts an answer off, the brain keeps only the part he heard.
+    const reportSpoken = createSpokenReporter(model, brain, (line) => console.warn(line));
+    session.on(voice.AgentSessionEventTypes.ConversationItemAdded, (event) => void reportSpoken(event.item));
     await session.start({ agent: new voice.Agent({ instructions: "" }), room: ctx.room });
     await ctx.connect();
   },
 });
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const config = loadLiveConfig(process.env);
+  const config = await loadLiveConfigWithKeys(process.env, keychainSecret(systemRun));
   cli.runApp(
     new ServerOptions({
       agent: fileURLToPath(import.meta.url),

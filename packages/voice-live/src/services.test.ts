@@ -116,10 +116,19 @@ describe("launchd services", () => {
     }
   });
 
-  it("plists: the LiveKit server runs with the loopback-only livekit.yaml, never --dev", async () => {
+  it("plists: the LiveKit server starts through the launcher, which decides the bind and reads the keys by name", async () => {
     const plist = await plistJson(renderPlist(await template("com.majed.assistant.livekit"), VALUES));
-    expect(plist.ProgramArguments).toEqual([VALUES.LIVEKIT_SERVER_PATH, "--config", `${VALUES.REPO_PATH}/packages/voice-live/livekit.yaml`]);
-    expect(await readFile(join(TEMPLATE_DIR, "../livekit.yaml"), "utf8")).toMatch(/bind_addresses:\n\s+- 127\.0\.0\.1/);
+    expect(plist.ProgramArguments).toEqual([VALUES.PNPM_PATH, "--silent", "--filter", "@assistant/voice-live", "run", "livekit"]);
+    expect(plist.EnvironmentVariables.LIVEKIT_SERVER).toBe(VALUES.LIVEKIT_SERVER_PATH);
+    const scripts = JSON.parse(await readFile(join(TEMPLATE_DIR, "../package.json"), "utf8")).scripts;
+    expect(scripts.livekit).toBe("tsx --env-file=../../.env.local src/livekit-launch.ts");
+  });
+
+  it("safety: no plist carries a key, a secret or LiveKit's config", async () => {
+    for (const service of LIVE_SERVICES) {
+      const text = await template(service.label);
+      expect(text).not.toMatch(/LIVEKIT_KEYS|LIVEKIT_API_SECRET|LIVEKIT_API_KEY|LIVEKIT_CONFIG|devkey|--dev\b/);
+    }
   });
 
   it("plists: the worker and page server run their package scripts from the repo, which load .env.local", async () => {
@@ -160,7 +169,7 @@ describe("launchd services", () => {
     const agents = join(await temp(), "LaunchAgents");
     const { run, calls } = fakeSystem();
     const lines: string[] = [];
-    const result = await installServices({ mode: "dry-run", run, uid: 501, repoDir: VALUES.REPO_PATH, agentsDir: agents, outDir: out, log: (l) => lines.push(l) });
+    const result = await installServices({ env: () => undefined, mode: "dry-run", run, uid: 501, repoDir: VALUES.REPO_PATH, agentsDir: agents, outDir: out, log: (l) => lines.push(l) });
     expect(calls.some((c) => c[0] === "launchctl" && c[1] !== "print")).toBe(false);
     expect(calls.filter((c) => c[0] === "/usr/bin/plutil")).toHaveLength(3);
     expect(result.written.map((f) => f.startsWith(out))).toEqual([true, true, true]);
@@ -175,7 +184,7 @@ describe("launchd services", () => {
     const agents = join(await temp(), "LaunchAgents");
     const repo = await temp();
     const { run, calls } = fakeSystem();
-    await installServices({ mode: "install", run, uid: 501, repoDir: repo, agentsDir: agents, log: () => {}, sleep: noSleep });
+    await installServices({ env: () => undefined, mode: "install", run, uid: 501, repoDir: repo, agentsDir: agents, log: () => {}, sleep: noSleep });
     expect((await readdir(agents)).sort()).toEqual(LIVE_SERVICES.map((s) => `${s.label}.plist`).sort());
     expect(calls.filter((c) => c[0] === "launchctl" && c[1] === "bootstrap")).toHaveLength(3);
     // launchd does not make the log folder itself.
@@ -185,7 +194,7 @@ describe("launchd services", () => {
   it("install: without livekit-server it stops before writing anything and says how to get it", async () => {
     const agents = join(await temp(), "LaunchAgents");
     const { run, calls } = fakeSystem({ missing: ["livekit-server"] });
-    await expect(installServices({ mode: "install", run, uid: 501, agentsDir: agents, log: () => {}, sleep: noSleep })).rejects.toThrow("brew install livekit");
+    await expect(installServices({ env: () => undefined, mode: "install", run, uid: 501, agentsDir: agents, log: () => {}, sleep: noSleep })).rejects.toThrow("brew install livekit");
     expect(calls.some((c) => c[0] === "launchctl" && c[1] !== "print")).toBe(false);
     await expect(readdir(agents)).rejects.toThrow();
   });
@@ -195,7 +204,7 @@ describe("launchd services", () => {
     for (const s of LIVE_SERVICES) await writeFile(join(agents, `${s.label}.plist`), "x");
     await writeFile(join(agents, "com.majed.assistant.brain.plist"), "keep");
     const { run, calls } = fakeSystem({ loaded: Object.fromEntries(LIVE_SERVICES.map((s, i) => [s.label, 100 + i])) });
-    await installServices({ mode: "uninstall", run, uid: 501, agentsDir: agents, log: () => {} });
+    await installServices({ env: () => undefined, mode: "uninstall", run, uid: 501, agentsDir: agents, log: () => {} });
     expect(await readdir(agents)).toEqual(["com.majed.assistant.brain.plist"]);
     expect(calls.filter((c) => c[1] === "bootout")).toHaveLength(3);
     expect(calls.some((c) => c.join(" ").includes("com.majed.assistant.brain"))).toBe(false);
@@ -204,7 +213,7 @@ describe("launchd services", () => {
   it("install: a LiveKit server or page server started by hand on a service port stops the install, naming the pid", async () => {
     const agents = join(await temp(), "LaunchAgents");
     const { run, calls } = fakeSystem({ held: { 7890: 5762 } });
-    await expect(installServices({ mode: "install", run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: noSleep })).rejects.toThrow(
+    await expect(installServices({ env: () => undefined, mode: "install", run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: noSleep })).rejects.toThrow(
       "port 7890/TCP (the page server) is held by pid 5762 (node). Stop it first (Ctrl+C in the terminal that started it, or: kill 5762), then run this again.",
     );
     expect(calls.some((c) => c[0] === "launchctl" && c[1] !== "print")).toBe(false);
@@ -216,7 +225,7 @@ describe("launchd services", () => {
     const loaded = { "com.majed.assistant.livekit": 100, "com.majed.assistant.voice-live-page": 200, "com.majed.assistant.voice-live-worker": 300 };
     // The page server's node process (201) is a child of its pnpm job (200); the worker's (302) a grandchild.
     const { run } = fakeSystem({ loaded, held: { 7880: 100, 7882: 100, 7890: 201, 7891: 302 }, tree: "201 200\n301 300\n302 301\n1 0\n" });
-    await expect(installServices({ mode: "install", run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: noSleep })).resolves.toBeDefined();
+    await expect(installServices({ env: () => undefined, mode: "install", run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: noSleep })).resolves.toBeDefined();
   });
 
   it("install: on a re-install it waits for each old job to be gone before bootstrapping, so it does not fail with \"Bootstrap failed: 5\"", async () => {
@@ -224,7 +233,7 @@ describe("launchd services", () => {
     const loaded = { "com.majed.assistant.livekit": 100, "com.majed.assistant.voice-live-page": 200, "com.majed.assistant.voice-live-worker": 300 };
     const fake = fakeSystem({ loaded, lingers: 3 });
     let slept = 0;
-    await installServices({ mode: "install", run: fake.run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: async () => void (slept += 1) });
+    await installServices({ env: () => undefined, mode: "install", run: fake.run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: async () => void (slept += 1) });
     expect([...fake.loaded.keys()].sort()).toEqual(Object.keys(loaded).sort());
     expect(slept).toBe(9);
   });
@@ -232,10 +241,41 @@ describe("launchd services", () => {
   it("install: if an old job never goes away it stops with a clear message instead of bootstrapping", async () => {
     const agents = join(await temp(), "LaunchAgents");
     const fake = fakeSystem({ loaded: { "com.majed.assistant.livekit": 100 }, lingers: 1000 });
-    await expect(installServices({ mode: "install", run: fake.run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: noSleep })).rejects.toThrow(
+    await expect(installServices({ env: () => undefined, mode: "install", run: fake.run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: noSleep })).rejects.toThrow(
       "com.majed.assistant.livekit is still stopping after 10 seconds. Run this again in a moment.",
     );
     expect(fake.calls.some((c) => c[1] === "bootstrap")).toBe(false);
+  });
+
+  it("install: refuses a tailnet bind with LiveKit's dev key pair, before writing or loading anything", async () => {
+    const agents = join(await temp(), "LaunchAgents");
+    const { run, calls } = fakeSystem();
+    const env = (name: string) => ({ LIVEKIT_BIND: "100.101.102.103" })[name];
+    await expect(installServices({ mode: "install", env, run, uid: 501, repoDir: await temp(), agentsDir: agents, log: () => {}, sleep: noSleep })).rejects.toThrow(
+      "the LiveKit server would refuse to start: LiveKit's dev key pair is public",
+    );
+    expect(calls.some((c) => c[0] === "launchctl" && c[1] !== "print")).toBe(false);
+    await expect(readdir(agents)).rejects.toThrow();
+  });
+
+  it("install: a tailnet bind with a real key pair from the Keychain installs, and the key appears in no plist", async () => {
+    const agents = join(await temp(), "LaunchAgents");
+    const { run } = fakeSystem();
+    const secret = "k".repeat(48);
+    const env = (name: string) => ({ LIVEKIT_BIND: "100.101.102.103", LIVE_PUBLIC_URL: "wss://mac.tail1234.ts.net:7443" })[name];
+    await installServices({
+      mode: "install",
+      env,
+      secret: async (name) => ({ LIVEKIT_API_KEY: "APIreal", LIVEKIT_API_SECRET: secret })[name],
+      interfaces: () => ({ utun4: [{ address: "100.101.102.103", family: "IPv4", netmask: "", mac: "", internal: false, cidr: null }] }),
+      run,
+      uid: 501,
+      repoDir: await temp(),
+      agentsDir: agents,
+      log: () => {},
+      sleep: noSleep,
+    });
+    for (const file of await readdir(agents)) expect(await readFile(join(agents, file), "utf8")).not.toMatch(new RegExp(`${secret}|APIreal`));
   });
 
   it("worker: one warm process, no CPU load limit, health check on 127.0.0.1 where pnpm doctor looks", () => {

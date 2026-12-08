@@ -143,6 +143,11 @@ export class LocalStore {
     this.db = new DatabaseSync(file);
     this.db.exec("pragma journal_mode = wal; pragma foreign_keys = on;");
     this.db.exec(SCHEMA);
+    // Added after the first release: when live voice recorded what was actually heard of the answer.
+    const columns = z.array(z.object({ name: z.string() }).loose()).parse(this.db.prepare("pragma table_info(turns)").all());
+    if (!columns.some((c) => c.name === "spoken_at")) this.db.exec("alter table turns add column spoken_at text");
+    // Everything a turn streamed, including text before a tool call. Local only: live voice checks spoken text against it.
+    if (!columns.some((c) => c.name === "streamed")) this.db.exec("alter table turns add column streamed text");
     this.drafts = new SqliteDraftStore(this.db);
   }
 
@@ -231,6 +236,48 @@ export class LocalStore {
   getTurn(id: string): StoredTurn | undefined {
     const row = this.db.prepare(`${TURN_SELECT} where id = ?`).get(id);
     return row ? toTurn(row) : undefined;
+  }
+
+  /** What the spoken-text route checks before shortening a turn. Local only. */
+  spokenCandidate(id: string): { conversationId: string; userId: string; answer: string | null; streamed: string | null; stopReason: string | null; finishedAt: string | null; spokenAt: string | null } | undefined {
+    const row = this.db.prepare("select conversation_id, user_id, answer, streamed, stop_reason, finished_at, spoken_at from turns where id = ?").get(id);
+    if (!row) return undefined;
+    const r = z
+      .object({
+        conversation_id: z.string(),
+        user_id: z.string(),
+        answer: z.string().nullable(),
+        streamed: z.string().nullable(),
+        stop_reason: z.string().nullable(),
+        finished_at: z.string().nullable(),
+        spoken_at: z.string().nullable(),
+      })
+      .parse(row);
+    return { conversationId: r.conversation_id, userId: r.user_id, answer: r.answer, streamed: r.streamed, stopReason: r.stop_reason, finishedAt: r.finished_at, spokenAt: r.spoken_at };
+  }
+
+  /** Keeps everything a turn streamed, for checking live voice's spoken text. Local only, never in the cloud log. */
+  setStreamed(id: string, streamed: string): void {
+    this.db.prepare("update turns set streamed = ? where id = ?").run(streamed, id);
+  }
+
+  /** The newest finished turn of a conversation. */
+  latestTurnId(conversationId: string): string | undefined {
+    const row = this.db
+      .prepare("select id from turns where conversation_id = ? and finished_at is not null order by created_at desc, rowid desc limit 1")
+      .get(conversationId);
+    return row ? z.object({ id: z.string() }).parse(row).id : undefined;
+  }
+
+  /**
+   * Shortens a turn's answer to what was actually heard and marks it interrupted. Only the answer, the
+   * stop reason and when it was recorded change, and only the first time: false if it was already recorded.
+   */
+  recordSpoken(id: string, answer: string, at: string): boolean {
+    const result = this.db
+      .prepare("update turns set answer = ?, stop_reason = 'interrupted', spoken_at = ? where id = ? and spoken_at is null and finished_at is not null")
+      .run(answer, at, id);
+    return Number(result.changes) === 1;
   }
 
   /** Finished turns of a conversation, oldest first. `limit` keeps the newest ones. */

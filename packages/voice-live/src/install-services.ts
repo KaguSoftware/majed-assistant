@@ -11,10 +11,12 @@
  * are and the launchctl commands, without touching ~/Library/LaunchAgents.
  */
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { existsSync } from "node:fs";
+import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LIVEKIT_PORT, LIVE_SERVICES, PAGE_SERVER_PORT, WORKER_HEALTH_PORT, launchdState, systemRun, type Run } from "@assistant/voice";
+import { LIVEKIT_PORT, LIVE_SERVICES, PAGE_SERVER_PORT, WORKER_HEALTH_PORT, keychainSecret, launchdState, systemRun, type Run } from "@assistant/voice";
+import { prepareLaunch } from "./livekit-launch.js";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const TEMPLATE_DIR = join(PACKAGE_DIR, "launchd");
@@ -149,6 +151,11 @@ export interface InstallOptions {
   log?: (line: string) => void;
   /** Replaced in tests. */
   sleep?: (ms: number) => Promise<void>;
+  /** Settings by name (LIVEKIT_BIND, LIVE_PUBLIC_URL, the key pair). Default: the environment after loading .env.local. */
+  env?: (name: string) => string | undefined;
+  /** The Keychain, by name. Default: the brain's Keychain service. */
+  secret?: (name: string) => Promise<string | undefined>;
+  interfaces?: typeof networkInterfaces;
 }
 
 export async function installServices(options: InstallOptions): Promise<{ written: string[]; commands: string[][] }> {
@@ -175,6 +182,22 @@ export async function installServices(options: InstallOptions): Promise<{ writte
       log(`stopped and removed ${label}`);
     }
     return { written: [], commands };
+  }
+
+  // The same checks the LiveKit launcher makes at start: a service that would only refuse to start is not installed.
+  if (!options.env) {
+    const envFile = join(repo, ".env.local");
+    if (existsSync(envFile)) process.loadEnvFile(envFile);
+  }
+  const launch = await prepareLaunch({
+    env: options.env ?? ((name) => process.env[name]),
+    secret: options.secret ?? keychainSecret(run),
+    interfaces: options.interfaces ?? networkInterfaces,
+  });
+  if (!launch.ok) {
+    const message = `the LiveKit server would refuse to start: ${launch.problem}`;
+    if (options.mode === "install") throw new Error(message);
+    log(`note: ${message}`);
   }
 
   const held = await portsHeldByOthers(run, uid);

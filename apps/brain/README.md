@@ -40,6 +40,7 @@ Every shape is a zod schema in `src/api.ts`. The Kagu OS panel builds on that fi
 | `POST /v1/chat` | One message in, a server-sent event stream out. |
 | `GET /v1/conversations/:id` | The turns of one of the caller's conversations. |
 | `POST /v1/turns/:id/feedback` | Thumbs up or down, with an optional note. |
+| `POST /v1/turns/:id/spoken` | Live voice only: what was actually heard of a cut-off answer. Shortens the owner's latest turn to that prefix and marks it `interrupted` (see packages/voice-live/README.md). |
 | `GET /v1/drafts?status=pending` | The approvals inbox. Owner only. |
 | `GET /v1/drafts/:id` | One draft. Owner only. |
 | `POST /v1/drafts/:id/approve` | Runs the draft. Needs its `payloadHash`. Owner only. |

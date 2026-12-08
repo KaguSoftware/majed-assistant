@@ -25,6 +25,7 @@ import { MAX_TOOL_CALLS, ollamaTools, runQwenTurn } from "./qwen-loop.js";
 import { buildTurnContext } from "./context-packet.js";
 import type { Person, PeopleSource } from "./people.js";
 import { route, shouldThink } from "./router.js";
+import { recordSpoken, type SpokenResult } from "./spoken.js";
 import { asksWhatsNew } from "./time-words.js";
 import type { ClaudeBudget } from "./usage.js";
 
@@ -263,6 +264,8 @@ export class Brain {
     const durationMs = Date.now() - started;
     const finishedAt = this.now().toISOString();
 
+    // Everything streamed, including text before a tool call: live voice may have spoken it. Local only.
+    if (streamed) store.setStreamed(turnId, streamed);
     store.finishTurn({
       id: turnId,
       finishedAt,
@@ -449,6 +452,11 @@ export class Brain {
       ),
     );
     return true;
+  }
+
+  /** Live voice: shortens the caller's latest turn to what was actually heard. See spoken.ts for every rule. */
+  recordSpoken(caller: Caller, turnId: string, spoken: string): SpokenResult {
+    return recordSpoken(this.deps.store, caller, turnId, spoken, this.now());
   }
 
   conversation(caller: Caller, conversationId: string) {

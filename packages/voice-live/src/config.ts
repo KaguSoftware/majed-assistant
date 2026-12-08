@@ -1,28 +1,8 @@
+import { liveKitUrlProblem, resolveLiveKeys } from "@assistant/voice";
 import { z } from "zod";
 
-/**
- * Where the LiveKit room lives. It must be on this Mac or the tailnet: a LiveKit
- * Cloud URL would send my voice there, and agents-js uploads traces and session
- * reports to LiveKit Cloud whenever the server URL is one of theirs.
- */
-export function liveKitUrlProblem(raw: string): string | undefined {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return "LIVEKIT_URL is not a URL";
-  }
-  if (url.protocol !== "ws:" && url.protocol !== "wss:" && url.protocol !== "http:" && url.protocol !== "https:") {
-    return "LIVEKIT_URL must be ws://, wss://, http:// or https://";
-  }
-  const host = url.hostname.toLowerCase();
-  if (host.endsWith(".livekit.cloud") || host.endsWith(".livekit.run")) return "LIVEKIT_URL points at LiveKit Cloud; live voice stays on this Mac";
-  if (host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1") return undefined;
-  if (host.endsWith(".ts.net")) return undefined;
-  const tailnet = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
-  if (tailnet && Number(tailnet[1]) >= 64 && Number(tailnet[1]) <= 127) return undefined;
-  return "LIVEKIT_URL must be this Mac (127.0.0.1) or a tailnet address (100.64.0.0/10 or *.ts.net)";
-}
+/** The rule lives in @assistant/voice, shared with the brain's phone token route. */
+export { liveKitUrlProblem };
 
 const EnvSchema = z.object({
   BRAIN_LOCAL_TOKEN: z.string().min(1, "BRAIN_LOCAL_TOKEN is not set"),
@@ -57,4 +37,14 @@ export function loadLiveConfig(env: Record<string, string | undefined>): LiveCon
     liveKitKey: e.LIVEKIT_API_KEY,
     liveKitSecret: e.LIVEKIT_API_SECRET,
   };
+}
+
+/**
+ * The settings with the LiveKit key pair resolved by name: LIVEKIT_API_KEY and LIVEKIT_API_SECRET from
+ * .env.local, else the Keychain (service "majed-assistant"), else LiveKit's dev pair, which the LiveKit
+ * launcher accepts on 127.0.0.1 only. The worker and the page server must use the same pair as the server.
+ */
+export async function loadLiveConfigWithKeys(env: Record<string, string | undefined>, secret: (name: string) => Promise<string | undefined>): Promise<LiveConfig> {
+  const keys = await resolveLiveKeys((name) => env[name], secret);
+  return loadLiveConfig({ ...env, LIVEKIT_API_KEY: keys.key, LIVEKIT_API_SECRET: keys.secret });
 }

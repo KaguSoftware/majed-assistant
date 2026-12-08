@@ -24,6 +24,7 @@ function fakeBrain(events: BrainChatEvent[], options: { hang?: boolean; transcri
       if (options.transcript instanceof BrainError) throw options.transcript;
       return { text: options.transcript ?? "what's on tomorrow", language: "en" };
     },
+    async spoken() {},
     async *chat(message, conversationId, signal) {
       calls.push({ message, conversationId, signal });
       for (const event of events) yield event;
@@ -33,7 +34,7 @@ function fakeBrain(events: BrainChatEvent[], options: { hang?: boolean; transcri
   return { brain, calls, wavs };
 }
 
-const started: BrainChatEvent = { type: "turn.started", conversationId: CONVERSATION };
+const started: BrainChatEvent = { type: "turn.started", turnId: TURN, conversationId: CONVERSATION };
 const finished = (answer: string): BrainChatEvent => ({ type: "turn.finished", conversationId: CONVERSATION, answer });
 
 function userSaid(text: string) {

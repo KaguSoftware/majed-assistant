@@ -12,10 +12,8 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { randomUUID } from "node:crypto";
-import { PAGE_SERVER_PORT } from "@assistant/voice";
-import { AccessToken } from "livekit-server-sdk";
-import { loadLiveConfig, type LiveConfig } from "./config.js";
+import { PAGE_SERVER_PORT, keychainSecret, mintRoomToken, newRoomName, systemRun } from "@assistant/voice";
+import { loadLiveConfigWithKeys, type LiveConfig } from "./config.js";
 
 const PORT = PAGE_SERVER_PORT;
 export const PAGE_HOST = `127.0.0.1:${PORT}`;
@@ -23,11 +21,9 @@ export const PAGE_HOST = `127.0.0.1:${PORT}`;
 /** Seconds the page waits for the agent to join the room before it gives up and says so. */
 export const AGENT_JOIN_TIMEOUT_S = 12;
 
-/** A short-lived token for one room, for me only. */
+/** A short-lived token for one room, for me only. The same minting as the phone's route, so the limits match. */
 export async function roomToken(config: { liveKitKey: string; liveKitSecret: string }, room: string): Promise<string> {
-  const token = new AccessToken(config.liveKitKey, config.liveKitSecret, { identity: "majed", ttl: "15m" });
-  token.addGrant({ room, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: false });
-  return token.toJwt();
+  return mintRoomToken({ key: config.liveKitKey, secret: config.liveKitSecret }, room, new Date()).token;
 }
 
 /**
@@ -135,7 +131,7 @@ export function createPageHandler(config: Pick<LiveConfig, "liveKitUrl" | "liveK
     if (req.method === "GET" && path === "/health") return { status: 200, headers: { "content-type": "text/plain" }, body: "ok" };
     if (req.method === "GET" && path === "/livekit-client.js") return { status: 200, headers: { "content-type": "text/javascript" }, body: clientJs };
     if (req.method === "POST" && path === "/token") {
-      const token = await roomToken(config, `live-${randomUUID()}`);
+      const token = await roomToken(config, newRoomName());
       return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ url: config.liveKitUrl, token }) };
     }
     return { status: 404 };
@@ -143,7 +139,7 @@ export function createPageHandler(config: Pick<LiveConfig, "liveKitUrl" | "liveK
 }
 
 if (process.argv[1]?.endsWith("page-server.ts")) {
-  const config = loadLiveConfig(process.env);
+  const config = await loadLiveConfigWithKeys(process.env, keychainSecret(systemRun));
   // The package's `require` entry is its browser UMD build, which sets window.LivekitClient.
   const clientJs = await readFile(createRequire(import.meta.url).resolve("livekit-client"));
   const handle = createPageHandler(config, clientJs);

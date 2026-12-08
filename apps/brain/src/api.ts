@@ -6,6 +6,7 @@
  *   POST /v1/chat                       ChatRequest -> SSE stream of ChatEvent
  *   GET  /v1/conversations/:id          ConversationResponse
  *   POST /v1/turns/:id/feedback         FeedbackRequest -> { ok: true }
+ *   POST /v1/turns/:id/spoken           SpokenRequest -> SpokenResponse   (owner only; live voice)
  *   GET  /v1/drafts?status=pending      DraftListResponse        (owner only)
  *   GET  /v1/drafts/:id                 DraftResponse            (owner only)
  *   POST /v1/drafts/:id/approve         ApproveRequest -> DraftResponse   (owner only)
@@ -122,6 +123,16 @@ export const ConversationResponseSchema = z.object({
   ),
 });
 export type ConversationResponse = z.infer<typeof ConversationResponseSchema>;
+
+/**
+ * What live voice actually played of an answer Majed cut off. It must be how the
+ * stored answer starts; the turn's answer becomes this text and its stop reason
+ * `interrupted` (shown as `error` without the opt-in header). Owner only, the
+ * latest turn of its conversation, within 10 minutes, once.
+ */
+export const SpokenRequestSchema = z.strictObject({ spoken: z.string().max(20_000) });
+export const SpokenResponseSchema = z.object({ turnId: z.uuid(), answer: z.string(), stopReason: StopReasonSchema });
+export type SpokenResponse = z.infer<typeof SpokenResponseSchema>;
 
 export const FeedbackRequestSchema = z.object({
   rating: z.enum(["up", "down"]),

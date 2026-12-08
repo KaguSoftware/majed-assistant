@@ -63,10 +63,17 @@ export class BrainSTT extends stt.STT {
 export class BrainLLM extends llm.LLM {
   readonly brain: BrainClient;
   conversationId: string | undefined;
+  /** The last few brain turns and the text each streamed, newest last, to match a cut-off answer to its turn. */
+  readonly recentTurns: Array<{ turnId: string; text: string }> = [];
+  /** A spoken-text report still on its way. The next chat waits for it, so that turn's history is already shortened. */
+  pendingSpoken: Promise<void> | undefined;
+  /** How long the next chat waits for a pending report at most, so a failed report never holds up the conversation. */
+  readonly spokenWaitMs: number;
 
-  constructor(brain: BrainClient) {
+  constructor(brain: BrainClient, options: { spokenWaitMs?: number } = {}) {
     super();
     this.brain = brain;
+    this.spokenWaitMs = options.spokenWaitMs ?? SPOKEN_WAIT_MS;
   }
 
   label(): string {
@@ -102,20 +109,34 @@ class BrainLLMStream extends llm.LLMStream {
   protected async run(): Promise<void> {
     const message = lastUserText(this.chatCtx);
     if (!message) return;
+    const pending = this.#owner.pendingSpoken;
+    if (pending) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([pending, new Promise<void>((resolve) => (timer = setTimeout(resolve, this.#owner.spokenWaitMs)))]);
+      clearTimeout(timer);
+    }
     const id = randomUUID();
     const signal = this.abortController.signal;
     let spoke = false;
+    let turn: { turnId: string; text: string } | undefined;
     try {
       for await (const event of this.#owner.brain.chat(message, this.#owner.conversationId, signal)) {
         if (event.type === "turn.started") {
           this.#owner.conversationId = event.conversationId;
+          turn = { turnId: event.turnId, text: "" };
+          this.#owner.recentTurns.push(turn);
+          if (this.#owner.recentTurns.length > RECENT_TURNS) this.#owner.recentTurns.shift();
         } else if (event.type === "text.delta" && event.text) {
+          if (turn) turn.text += event.text;
           spoke = true;
           this.queue.put({ id, delta: { role: "assistant", content: event.text } });
         } else if (event.type === "turn.finished") {
           this.#owner.conversationId = event.conversationId;
           // An answer that never streamed (a refusal, an error, a Claude reply) is still read out.
-          if (!spoke && event.answer) this.queue.put({ id, delta: { role: "assistant", content: event.answer } });
+          if (!spoke && event.answer) {
+            this.queue.put({ id, delta: { role: "assistant", content: event.answer } });
+            if (turn) turn.text = event.answer;
+          }
         }
       }
     } catch (error) {
@@ -123,6 +144,47 @@ class BrainLLMStream extends llm.LLMStream {
       throw error;
     }
   }
+}
+
+const RECENT_TURNS = 5;
+/** At most this long the next chat waits for a spoken-text report. */
+export const SPOKEN_WAIT_MS = 2_000;
+
+/** Spaces are left out when matching, as the brain does: rounds are joined without a break here, with one there. */
+const withoutSpaces = (text: string) => text.replace(/\s+/g, "");
+
+/** The newest turn whose streamed text starts with what was spoken. Nothing spoken, or no match: none. */
+export function turnForSpoken(turns: ReadonlyArray<{ turnId: string; text: string }>, spoken: string): string | undefined {
+  const heard = withoutSpaces(spoken);
+  if (!heard) return undefined;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (withoutSpaces(turns[i]!.text).startsWith(heard)) return turns[i]!.turnId;
+  }
+  return undefined;
+}
+
+/**
+ * Handles the session's conversation_item_added events. When Majed cuts an answer
+ * off, LiveKit adds the assistant message with only the text that was played and
+ * `interrupted` set; that text goes to the brain, which shortens the stored answer
+ * to it. Failures are logged by code only (never the text) and never end the call.
+ */
+export function createSpokenReporter(model: BrainLLM, brain: BrainClient, log: (line: string) => void) {
+  return (item: unknown): Promise<void> => {
+    if (!(item instanceof llm.ChatMessage) || item.role !== "assistant" || !item.interrupted) return Promise.resolve();
+    const text = item.textContent ?? "";
+    const turnId = turnForSpoken(model.recentTurns, text);
+    if (!turnId) return Promise.resolve();
+    // Set before anything is awaited, so a chat that starts right after this event already waits for it.
+    const report = brain.spoken(turnId, text).catch((error: unknown) => {
+      log(`spoken text not recorded: ${error instanceof BrainError ? error.code : "brain unreachable"}`);
+    });
+    model.pendingSpoken = report;
+    void report.then(() => {
+      if (model.pendingSpoken === report) model.pendingSpoken = undefined;
+    });
+    return report;
+  };
 }
 
 const SAY_RATE = 24_000;
