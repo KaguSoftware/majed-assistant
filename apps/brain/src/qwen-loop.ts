@@ -34,6 +34,44 @@ export function ollamaTools(gateway: ToolGateway, caller: Caller): OllamaTool[] 
   });
 }
 
+/** Qwen3's switch for one turn without reasoning. Only on the turn sent to the model, never stored. */
+export const NO_THINK = "/no_think";
+
+/**
+ * Passes streamed text on without any <think>...</think> block, even when a
+ * tag is split across chunks, so reasoning is never shown or spoken.
+ */
+export function withoutThinkingStream(onDelta: (text: string) => void): (text: string) => void {
+  let inside = false;
+  let pending = "";
+  return (chunk) => {
+    pending += chunk;
+    let out = "";
+    for (;;) {
+      const tag = inside ? "</think>" : "<think>";
+      const at = pending.indexOf(tag);
+      if (at >= 0) {
+        if (!inside) out += pending.slice(0, at);
+        pending = pending.slice(at + tag.length);
+        inside = !inside;
+        continue;
+      }
+      // Hold back only what could be the start of the tag.
+      let keep = 0;
+      for (let n = Math.min(tag.length - 1, pending.length); n > 0; n--) {
+        if (tag.startsWith(pending.slice(-n))) {
+          keep = n;
+          break;
+        }
+      }
+      if (!inside) out += pending.slice(0, pending.length - keep);
+      pending = pending.slice(pending.length - keep);
+      break;
+    }
+    if (out) onDelta(out);
+  };
+}
+
 export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult> {
   const tools = ollamaTools(input.gateway, input.ctx.caller);
 
@@ -43,8 +81,11 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
       { role: "user", content: turn.request },
       { role: "assistant", content: turn.answer },
     ]),
-    { role: "user", content: input.message },
+    // Qwen3's own switch. Ollama's `think: false` alone still lets it reason out loud in the answer,
+    // which made "how are you?" take minutes.
+    { role: "user", content: input.think ? input.message : `${input.message}\n\n${NO_THINK}` },
   ];
+  const onDelta = withoutThinkingStream(input.onDelta);
 
   const chat = (withTools: boolean) =>
     input.ollama.chat({
@@ -54,7 +95,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
       think: input.think,
       numCtx: input.numCtx,
       signal: input.ctx.signal,
-      onDelta: input.onDelta,
+      onDelta,
     });
 
   // The cap counts tool calls, not rounds, so it means the same for Qwen and for Claude.

@@ -1,6 +1,6 @@
 import { createDummyPackage, InMemoryDraftStore, ToolGateway, type DummyNote, type ToolContext } from "@assistant/mcp-server";
 import { describe, expect, it } from "vitest";
-import { MAX_TOOL_CALLS, runQwenTurn } from "./qwen-loop.js";
+import { MAX_TOOL_CALLS, runQwenTurn, withoutThinkingStream } from "./qwen-loop.js";
 import { fakeOllama, OTHER_ADMIN, OWNER, mailPackage, type ScriptedReply } from "./testing/fakes.js";
 
 function setup(script: ScriptedReply[], notes: DummyNote[] = []) {
@@ -37,7 +37,7 @@ describe("qwen loop", () => {
     expect(deltas).toEqual(["Nothing on Thursday."]);
     expect(ollama.requests[0]?.messages).toEqual([
       { role: "system", content: "SYSTEM" },
-      { role: "user", content: "what's on Thursday?" },
+      { role: "user", content: "what's on Thursday?\n\n/no_think" },
     ]);
   });
 
@@ -135,5 +135,45 @@ describe("qwen loop", () => {
     const { run } = setup([{ content: "<think>hmm</think>  Done." }, { content: "<think>only thoughts</think>" }]);
     expect((await run("a")).answer).toBe("Done.");
     expect((await run("b")).answer).toContain('start your message with "ask Claude"');
+  });
+
+  it("qwen loop: with thinking off, the turn carries Qwen's /no_think switch, and earlier turns do not", async () => {
+    const { run, ollama } = setup([{ content: "Good, you?" }]);
+    await run("how are you doing?", { history: [{ request: "hey", answer: "Hey." }] });
+    expect(ollama.requests[0]?.think).toBe(false);
+    expect(ollama.requests[0]?.messages.map((m) => m.content)).toEqual(["SYSTEM", "hey", "Hey.", "how are you doing?\n\n/no_think"]);
+  });
+
+  it("qwen loop: with thinking on, the turn has no /no_think switch", async () => {
+    const { run, ollama } = setup([{ content: "ok" }]);
+    await run("a long ask", { think: true });
+    expect(ollama.requests[0]?.messages.at(-1)?.content).toBe("a long ask");
+  });
+
+  it("qwen loop: reasoning in <think> blocks is never streamed to Majed", async () => {
+    const { run, deltas } = setup([{ content: "<think>the user is asking how I am</think>Good, you?" }]);
+    await run("how are you doing?");
+    expect(deltas.join("")).toBe("Good, you?");
+  });
+});
+
+describe("thinking stream filter", () => {
+  const feed = (chunks: string[]) => {
+    const out: string[] = [];
+    const push = withoutThinkingStream((t) => out.push(t));
+    for (const chunk of chunks) push(chunk);
+    return out.join("");
+  };
+
+  it("thinking stream filter: drops a <think> block whose tags are split across chunks", () => {
+    expect(feed(["<thi", "nk>let me check the cal", "endar</th", "ink>Nothing ", "on Thursday."])).toBe("Nothing on Thursday.");
+  });
+
+  it("thinking stream filter: drops thinking cut off before its closing tag", () => {
+    expect(feed(["Sure. <think>still thinking"])).toBe("Sure. ");
+  });
+
+  it("thinking stream filter: passes plain text and lone angle brackets through unchanged", () => {
+    expect(feed(["a < b", " and <b>bold</b> ", "<"])).toBe("a < b and <b>bold</b> ");
   });
 });
