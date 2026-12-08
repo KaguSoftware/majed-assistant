@@ -15,12 +15,26 @@
  * Nothing is ever retried, and there is no other way of sending to fall back to.
  * Once send may have been pressed, a failure never says "nothing was sent".
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hashPayload, isApprovalGrant, type ExecuteContext, type Logger } from "@assistant/mcp-server";
 import { z } from "zod";
 import type { OutgoingMessage, WhatsAppReader } from "./reader.js";
-import { checkScreen, fieldHasText, normalName, PermissionError, sameText, type PressResult, type WhatsAppUi } from "./ui.js";
+import { SEND_STEP_PORT, type SendSteps, type StepName } from "./send-steps.js";
+import {
+  checkScreen,
+  fieldHasText,
+  HELPER_NAME,
+  HelperMismatchError,
+  HelperMissingError,
+  normalName,
+  PermissionError,
+  PressSchema,
+  sameText,
+  ScreenSchema,
+  type PressResult,
+  type WhatsAppUi,
+} from "./ui.js";
 
 export const SEND_TEXT_MAX = 2_000;
 /** A person's chat, stored under their phone number. Groups and privacy ids (@lid) have no `whatsapp://send` link. */
@@ -66,6 +80,8 @@ const CLOCK_SLACK_MS = 5_000;
 
 export interface SendDeps {
   ui: WhatsAppUi | undefined;
+  /** The endpoint the helper asks for each step's input. Without it nothing is sent. */
+  steps: SendSteps | undefined;
   /** WHATSAPP_SEND_ENABLED=on, read at the moment of sending. */
   enabled: () => boolean;
   /** A draft older than this when approved is refused. */
@@ -93,7 +109,8 @@ const LedgerEntrySchema = z.object({
   draftId: z.string(),
   payloadHash: z.string(),
   claimedAt: z.string(),
-  outcome: z.enum(["claimed", "sent", "stopped", "unconfirmed"]).default("claimed"),
+  /** "interrupted": the brain stopped mid-send; found and reported at the next start. */
+  outcome: z.enum(["claimed", "sent", "stopped", "unconfirmed", "interrupted"]).default("claimed"),
   finishedAt: z.string().optional(),
   messageId: z.number().optional(),
 });
@@ -126,6 +143,42 @@ export function readLedger(dataDir: string, draftId: string): LedgerEntry | unde
   } catch {
     return undefined;
   }
+}
+
+/** A claim younger than this may belong to a send still running in another brain process. */
+export const RECENT_CLAIM_MS = 2 * 60_000;
+
+export const INTERRUPTED_MESSAGE =
+  "The brain stopped in the middle of this send. It may or may not have gone out: check the chat in WhatsApp before asking again. It was not retried.";
+
+/**
+ * At start-up: sends claimed but never finished, because the brain died mid-send. Each is marked
+ * "interrupted" in the ledger, so it is reported once, and returned for the gateway to mark failed.
+ * It reads ids only and never touches WhatsApp.
+ */
+export function reportInterrupted(dataDir: string, now: () => Date): Array<{ draftId: string; error: string }> {
+  let files: string[];
+  try {
+    files = readdirSync(join(dataDir, LEDGER_DIR)).filter((f) => f.endsWith(".json"));
+  } catch {
+    return [];
+  }
+  const found: Array<{ draftId: string; error: string }> = [];
+  for (const file of files) {
+    const path = join(dataDir, LEDGER_DIR, file);
+    let entry: LedgerEntry;
+    try {
+      entry = LedgerEntrySchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    } catch {
+      continue;
+    }
+    if (entry.outcome !== "claimed" || ledgerFile(dataDir, entry.draftId) !== path) continue;
+    // Claimed in the last 2 minutes: another brain (the launchd one) may be sending it right now. Next start.
+    if (!(now().getTime() - Date.parse(entry.claimedAt) >= RECENT_CLAIM_MS)) continue;
+    writeFileSync(path, JSON.stringify({ ...entry, outcome: "interrupted", finishedAt: now().toISOString() }), { mode: 0o600 });
+    found.push({ draftId: entry.draftId, error: INTERRUPTED_MESSAGE });
+  }
+  return found;
 }
 
 // ── The send ────────────────────────────────────────────────────────────────
@@ -202,18 +255,34 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
   };
   const describe = (error: unknown) =>
     error instanceof PermissionError
-      ? error.kind === "accessibility"
-        ? `the Accessibility permission is missing for ${process.execPath}; add it in System Settings > Privacy & Security > Accessibility`
-        : `macOS has not allowed ${process.execPath} to control System Events; allow it in System Settings > Privacy & Security > Automation`
-      : scrub(error instanceof Error ? error.message : String(error));
+      ? `the Accessibility permission is missing for the WhatsApp send helper (${HELPER_NAME}); allow it in System Settings > Privacy & Security > Accessibility`
+      : error instanceof HelperMissingError || error instanceof HelperMismatchError
+        ? error.message
+        : scrub(error instanceof Error ? error.message : String(error));
 
   const ui = deps.ui;
   if (!ui) return stop("sending is not set up in this copy of the assistant (it has no WhatsApp UI layer)");
+  if (!deps.steps || !(await deps.steps.listen())) {
+    return stop(`the brain could not hold its send-step port (${SEND_STEP_PORT} on 127.0.0.1); another program may be using it`);
+  }
+  // From here the helper can get this send's number and text, but only with a code minted below, step by step.
+  const pressBy = approvedAt + timing.pressWithinMs;
+  const session = deps.steps.open(grant.draftId, { phone: PERSON_JID.exec(payload.chatJid)?.[1] ?? "", text: payload.text, pressBy });
+  const ticket = (step: StepName) => ({ draftId: grant.draftId, code: session.issue(step) });
+  /** One helper run of one step; its result comes from the session, as the helper reported it to the brain. */
+  const runStep = async (step: StepName, call: (t: { draftId: string; code: string }) => Promise<void>): Promise<unknown> => {
+    const t = ticket(step);
+    await call(t);
+    const result = session.take(t.code);
+    if (result === undefined) throw new Error("the WhatsApp send helper gave no answer");
+    return result;
+  };
+  const readScreen = async () => ScreenSchema.parse(await runStep("read-screen", (t) => ui.readScreen(t)));
 
   try {
     // 3. What the send needs.
     if (ctx.signal.aborted) return stop("the send was cancelled");
-    if (!(await ui.accessibilityAllowed())) throw new PermissionError("accessibility");
+    if (!(await ui.accessibilityAllowed())) throw new PermissionError();
     if (!(await ui.running())) return stop("WhatsApp desktop is not running; open it and draft the message again");
     const before = withReader(deps, (reader) => ({ chat: reader.chatByJid(payload.chatJid), lastId: reader.maxMessageId() }));
     if (!before.chat) return stop(`WhatsApp has no chat with ${payload.chatName}`);
@@ -223,7 +292,7 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
       return stop(`the name on the card (${payload.chatName}) does not match WhatsApp's name for that number (${before.chat.name})`);
     }
     // Never type over, or send, what is already in the field.
-    if (fieldHasText(await ui.readScreen())) {
+    if (fieldHasText(await readScreen())) {
       return stop("WhatsApp's message field already has text in it, so nothing was typed over it; send or clear it in WhatsApp first");
     }
     const expected = { chatName: before.chat.name, phoneDigits, text: payload.text };
@@ -231,17 +300,16 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
 
     // 4. Open the chat with the text typed in, and wait until the screen shows exactly that.
     opened = true;
-    await ui.openChat(phoneDigits, payload.text);
+    await runStep("open-chat", (t) => ui.openChat(t));
     const screenUntil = now() + timing.screenWaitMs;
     let verdict: ReturnType<typeof checkScreen> = { ok: false, reason: "the screen was not read" };
     for (;;) {
-      verdict = checkScreen(await ui.readScreen(), expected);
+      verdict = checkScreen(await readScreen(), expected);
       if (verdict.ok || now() >= screenUntil) break;
       await deps.sleep(timing.pollMs);
     }
     if (!verdict.ok) return stop(verdict.reason);
     if (ctx.signal.aborted) return stop("the send was cancelled before send was pressed");
-    const pressBy = approvedAt + timing.pressWithinMs;
     if (now() > pressBy) {
       return stop(`it took too long to get WhatsApp ready (more than ${Math.round(timing.pressWithinMs / 1000)} s after approval)`);
     }
@@ -250,23 +318,26 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
     mayHavePressed = true;
     let press: PressResult | undefined;
     let pressError: unknown;
+    session.setHeader(verdict.header);
     try {
-      press = await ui.pressSend(payload.text, verdict.header, pressBy);
+      press = PressSchema.parse(await runStep("press-send", (t) => ui.pressSend(t)));
     } catch (error) {
-      // It may have pressed before failing (an AppleEvent timeout, a killed script): only the database can tell.
+      // It may have pressed before failing (a timeout, a killed helper, no report): only the database can tell.
       pressError = error;
     }
-    if (press && !press.pressed) {
-      mayHavePressed = false;
-      return stop(press.reason ?? "send could not be pressed");
-    }
-
     // 6. Confirm: a new outgoing row in this chat, after the send started, with exactly the approved text.
+    // Always, once press-send has begun: a report alone never decides that nothing went out.
     const confirmed = await confirm(deps, timing, payload, before.lastId, startedAt);
     if (confirmed.match) {
       finish("sent", confirmed.match.id);
       deps.log.info("whatsapp send confirmed", { draftId: grant.draftId, messageId: confirmed.match.id });
       return { sent: true, chat: before.chat.name, messageId: confirmed.match.id, confirmedAt: deps.now().toISOString() };
+    }
+    // "Nothing was sent" only when the helper's own report (it carried the begin answer's key) says it did not
+    // press, and the database shows no new message either.
+    if (press && !press.pressed && pressError === undefined && !confirmed.readError) {
+      mayHavePressed = false;
+      return stop(press.reason ?? "send could not be pressed");
     }
     finish("unconfirmed");
     deps.log.warn("whatsapp send may have been pressed but is not confirmed", { draftId: grant.draftId });
@@ -274,7 +345,7 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
     const missing = confirmed.readError ? `WhatsApp's database could not be read to confirm it ${within}` : `no matching outgoing message appeared in WhatsApp's database ${within}`;
     throw new SendError(
       pressError === undefined
-        ? `Send was pressed, but ${missing}. ${MAYBE_SENT}`
+        ? `${press?.pressed ? "Send was pressed" : "The helper said send was not pressed"}, but ${missing}. ${MAYBE_SENT}`
         : `Pressing send failed partway (${describe(pressError)}), and ${missing}. ${MAYBE_SENT}`,
     );
   } catch (error) {
@@ -285,6 +356,9 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
         ? `Send may have been pressed, then something failed: ${describe(error)}. ${MAYBE_SENT}`
         : `Stopped before sending: ${describe(error)}. ${NOT_SENT}${leftover()} It was not retried.`,
     );
+  } finally {
+    // The send is over: its codes stop working at once.
+    session.end();
   }
 }
 

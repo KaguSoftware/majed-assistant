@@ -11,12 +11,14 @@ import { join } from "node:path";
 import { createWhatsAppPackage } from "../index.js";
 import { openWhatsAppReader } from "../reader.js";
 import type { SendTiming } from "../send.js";
+import { createSendSteps, type PortOwner } from "../send-steps.js";
 import { recordingLog } from "./fakes.js";
 import { fakeWhatsAppUi, type FakeUiOptions } from "./fake-ui.js";
 import { createFixtureDb, PARSA } from "./fixture-db.js";
 
 export { LEYLA, PARSA } from "./fixture-db.js";
 export { untouched, type FakeUi } from "./fake-ui.js";
+export { claimDraft } from "../send.js";
 
 export const START = new Date("2026-12-05T09:00:00.000Z");
 
@@ -33,6 +35,10 @@ export interface SendWorldOptions {
   env?: Record<string, string>;
   /** The gateway's execute only records the grant and fails, so a test can call the real execute itself. */
   holdExecute?: boolean;
+  /** Who holds the helper's port when this package does not, for the doctor's port line. */
+  portOwner?: () => Promise<PortOwner | undefined>;
+  /** "doctor": a copy that may never take the helper's port, as in `pnpm doctor`. Default "brain". */
+  role?: "brain" | "doctor";
 }
 
 export function sendWorld(options: SendWorldOptions = {}) {
@@ -54,8 +60,18 @@ export function sendWorld(options: SendWorldOptions = {}) {
     }) as typeof fetch,
   });
   const confirm = options.confirm ?? "row";
+  // The real send-step endpoint, on a free port, so the fake helper fetches what it acts on exactly as the real one does.
+  const steps = createSendSteps({
+    port: 0,
+    now,
+    log,
+    enabled: () => envVars["WHATSAPP_SEND_ENABLED"] === "on",
+    mayListen: (options.role ?? "brain") === "brain",
+  });
+  let readerBroken = false;
   const ui = fakeWhatsAppUi({
     now: () => clock.getTime(),
+    stepUrl: () => `http://127.0.0.1:${steps.port}/step`,
     onPress: ({ text }) => {
       if (confirm === "none") return;
       const at = confirm === "old-row" ? new Date(clock.getTime() - 60_000).toISOString() : clock.toISOString();
@@ -66,9 +82,14 @@ export function sendWorld(options: SendWorldOptions = {}) {
   });
   const sleeps: number[] = [];
   const pkg = createWhatsAppPackage(host, {
-    openReader: () => openWhatsAppReader(fixture.path),
+    openReader: () => {
+      if (readerBroken) throw new Error("database locked");
+      return openWhatsAppReader(fixture.path);
+    },
     push: undefined,
     ui: options.noUi ? undefined : ui,
+    steps,
+    sendPortOwner: options.portOwner ?? (async () => undefined),
     // Waiting moves the fixed clock on, as real waiting would.
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -122,6 +143,12 @@ export function sendWorld(options: SendWorldOptions = {}) {
     draft,
     approve,
     setClock: (d: Date) => void (clock = d),
-    close: () => fixture.close(),
+    steps,
+    /** From now on, WhatsApp's database cannot be opened. */
+    breakReader: () => void (readerBroken = true),
+    close: () => {
+      fixture.close();
+      void steps.close();
+    },
   };
 }

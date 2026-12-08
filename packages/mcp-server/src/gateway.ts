@@ -133,6 +133,7 @@ interface Registered {
 export class ToolGateway {
   private readonly tools = new Map<string, Registered>();
   private readonly turns = new Map<string, TurnState>();
+  private readonly packages: readonly ToolPackage[];
   private readonly store: DraftStore;
   private readonly now: () => Date;
   private readonly draftTtlMs: number;
@@ -143,6 +144,7 @@ export class ToolGateway {
     this.now = options.now ?? (() => new Date());
     this.draftTtlMs = options.draftTtlMs ?? DEFAULT_DRAFT_TTL_MS;
     this.onEvent = options.onEvent;
+    this.packages = options.packages;
     for (const pkg of options.packages) {
       for (const tool of pkg.tools) {
         const problems = checkToolDefinition(tool);
@@ -420,6 +422,36 @@ export class ToolGateway {
     if (!cancelled) throw new ApprovalError("not_pending", "This draft is no longer waiting for approval.");
     this.emit({ type: "draft_cancelled", draft: cancelled, by });
     return cancelled;
+  }
+
+  /**
+   * Called once when the brain starts. Each package may name drafts of its own tools that a crash left
+   * half-run; those still approved become failed with the package's message, and are reported like any
+   * failed draft. Nothing is executed. A package can only name drafts of its own tools.
+   */
+  async recoverInterrupted(): Promise<Draft[]> {
+    const recovered: Draft[] = [];
+    for (const pkg of this.packages) {
+      if (typeof pkg.interruptedDrafts !== "function") continue;
+      let reported: Array<{ draftId: string; error: string }>;
+      try {
+        reported = await pkg.interruptedDrafts();
+      } catch {
+        continue;
+      }
+      for (const item of Array.isArray(reported) ? reported : []) {
+        if (typeof item?.draftId !== "string" || typeof item.error !== "string") continue;
+        const draft = await this.store.get(item.draftId);
+        // Its own tools only. A tool turned off since (not registered now) is known by its package prefix.
+        const owner = this.tools.get(draft?.tool ?? "")?.source ?? (draft?.tool.startsWith(`${pkg.name}_`) ? pkg.name : undefined);
+        if (!draft || owner !== pkg.name) continue;
+        const failed = await this.store.transition(draft.id, { status: "approved" }, { status: "failed", error: item.error.slice(0, 500) });
+        if (!failed) continue;
+        this.emit({ type: "draft_failed", draft: failed });
+        recovered.push(failed);
+      }
+    }
+    return recovered;
   }
 
   // ── Internals ─────────────────────────────────────────────────────────────

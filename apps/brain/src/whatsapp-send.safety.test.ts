@@ -3,7 +3,7 @@
  * API and the cloud log, with the fixture database and a fake WhatsApp screen.
  * Nothing here opens WhatsApp or presses anything real.
  */
-import { LEYLA, sendWorld, START } from "@assistant/tools-whatsapp/testing";
+import { claimDraft, LEYLA, sendWorld, START } from "@assistant/tools-whatsapp/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { staticPeople, type Person } from "./people.js";
 import { testBrain, type ScriptedReply } from "./testing/fakes.js";
@@ -90,5 +90,37 @@ describe("safety: WhatsApp sends through the brain", () => {
     expect(w.ui.opened).toHaveLength(1);
     expect(w.ui.presses).toEqual([]);
     expect(JSON.stringify(t.cloudRows)).not.toMatch(/vault|quokka|Stopped before sending/);
+  });
+
+  it("whatsapp send: after a crash mid-send, the start-up check fails the draft once, Majed is told on the next turn, and nothing is resent", async () => {
+    world = sendWorld();
+    const w = world;
+    // A real clock here: the next turn's note covers what happened after the previous turn.
+    const t = testBrain({
+      packages: [w.pkg],
+      ollama: [
+        { toolCalls: [{ name: "whatsapp_draft_send", arguments: { chat: "Parsa", text: SECRET } }] },
+        { content: "In your inbox." },
+        { content: "Sorry, that send may not have gone out." },
+      ],
+    });
+    const first = await t.chat(`Send Parsa on WhatsApp: ${SECRET}`);
+    const draft = first.drafts[0]!;
+    // The brain died after approving and claiming, before any outcome was written.
+    await t.store.drafts.transition(draft.id, { status: "pending" }, { status: "approved", decidedAt: new Date().toISOString(), decidedBy: "owner" });
+    // Claimed three minutes before the package's clock: an older claim, not one a live brain may be sending now.
+    claimDraft(w.dataDir, { draftId: draft.id, payloadHash: draft.payloadHash, claimedAt: new Date(START.getTime() - 3 * 60_000).toISOString() });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const recovered = await t.brain.gateway.recoverInterrupted();
+    expect(recovered.map((d) => d.id)).toEqual([draft.id]);
+    expect(await t.brain.gateway.recoverInterrupted()).toEqual([]);
+    expect((await t.store.drafts.get(draft.id))?.status).toBe("failed");
+
+    await t.chat("did it go?", { conversationId: first.finished!.conversationId });
+    const sentToModel = JSON.stringify(t.ollama.requests.at(-1)?.messages);
+    expect(sentToModel).toMatch(/was approved but failed/);
+    expect(w.ui.calls).toEqual([]);
+    expect(JSON.stringify(t.cloudRows)).not.toMatch(/vault|quokka/);
   });
 });

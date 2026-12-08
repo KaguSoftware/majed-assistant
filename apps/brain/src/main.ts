@@ -13,7 +13,12 @@ const FLUSH_EVERY_MS = 60 * 1000;
 
 loadEnvFile();
 const config = loadConfig();
-const { brain, auth, mcpRuns, cloud, store, host, check } = await composeBrain(config, process.env);
+// ASSISTANT_PROCESS marks this as the brain service, the only process that may hold the WhatsApp send helper's port.
+const { brain, auth, mcpRuns, cloud, store, host, check } = await composeBrain(config, { ...process.env, ASSISTANT_PROCESS: "brain" });
+
+// Before anything can be approved: drafts a crash left half-run (a WhatsApp send) become failed, once. Never rerun.
+const interrupted = await brain.gateway.recoverInterrupted().catch(() => []);
+if (interrupted.length > 0) host.log.warn(`${interrupted.length} draft(s) stopped mid-run by a crash were marked failed`);
 
 async function doctor(): Promise<void> {
   const checks = await check();

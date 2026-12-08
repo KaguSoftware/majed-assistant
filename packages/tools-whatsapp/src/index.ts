@@ -20,6 +20,7 @@ import { DEFAULT_DB_PATH, openWhatsAppReader, type Chat, type WhatsAppReader } f
 import {
   DEFAULT_MAX_DRAFT_AGE_MIN,
   draftExpiry,
+  reportInterrupted,
   PERSON_JID,
   SEND_TEXT_MAX,
   SendPayloadSchema,
@@ -27,7 +28,9 @@ import {
   sendApprovedDraft,
   type SendTiming,
 } from "./send.js";
-import { macWhatsAppUi, PermissionError, whatsAppDesktopRunning, type WhatsAppUi } from "./ui.js";
+import { BRAIN_API_PORT, BRAIN_PROCESS_ENV, findPortOwner } from "./port-owner.js";
+import { createSendSteps, SEND_STEP_PORT, type PortOwner, type SendSteps } from "./send-steps.js";
+import { HELPER_BUILD, HELPER_NAME, HelperMismatchError, HelperMissingError, macWhatsAppUi, whatsAppDesktopRunning, type WhatsAppUi } from "./ui.js";
 import { createWatcher, DEFAULT_INTERVAL_MS, fileCursorStore, type Watcher } from "./watcher.js";
 
 export interface WhatsAppOptions {
@@ -42,6 +45,10 @@ export interface WhatsAppOptions {
    * without sending. Only the brain's real package passes the real one; tests pass a fake.
    */
   ui?: WhatsAppUi | undefined;
+  /** Where the helper asks for each step's input (send-steps.ts). Without it an approved send stops without sending. */
+  steps?: SendSteps | undefined;
+  /** Who holds the helper's port when this package does not (the doctor's port line). */
+  sendPortOwner?: () => Promise<PortOwner | undefined>;
   /** For tests: how long a send waits, and how it waits. */
   sendTiming?: Partial<SendTiming>;
   sleep?: (ms: number) => Promise<void>;
@@ -286,6 +293,7 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
       sendApprovedDraft(
         {
           ui,
+          steps: options.steps,
           enabled: sendEnabled,
           maxDraftAgeMs,
           openReader,
@@ -372,25 +380,50 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
           : { status: "ok", detail: "Watcher checking all chats" };
       },
     },
-    ...sendDoctor(ui, sendEnabled(), maxDraftAgeMs),
+    ...sendDoctor(
+      ui,
+      sendEnabled(),
+      maxDraftAgeMs,
+      options.steps,
+      options.sendPortOwner ?? (() => findPortOwner(SEND_STEP_PORT, Number(host.env("BRAIN_PORT") ?? BRAIN_API_PORT))),
+    ),
   ];
 
   // Off unless WHATSAPP_SEND_ENABLED=on: then the models are not offered the send tool at all.
-  return { name: "whatsapp", tools: sendEnabled() ? [unread, chat, search, draft, draftSend] : [unread, chat, search, draft], doctor };
+  return {
+    name: "whatsapp",
+    tools: sendEnabled() ? [unread, chat, search, draft, draftSend] : [unread, chat, search, draft],
+    doctor,
+    // At brain start: sends a crash left half-done, reported once as failed. Never resent, never touches WhatsApp.
+    interruptedDrafts: async () => reportInterrupted(host.dataDir, () => host.now()),
+  };
 }
 
 /** What an approved send needs. Missing pieces are warnings: reading and drafting still work without them. */
-function sendDoctor(ui: WhatsAppUi | undefined, enabled: boolean, maxDraftAgeMs: number): DoctorCheck[] {
+function sendDoctor(
+  ui: WhatsAppUi | undefined,
+  enabled: boolean,
+  maxDraftAgeMs: number,
+  steps: SendSteps | undefined,
+  portOwner: () => Promise<PortOwner | undefined>,
+): DoctorCheck[] {
   const noUi = { status: "skip", detail: "Sending is off in this copy of the assistant (no WhatsApp UI layer)" } as const;
-  // The permission belongs to the process running this check: in the brain, the brain's node.
-  const who = process.execPath;
-  const breadth = "it covers every program that binary runs (other node LaunchAgents, programs the brain starts), not only WhatsApp sends";
-  const allowed = async () => (ui ? ui.accessibilityAllowed().catch(() => false) : false);
-  // With sending off, nothing looks at WhatsApp: no osascript every 15 minutes, no Automation prompt.
+  // With sending off, nothing looks at WhatsApp or starts the helper.
   const off = {
     status: "skip",
     detail: "Not checked: sending is off. To turn it on, set WHATSAPP_SEND_ENABLED=on in .env.local and restart the brain",
   } as const;
+  const allowFix = `System Settings > Privacy & Security > Accessibility: add ${HELPER_NAME} (helpers/whatsapp-send/.build/WhatsAppSendHelper.app) and switch it on`;
+  /** "yes", "no", "missing" when the helper is not built, or "mismatch" when the helper path holds another app. */
+  const permission = async (): Promise<"yes" | "no" | "missing" | "mismatch"> => {
+    if (!ui) return "no";
+    try {
+      return (await ui.accessibilityAllowed()) ? "yes" : "no";
+    } catch (error) {
+      if (error instanceof HelperMismatchError) return "mismatch";
+      return error instanceof HelperMissingError ? "missing" : "no";
+    }
+  };
   return [
     {
       name: "whatsapp send",
@@ -399,9 +432,29 @@ function sendDoctor(ui: WhatsAppUi | undefined, enabled: boolean, maxDraftAgeMs:
           ? { status: "ok", detail: `Sending is on: approved sends go out from WhatsApp desktop; send drafts expire after ${Math.round(maxDraftAgeMs / 60_000)} min` }
           : {
               status: "skip",
-              detail: "Sending is off: the models are not offered whatsapp_draft_send, and no send can run",
-              fix: "To turn it on: set WHATSAPP_SEND_ENABLED=on in .env.local and restart the brain (see the by-hand steps for the first test send)",
+              detail: `Sending is off: no send tool is offered and the brain refuses every helper step. This does not disarm the helper: to disarm it, switch ${HELPER_NAME} off in System Settings > Privacy & Security > Accessibility`,
+              fix: "To turn sending on: set WHATSAPP_SEND_ENABLED=on in .env.local and restart the brain (see the by-hand steps for the first test send)",
             },
+    },
+    {
+      // The helper acts only for the brain launchd started, and finds the brain on this port.
+      name: "whatsapp send port",
+      run: async () => {
+        if (!ui) return noUi;
+        if (!steps) return { status: "skip", detail: "No send-step endpoint in this copy of the assistant" };
+        // The brain takes the port again if it does not hold it (a failed start-up listen). pnpm doctor never does.
+        if (!steps.listening && steps.mayListen) await steps.listen();
+        if (steps.listening) return { status: "ok", detail: `This brain holds the send helper's port (127.0.0.1:${SEND_STEP_PORT})` };
+        const owner = await portOwner().catch(() => undefined);
+        if (owner?.brain) return { status: "ok", detail: `The send helper's port ${SEND_STEP_PORT} is held by the brain (pid ${owner.pid})` };
+        if (owner) {
+          return warn(
+            `Port ${SEND_STEP_PORT} is held by another program (pid ${owner.pid}), so approved sends stop before sending; the helper refuses to work for it`,
+            `Find out what pid ${owner.pid} is and stop it, then restart the brain so it holds the port again`,
+          );
+        }
+        return warn(`Nothing holds port ${SEND_STEP_PORT}: the brain is not running, or could not take it`, "Restart the brain: launchctl kickstart -k gui/$(id -u)/com.majed.assistant.brain");
+      },
     },
     {
       name: "whatsapp send app",
@@ -418,11 +471,18 @@ function sendDoctor(ui: WhatsAppUi | undefined, enabled: boolean, maxDraftAgeMs:
       run: async () => {
         if (!ui) return noUi;
         if (!enabled) return off;
-        return (await allowed())
-          ? { status: "ok", detail: `Accessibility allowed for ${who}; ${breadth}`.slice(0, 300) }
+        const state = await permission();
+        if (state === "mismatch") {
+          return warn(`The app at the send helper path is not ${HELPER_NAME}, so approved sends stop before sending`, `Unset WHATSAPP_SEND_HELPER_PATH, or point it at a build of ${HELPER_BUILD}`);
+        }
+        if (state === "missing") {
+          return warn("The WhatsApp send helper is not built, so approved sends stop before sending", `Run ${HELPER_BUILD}, then ${allowFix}`);
+        }
+        return state === "yes"
+          ? { status: "ok", detail: `Accessibility allowed for ${HELPER_NAME} only. Node needs no permission: remove node from that list if it is there` }
           : warn(
-              `No Accessibility permission for ${who}, so approved sends stop before sending. Granting it: ${breadth}`,
-              `System Settings > Privacy & Security > Accessibility: add ${who}, then restart the brain`,
+              `${HELPER_NAME} does not have the Accessibility permission, so approved sends stop before sending. If it is still listed and on, a rebuild changed its signature and the old entry no longer matches`,
+              `In System Settings > Privacy & Security > Accessibility: remove ${HELPER_NAME} with the minus button, then add it again (helpers/whatsapp-send/.build/WhatsAppSendHelper.app) and switch it on. Remove node from that list if it is there`,
             );
       },
     },
@@ -432,19 +492,13 @@ function sendDoctor(ui: WhatsAppUi | undefined, enabled: boolean, maxDraftAgeMs:
         if (!ui) return noUi;
         if (!enabled) return off;
         if (!(await ui.running())) return { status: "skip", detail: "WhatsApp desktop is closed (see whatsapp desktop)" };
-        if (!(await allowed())) return { status: "skip", detail: "Not checked: needs the Accessibility permission above" };
+        if ((await permission()) !== "yes") return { status: "skip", detail: "Not checked: needs the Accessibility permission above" };
         try {
           return (await ui.windowFound())
             ? { status: "ok", detail: "WhatsApp's window can be found" }
-            : warn("WhatsApp is open but its window cannot be found", "Open WhatsApp's main window; if it is open, WhatsApp changed its window: update packages/tools-whatsapp/src/ui.ts");
+            : warn("WhatsApp is open but its window cannot be found", "Open WhatsApp's main window; if it is open, WhatsApp changed its window: update helpers/whatsapp-send");
         } catch (error) {
-          if (error instanceof PermissionError && error.kind === "automation") {
-            return warn(
-              `macOS has not allowed ${who} to control System Events, so approved sends stop before sending`,
-              "Allow it in System Settings > Privacy & Security > Automation; if it was refused, run: tccutil reset AppleEvents",
-            );
-          }
-          return warn(`Could not look for WhatsApp's window: ${error instanceof Error ? error.message.slice(0, 150) : "unknown error"}`, "Update packages/tools-whatsapp/src/ui.ts");
+          return warn(`Could not look for WhatsApp's window: ${error instanceof Error ? error.message.slice(0, 150) : "unknown error"}`, "Update helpers/whatsapp-send");
         }
       },
     },
@@ -452,4 +506,20 @@ function sendDoctor(ui: WhatsAppUi | undefined, enabled: boolean, maxDraftAgeMs:
 }
 
 /** The brain's package: the only one with the real screen steps, so an approved send can go out. */
-export const createToolPackage: ToolPackageFactory = (host) => createWhatsAppPackage(host, { ui: macWhatsAppUi() });
+export const createToolPackage: ToolPackageFactory = (host) => {
+  const app = host.env("WHATSAPP_SEND_HELPER_PATH");
+  // Only the brain service itself sets this (apps/brain main.ts). pnpm doctor and anything else never take the port.
+  const isBrain = host.env(BRAIN_PROCESS_ENV) === "brain";
+  const steps = createSendSteps({
+    port: SEND_STEP_PORT,
+    now: () => host.now(),
+    log: host.log,
+    // With sending off the brain still holds the port, and refuses every step.
+    enabled: () => SendEnabledSchema.safeParse(host.env("WHATSAPP_SEND_ENABLED")).success,
+    mayListen: isBrain,
+  });
+  // The brain holds the helper's port from every start, sending on or off, and takes it again at each doctor
+  // run and each send if it ever lost it.
+  if (isBrain) void steps.listen();
+  return createWhatsAppPackage(host, { ui: macWhatsAppUi(app ? { app } : {}), steps });
+};

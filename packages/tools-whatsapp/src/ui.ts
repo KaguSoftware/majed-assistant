@@ -1,9 +1,13 @@
 /**
- * Every step that touches WhatsApp desktop's screen lives in this file: opening
- * a chat with `whatsapp://send`, reading what the window shows through the
- * macOS Accessibility API, and pressing the send button. WhatsApp's window is
- * not an official API, so an update can change it; when it does, the fix is
- * here only (the labels, the roles and the scripts below).
+ * The TypeScript side of every step that touches WhatsApp desktop's screen:
+ * opening a chat with `whatsapp://send`, reading what the window shows, and
+ * pressing the send button. The steps themselves run in the WhatsApp send
+ * helper (helpers/whatsapp-send), a small Swift app that alone holds the
+ * Accessibility permission. This file starts it with `open`, handing it only a
+ * draft id and a one-time code; the helper gets the number, the text, the
+ * header and the deadline from the brain's send-step endpoint (send-steps.ts)
+ * and reports back there, so nothing it acts on comes from whoever starts it. WhatsApp's window is not an official API, so an update can
+ * change it; when it does, the fix is here and in the helper's main.swift.
  *
  * The rest of the package only sees the `WhatsAppUi` interface, and tests use
  * a fake (testing/fake-ui.ts). Nothing here reads or writes WhatsApp's database.
@@ -19,26 +23,24 @@
  * pane that also holds the chat list or search results is refused outright.
  */
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
 
 export const WHATSAPP_BUNDLE_ID = "net.whatsapp.WhatsApp";
 export const WHATSAPP_APP_PATHS = ["/Applications/WhatsApp.app", join(homedir(), "Applications/WhatsApp.app")];
-/** What the send button is called, by the Mac's language. Matched exactly against its title and its description. */
-export const SEND_BUTTON_LABELS = ["Send", "Gönder", "إرسال"];
 /** Roles the message field can have. */
 const TEXT_ROLES = new Set(["AXTextArea", "AXTextField"]);
-/**
- * Headings that mark the chat list or search results, by the Mac's language. A pane holding one of them,
- * a search field, or more than one list or table (the conversation has one, for its messages) is not the
- * conversation alone.
- */
-export const CHAT_LIST_HEADINGS = ["Chats", "Search results", "Sohbetler", "Arama sonuçları", "الدردشات", "نتائج البحث"];
-/** At most this many elements are looked at per container, so a huge chat list cannot stall a send. */
-const MAX_ELEMENTS = 3000;
+/** The send helper's app name, as it shows in System Settings > Privacy & Security > Accessibility. */
+export const HELPER_NAME = "WhatsAppSendHelper";
+/** The only bundle id a helper app may have; any other app at the helper path is refused. */
+export const HELPER_BUNDLE_ID = "com.majed.assistant.whatsapp-send-helper";
+export const HELPER_BUILD = "helpers/whatsapp-send/build.sh";
+export const DEFAULT_HELPER_APP = fileURLToPath(new URL("../../../helpers/whatsapp-send/.build/WhatsAppSendHelper.app", import.meta.url));
 
 // ── What the screen shows ───────────────────────────────────────────────────
 
@@ -70,11 +72,33 @@ export interface PaneHeader {
 export const PressSchema = z.object({ pressed: z.boolean(), reason: z.string().max(300).optional() });
 export type PressResult = z.infer<typeof PressSchema>;
 
-/** A macOS permission is missing for the process that runs the scripts. */
+/** The send helper does not have the Accessibility permission. */
 export class PermissionError extends Error {
-  constructor(readonly kind: "accessibility" | "automation") {
-    super(kind === "accessibility" ? "the Accessibility permission is missing" : "the Automation permission to control System Events is missing");
+  constructor() {
+    super(`the Accessibility permission is missing for ${HELPER_NAME}`);
     this.name = "PermissionError";
+  }
+}
+
+/** The app at the helper path is not the send helper (another bundle id, or none). */
+export class HelperMismatchError extends Error {
+  constructor() {
+    super(`the app at the send helper path is not ${HELPER_NAME} (bundle id is not ${HELPER_BUNDLE_ID})`);
+    this.name = "HelperMismatchError";
+  }
+}
+
+/** One helper run of one step: the draft whose send is running, and the code minted for this run. */
+export interface SendTicket {
+  draftId: string;
+  code: string;
+}
+
+/** The send helper is not built. */
+export class HelperMissingError extends Error {
+  constructor() {
+    super(`the WhatsApp send helper is not built; run ${HELPER_BUILD}`);
+    this.name = "HelperMissingError";
   }
 }
 
@@ -82,19 +106,24 @@ export interface WhatsAppUi {
   /** WhatsApp desktop is installed on this Mac. */
   installed(): Promise<boolean>;
   running(): Promise<boolean>;
-  /** This process may use the Accessibility API (System Settings > Privacy & Security > Accessibility). */
+  /** The send helper has the Accessibility permission. Throws HelperMissingError when it is not built. */
   accessibilityAllowed(): Promise<boolean>;
-  /** The doctor's dry check: WhatsApp's window can be found. Opens and presses nothing. */
+  /** The doctor's dry check: WhatsApp has a window. Reads nothing in it. */
   windowFound(): Promise<boolean>;
-  /** Opens the chat with this number in WhatsApp desktop, with the text typed into the message field. Does not send. */
-  openChat(phoneDigits: string, text: string): Promise<void>;
-  readScreen(): Promise<Screen>;
-  /**
-   * Presses the pane's send button, but only if the field is still in the front window, still holds exactly
-   * `expectedText`, the header is still exactly `header`, and the pane has exactly one send button and no chat
-   * list. It does not press after `pressBy` (epoch ms), checked right before pressing.
+  /*
+   * The three steps below take only a ticket. The helper gets what it acts on from the send-step endpoint and
+   * reports its result there; send.ts reads the result from its session, never from here.
    */
-  pressSend(expectedText: string, header: PaneHeader, pressBy: number): Promise<PressResult>;
+  /** Reports the screen (a Screen) for the ticket's send. */
+  readScreen(ticket: SendTicket): Promise<void>;
+  /** Opens the send's chat with its text typed in. Does not send. */
+  openChat(ticket: SendTicket): Promise<void>;
+  /**
+   * Presses the pane's send button, but only if the field is still in the front window, still holds exactly the
+   * send's text, the header is still exactly the checked one, and the pane has one send button and no chat list.
+   * It does not press after the deadline, checked right before pressing. Reports a PressResult.
+   */
+  pressSend(ticket: SendTicket): Promise<void>;
 }
 
 // ── Checking the screen against the approved draft ──────────────────────────
@@ -166,193 +195,146 @@ export function checkScreen(screen: Screen, expected: ExpectedChat): { ok: true;
   return { ok: true, header: { windowTitle: title, paneHeadings: [...screen.paneHeadings] } };
 }
 
-/** The link that opens a chat with the text typed in. Only for a person's chat: WhatsApp has none for groups. */
-export function whatsappSendUrl(phoneDigits: string, text: string): string {
-  if (!/^\d{6,15}$/.test(phoneDigits)) throw new Error("a WhatsApp send link needs a phone number of 6 to 15 digits");
-  return `whatsapp://send?phone=${phoneDigits}&text=${encodeURIComponent(text)}`;
+// ── The real thing: the send helper, on this Mac ───────────────────────────
+
+/** What the helper printed. Errors are one fixed code on stderr: {"error": CODE}. */
+export interface HelperOutput {
+  stdout: string;
+  stderr: string;
 }
+/** Runs one fixed helper command; `secret` (the ticket) goes to its stdin. Replaced in tests, so they never start the helper. */
+export type HelperRunner = (args: string[], secret?: string) => Promise<HelperOutput>;
 
-// ── The real thing, on this Mac ─────────────────────────────────────────────
+const HelperErrorSchema = z.object({
+  error: z.enum(["not_trusted", "not_running", "no_app", "bad_input", "unknown_command", "open_failed", "press_failed", "refused", "not_brain"]),
+});
+const StatusSchema = z.object({ installed: z.boolean(), running: z.boolean(), trusted: z.boolean(), windowFound: z.boolean() });
+const execFileAsync = promisify(execFile);
 
-/** Runs a program without a shell. Replaced in tests, so they never run `open` or `osascript`. */
-export type Exec = (file: string, args: readonly string[], options: { timeout: number; maxBuffer: number }) => Promise<{ stdout: string }>;
-const realExec: Exec = async (file, args, options) => {
-  const { stdout } = await promisify(execFile)(file, [...args], options);
-  return { stdout: String(stdout) };
-};
+/** The bundle id in an app's Info.plist (the XML form build.sh writes), or undefined. */
+export function appBundleId(app: string): string | undefined {
+  try {
+    const plist = readFileSync(join(app, "Contents", "Info.plist"), "utf8");
+    return /<key>CFBundleIdentifier<\/key>\s*<string>([^<]*)<\/string>/.exec(plist)?.[1];
+  } catch {
+    return undefined;
+  }
+}
 
 /**
- * Runs a JavaScript for Automation script; arguments go in as argv, never into the script text. Errors keep
- * only an error code: Node's message repeats the command line, which holds the message text.
+ * Starts the helper app with `open`, so macOS checks the helper's own Accessibility permission, not the
+ * caller's. Only an app whose bundle id is the helper's is started. The ticket goes through a FIFO, so it
+ * is never written to disk; the answer file only ever holds {"ok": true} or a status. The folder is 0700,
+ * its files 0600, and it is removed on every path.
  */
-async function jxa(exec: Exec, script: string, args: string[] = [], timeoutMs = 15_000): Promise<unknown> {
-  let stdout: string;
-  try {
-    ({ stdout } = await exec("osascript", ["-l", "JavaScript", "-e", script, ...args], { timeout: timeoutMs, maxBuffer: 4_000_000 }));
-  } catch (error) {
-    const e = (error ?? {}) as { stderr?: unknown; killed?: unknown; signal?: unknown };
-    const stderr = typeof e.stderr === "string" ? e.stderr : "";
-    if (/-1743|not authori[sz]ed to send apple events/i.test(stderr)) throw new PermissionError("automation");
-    if (/assistive access|-1719|-25211/i.test(stderr)) throw new PermissionError("accessibility");
-    if (e.killed === true || (typeof e.signal === "string" && e.signal.length > 0)) throw new Error("the WhatsApp UI script timed out");
-    const code = /\((-?\d{1,6})\)\s*$/m.exec(stderr)?.[1];
-    throw new Error(`the WhatsApp UI script failed${code ? ` (error ${code})` : ""}`);
-  }
-  try {
-    return JSON.parse(stdout.trim());
-  } catch {
-    throw new Error("the WhatsApp UI script gave an answer that is not JSON");
-  }
+export function helperAppRunner(app: string, deps: { launch?: (args: string[]) => Promise<void> } = {}): HelperRunner {
+  const launch =
+    deps.launch ??
+    (async (args: string[]) => {
+      await execFileAsync("/usr/bin/open", args, { timeout: 15_000 });
+    });
+  return async (args, secret) => {
+    if (!existsSync(join(app, "Contents", "MacOS"))) throw new HelperMissingError();
+    if (appBundleId(app) !== HELPER_BUNDLE_ID) throw new HelperMismatchError();
+    // mkdtemp makes the folder 0700.
+    const dir = await mkdtemp(join(tmpdir(), "wa-send-"));
+    const [inFifo, outFile, errFile, doneFile] = ["in", "out", "err", "done"].map((n) => join(dir, n)) as [string, string, string, string];
+    try {
+      await execFileAsync("mkfifo", ["-m", "600", inFifo], { timeout: 5_000 });
+      await Promise.all([writeFile(outFile, "", { mode: 0o600 }), writeFile(errFile, "", { mode: 0o600 })]);
+      // -g: in the background, so WhatsApp keeps the front. -n: a fresh copy each time.
+      const started = launch(["-n", "-g", "-a", app, "--stdin", inFifo, "--stdout", outFile, "--stderr", errFile, "--args", ...args, "--done", doneFile]).catch(() => {
+        throw new Error("the WhatsApp send helper could not be started");
+      });
+      await Promise.all([started, writeFifo(inFifo, secret ?? "")]);
+      const deadline = Date.now() + 30_000;
+      while (!(await stat(doneFile).then(() => true, () => false))) {
+        if (Date.now() > deadline) throw new Error("the WhatsApp send helper did not finish in time");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      const [stdout, stderr] = await Promise.all([readFile(outFile, "utf8"), readFile(errFile, "utf8")]);
+      return { stdout, stderr };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
 }
 
-/** Shared by the scripts: the WhatsApp process, the front window, and the pane around the focused field. */
-const SCRIPT_HELPERS = `
-var BUNDLE = ${JSON.stringify(WHATSAPP_BUNDLE_ID)};
-var SEND_LABELS = ${JSON.stringify(SEND_BUTTON_LABELS)};
-var MAX_ELEMENTS = ${MAX_ELEMENTS};
-var CHAT_LIST_HEADINGS = ${JSON.stringify(CHAT_LIST_HEADINGS)};
-var LIST_ROLES = ["AXTable", "AXOutline", "AXList", "AXGrid"];
-function isPermission(e) { return /assistive|-1719|-25211|-1743|not authori[sz]ed/i.test(String(e && e.message || e)); }
-function guard(f) { try { return f(); } catch (e) { if (isPermission(e)) throw e; return null; } }
-function whatsapp() {
-  var se = Application("System Events");
-  var procs = se.processes.whose({ bundleIdentifier: BUNDLE });
-  return procs.length === 0 ? null : procs[0];
-}
-function attr(el, name) { return guard(function () { return el.attributes.byName(name).value(); }); }
-function key(el) {
-  return JSON.stringify([guard(function () { return el.name(); }), guard(function () { return el.position(); }), guard(function () { return el.size(); })]);
-}
-function scan(el) {
-  var headings = [], sendButtons = [], lists = 0, chatList = false;
-  var all = guard(function () { return el.entireContents(); }) || [];
-  for (var i = 0; i < all.length && i < MAX_ELEMENTS; i++) {
-    var item = all[i];
-    var role = guard(function () { return item.role(); });
-    if (role === "AXHeading") {
-      var h = guard(function () { return item.name(); }) || guard(function () { return item.description(); }) || guard(function () { return item.value(); });
-      if (typeof h === "string" && h.length > 0 && headings.length < 300) headings.push(h.slice(0, 500));
-      if (typeof h === "string" && CHAT_LIST_HEADINGS.indexOf(h.trim()) >= 0) chatList = true;
-    } else if (LIST_ROLES.indexOf(role) >= 0) {
-      lists++;
-    } else if (role === "AXSearchField" || (role === "AXTextField" && guard(function () { return item.subrole(); }) === "AXSearchField")) {
-      chatList = true;
-    } else if (role === "AXButton") {
-      var name = guard(function () { return item.name(); }) || "";
-      var desc = guard(function () { return item.description(); }) || "";
-      if (SEND_LABELS.indexOf(name) >= 0 || SEND_LABELS.indexOf(desc) >= 0) sendButtons.push(item);
+/** Writes to the FIFO once the helper opens it for reading, within 10 s. Nothing reaches the disk. */
+async function writeFifo(path: string, text: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      const handle = await open(path, constants.O_WRONLY | constants.O_NONBLOCK);
+      try {
+        await handle.write(`${text}\n`);
+      } finally {
+        await handle.close();
+      }
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENXIO" || Date.now() > deadline) throw new Error("the WhatsApp send helper did not take its input");
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
-  return { headings: headings, sendButtons: sendButtons, chatList: chatList || lists > 1 };
 }
-function snapshot(p) {
-  var out = { running: true, windowFound: false, windowTitle: null, fieldInWindow: false, focusedRole: null, focusedValue: null, paneHeadings: [], paneSendButtons: 0, paneHasChatList: false };
-  var win = attr(p, "AXFocusedWindow");
-  if (!win) {
-    var wins = guard(function () { return p.windows(); }) || [];
-    if (wins.length === 0) return { out: out, buttons: [] };
-    win = wins[0];
-  }
-  out.windowFound = true;
-  out.windowTitle = guard(function () { return win.name(); });
-  var f = attr(p, "AXFocusedUIElement");
-  if (!f) return { out: out, buttons: [] };
-  out.focusedRole = guard(function () { return f.role(); });
-  var v = guard(function () { return f.value(); });
-  out.focusedValue = typeof v === "string" ? v : null;
-  var winKey = key(win), node = f, pane = null, topScan = null;
-  for (var depth = 0; depth < 40; depth++) {
-    var parent = attr(node, "AXParent");
-    if (!parent) break;
-    if (guard(function () { return parent.role(); }) === "AXWindow") { out.fieldInWindow = key(parent) === winKey; break; }
-    if (!pane) {
-      var s = scan(parent);
-      topScan = s;
-      if (s.headings.length > 0) pane = s;
-    }
-    node = parent;
-  }
-  var use = out.fieldInWindow ? (pane || topScan) : null;
-  if (!use) return { out: out, buttons: [] };
-  out.paneHeadings = use.headings;
-  out.paneSendButtons = use.sendButtons.length;
-  out.paneHasChatList = use.chatList;
-  return { out: out, buttons: use.sendButtons };
-}
-`;
 
-const READ_SCREEN_SCRIPT = `${SCRIPT_HELPERS}
-function run() {
-  var p = whatsapp();
-  if (!p) return JSON.stringify({ running: false, windowFound: false, windowTitle: null, fieldInWindow: false, focusedRole: null, focusedValue: null, paneHeadings: [], paneSendButtons: 0, paneHasChatList: false });
-  return JSON.stringify(snapshot(p).out);
-}`;
-
-const PRESS_SEND_SCRIPT = `${SCRIPT_HELPERS}
-function norm(t) { return String(t).replace(/\\r\\n?/g, "\\n").normalize("NFC"); }
-function no(reason) { return JSON.stringify({ pressed: false, reason: reason }); }
-function run(argv) {
-  var expected = norm(argv[0]);
-  var header = JSON.parse(argv[1]);
-  var deadline = Number(argv[2]);
-  var p = whatsapp();
-  if (!p) return no("WhatsApp desktop is not running");
-  var s = snapshot(p);
-  if (!s.out.fieldInWindow) return no("the message field is no longer in WhatsApp's front window");
-  if (s.out.paneHasChatList) return no("the pane around the message field holds the chat list or search results");
-  if (s.out.focusedValue === null || norm(s.out.focusedValue) !== expected) return no("the message field changed before send was pressed");
-  if (s.out.windowTitle !== header.windowTitle || JSON.stringify(s.out.paneHeadings) !== JSON.stringify(header.paneHeadings)) {
-    return no("the open chat changed before send was pressed");
-  }
-  if (s.buttons.length !== 1) return no(s.buttons.length === 0 ? "the send button was not found beside the message field" : "more than one send button was found");
-  var button = s.buttons[0];
-  // Last check before pressing: the scan above can be slow, and a press after the deadline is not made.
-  if (!(deadline > 0) || Date.now() > deadline) return no("the send deadline passed before send was pressed");
-  button.actions.byName("AXPress").perform();
-  return JSON.stringify({ pressed: true });
-}`;
-
-const WINDOW_FOUND_SCRIPT = `${SCRIPT_HELPERS}
-function run() {
-  var p = whatsapp();
-  return JSON.stringify({ found: p !== null && p.windows().length > 0 });
-}`;
-
-const TRUSTED_SCRIPT = `ObjC.import("ApplicationServices");
-function run() { return JSON.stringify({ trusted: $.AXIsProcessTrusted() === true }); }`;
-
-/** The scripts, for the test that compiles them (without running them). */
-export const UI_SCRIPTS = { READ_SCREEN_SCRIPT, PRESS_SEND_SCRIPT, WINDOW_FOUND_SCRIPT, TRUSTED_SCRIPT } as const;
-
-export async function whatsAppDesktopRunning(exec: Exec = realExec): Promise<boolean> {
+export async function whatsAppDesktopRunning(): Promise<boolean> {
   try {
-    await exec("pgrep", ["-x", "WhatsApp"], { timeout: 5_000, maxBuffer: 100_000 });
+    await execFileAsync("pgrep", ["-x", "WhatsApp"], { timeout: 5_000 });
     return true;
   } catch {
     return false;
   }
 }
 
-/** The real UI layer: `open`, `osascript` and System Events, on this Mac. */
-export function macWhatsAppUi(options: { exec?: Exec } = {}): WhatsAppUi {
-  const exec = options.exec ?? realExec;
+/** The real UI layer: the send helper app, started with `open`. */
+export function macWhatsAppUi(options: { run?: HelperRunner; app?: string } = {}): WhatsAppUi {
+  const run = options.run ?? helperAppRunner(options.app ?? DEFAULT_HELPER_APP);
+
+  /** One helper command. Only fixed messages come out of here: never the ticket, never raw error text. */
+  async function call(args: string[], ticket?: SendTicket): Promise<unknown> {
+    let out: HelperOutput;
+    try {
+      out = await run(args, ticket ? JSON.stringify(ticket) : undefined);
+    } catch (error) {
+      if (error instanceof HelperMissingError || error instanceof HelperMismatchError) throw error;
+      throw new Error("the WhatsApp send helper could not be run");
+    }
+    if (out.stderr.trim()) {
+      let reported: unknown;
+      try {
+        reported = JSON.parse(out.stderr.trim());
+      } catch {
+        reported = undefined;
+      }
+      const code = HelperErrorSchema.safeParse(reported);
+      if (!code.success) throw new Error("the WhatsApp send helper failed");
+      if (code.data.error === "not_trusted") throw new PermissionError();
+      if (code.data.error === "not_running") throw new Error("WhatsApp desktop is not running");
+      if (code.data.error === "refused") throw new Error("the brain refused the send helper's step");
+      if (code.data.error === "not_brain") {
+        throw new Error("the send helper could not confirm that the program on port 8790 is the brain launchd started (com.majed.assistant.brain)");
+      }
+      throw new Error(`the WhatsApp send helper refused (${code.data.error})`);
+    }
+    try {
+      return JSON.parse(out.stdout.trim());
+    } catch {
+      throw new Error("the WhatsApp send helper gave an answer that is not JSON");
+    }
+  }
+  const step = async (name: string, ticket: SendTicket) => {
+    z.object({ ok: z.literal(true) }).parse(await call([name], ticket));
+  };
+
   return {
     installed: async () => WHATSAPP_APP_PATHS.some((p) => existsSync(p)),
-    running: () => whatsAppDesktopRunning(exec),
-    accessibilityAllowed: async () => z.object({ trusted: z.boolean() }).parse(await jxa(exec, TRUSTED_SCRIPT)).trusted,
-    windowFound: async () => z.object({ found: z.boolean() }).parse(await jxa(exec, WINDOW_FOUND_SCRIPT)).found,
-    async openChat(phoneDigits, text) {
-      const url = whatsappSendUrl(phoneDigits, text);
-      try {
-        // -b sends the link to WhatsApp desktop itself, never to a browser or another app that claims whatsapp://.
-        await exec("open", ["-b", WHATSAPP_BUNDLE_ID, url], { timeout: 10_000, maxBuffer: 100_000 });
-      } catch {
-        // Node's message repeats the command line, with the number and the text: never pass it on.
-        throw new Error("WhatsApp desktop could not open the chat (the open command failed)");
-      }
-    },
-    readScreen: async () => ScreenSchema.parse(await jxa(exec, READ_SCREEN_SCRIPT)),
-    pressSend: async (expectedText, header, pressBy) =>
-      PressSchema.parse(await jxa(exec, PRESS_SEND_SCRIPT, [expectedText, JSON.stringify(header), String(pressBy)])),
+    running: () => whatsAppDesktopRunning(),
+    accessibilityAllowed: async () => StatusSchema.parse(await call(["status"])).trusted,
+    windowFound: async () => StatusSchema.parse(await call(["status"])).windowFound,
+    readScreen: (ticket) => step("read-screen", ticket),
+    openChat: (ticket) => step("open-chat", ticket),
+    pressSend: (ticket) => step("press-send", ticket),
   };
 }

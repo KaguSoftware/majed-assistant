@@ -146,7 +146,8 @@ describe("safety: the press happens soon after approval, or not at all", () => {
     const w = make({ ui: { onRead: () => holder.w?.setClock(new Date(holder.w.host.now().getTime() + 20_000)) } });
     holder.w = w;
     const done = await w.approve(await w.draft());
-    expect(done).toMatchObject({ status: "failed", error: expect.stringMatching(/took too long/) });
+    // Past the window the brain's endpoint refuses the helper's next step, before the send's own check does.
+    expect(done).toMatchObject({ status: "failed", error: expect.stringMatching(/Stopped before sending: (it took too long|the brain refused the send helper's step)/) });
     expect(w.ui.presses).toEqual([]);
   });
 
@@ -228,6 +229,34 @@ describe("safety: second review", () => {
     const done = await w.gateway.approve(draft.id, OWNER, edited.payloadHash);
     expect(done).toMatchObject({ status: "failed", error: expect.stringMatching(/later than its approval/) });
     expect(w.ui.calls).toEqual([]);
+  });
+});
+
+describe("safety: once press-send has begun, only the database decides", () => {
+  it("press: a report that send was not pressed, while a confirming row appears, is reported as sent, never as nothing sent", async () => {
+    const w = make({ ui: { pressLies: true } });
+    const draft = await w.draft();
+    const done = await w.approve(draft);
+    expect(done).toMatchObject({ status: "executed", result: { sent: true } });
+    expect(readLedger(w.dataDir, draft.id)?.outcome).toBe("sent");
+  });
+
+  it("press: a keyed report of no press while the database cannot be read is may or may not have gone out, never nothing sent", async () => {
+    const holder: { w?: ReturnType<typeof sendWorld> } = {};
+    const w = make({ ui: { press: { pressed: false, reason: "x" }, pressTakes: () => holder.w?.breakReader() } });
+    holder.w = w;
+    const done = await w.approve(await w.draft());
+    expect(done.status).toBe("failed");
+    expect(done.error).toMatch(/may or may not have gone out/);
+    expect(done.error).not.toMatch(/Nothing was sent/);
+  });
+
+  it("press: even a verified report of no press waits for the database before saying nothing was sent", async () => {
+    const w = make({ ui: { press: { pressed: false, reason: "the message field changed before send was pressed" } } });
+    const done = await w.approve(await w.draft());
+    expect(done).toMatchObject({ status: "failed", error: expect.stringMatching(/Nothing was sent/) });
+    // The confirm wait ran: the database was polled before the answer.
+    expect(w.sleeps.length).toBeGreaterThan(0);
   });
 });
 

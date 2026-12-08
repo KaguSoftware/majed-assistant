@@ -6,6 +6,8 @@
  * `needs_clarification` error. All additive; nothing existing changed meaning.
  * Round 2 (2026-12-07, approved in item 4): `isApprovalGrant`, so an `execute`
  * that acts on the world can refuse a grant the gateway did not mint. Additive.
+ * Round 2 follow-up (2026-12-08, approved by Majed): `ToolPackage.interruptedDrafts`,
+ * the start-up hook for drafts a crash left half-run. Optional and additive.
  *
  * Two kinds of tool, and only two:
  *   - read tools run freely and return data
@@ -361,6 +363,13 @@ export interface ToolPackage {
    * never message text. The brain caches them and skips a package that is slow.
    */
   contextLines?(): Promise<string[]>;
+  /**
+   * Optional. Called once when the brain starts: drafts of this package's tools that the brain stopped in
+   * the middle of running (it crashed or was killed after approval). The gateway marks each one, if still
+   * approved, as failed with `error`; nothing is ever run again. The package records that it reported them,
+   * so a later start reports nothing. Ids and fixed messages only, never message text.
+   */
+  interruptedDrafts?(): Promise<Array<{ draftId: string; error: string }>>;
 }
 
 /**

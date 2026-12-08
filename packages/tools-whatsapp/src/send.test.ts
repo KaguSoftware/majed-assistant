@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LEDGER_DIR, readLedger } from "./send.js";
 import { PARSA } from "./testing/fixture-db.js";
 import { sendWorld, type SendWorldOptions } from "./testing/send-world.js";
+import { HelperMismatchError, HelperMissingError } from "./ui.js";
 
 let world: ReturnType<typeof sendWorld> | undefined;
 afterEach(() => world?.close());
@@ -124,8 +125,22 @@ describe("whatsapp_draft_send: stops and says what happened", () => {
     expect(w.ui.opened).toEqual([]);
   });
 
-  it("stop: Accessibility permission missing, naming the process that needs it", async () => {
-    const { w } = await failsWith({ ui: { accessibility: false } }, new RegExp(`Accessibility permission is missing for ${process.execPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  it("stop: Accessibility permission missing, naming the send helper that needs it, never node", async () => {
+    const { w, done } = await failsWith({ ui: { accessibility: false } }, /Accessibility permission is missing for the WhatsApp send helper \(WhatsAppSendHelper\)/);
+    expect(done.error).not.toContain(process.execPath);
+    expect(w.ui.opened).toEqual([]);
+  });
+
+  it("stop: WHATSAPP_SEND_HELPER_PATH pointing at another app (not the helper's bundle id) stops without sending", async () => {
+    const { w } = await failsWith(
+      { ui: { throwOn: "accessibilityAllowed", throwError: new HelperMismatchError() } },
+      /Stopped before sending: the app at the send helper path is not WhatsAppSendHelper/,
+    );
+    expect(w.ui.opened).toEqual([]);
+  });
+
+  it("stop: the send helper is not built, so it stops without sending and says how to build it", async () => {
+    const { w } = await failsWith({ ui: { throwOn: "accessibilityAllowed", throwError: new HelperMissingError() } }, /Stopped before sending: the WhatsApp send helper is not built; run helpers\/whatsapp-send\/build\.sh/);
     expect(w.ui.opened).toEqual([]);
   });
 
@@ -219,14 +234,79 @@ describe("whatsapp send doctor", () => {
     expect(await line(w, "whatsapp send window")).toMatchObject({ status: "ok" });
   });
 
-  it("send doctor: warns with the fix when the Accessibility permission is missing, naming the process", async () => {
+  it("send doctor: warns with the fix when the helper lacks the Accessibility permission, naming the helper and never node", async () => {
     const w = make({ ui: { accessibility: false } });
     const result = await line(w, "whatsapp send permission");
     expect(result).toMatchObject({ status: "skip" });
-    expect(result?.detail).toMatch(/^WARNING: No Accessibility permission for /);
-    expect(result?.detail).toContain(process.execPath);
+    expect(result?.detail).toMatch(/^WARNING: WhatsAppSendHelper does not have the Accessibility permission/);
     expect(result?.fix).toMatch(/Privacy & Security > Accessibility/);
+    expect(result?.fix).toMatch(/WhatsAppSendHelper/);
+    expect(`${result?.detail} ${result?.fix}`).not.toContain(process.execPath);
     expect(await line(w, "whatsapp send window")).toMatchObject({ status: "skip", detail: expect.stringMatching(/needs the Accessibility permission/) });
+  });
+
+  it("send doctor: not trusted after a rebuild: says to remove WhatsAppSendHelper with the minus button first, then add and allow it again", async () => {
+    const w = make({ ui: { accessibility: false } });
+    const result = await line(w, "whatsapp send permission");
+    expect(`${result?.detail} ${result?.fix}`).toMatch(/still listed and on/);
+    expect(result?.fix).toMatch(/remove WhatsAppSendHelper with the minus button, then add it again/i);
+  });
+
+  it("send doctor: the port line is ok when this brain holds the helper's port", async () => {
+    const w = make();
+    await w.steps.listen();
+    expect(await line(w, "whatsapp send port")).toMatchObject({ status: "ok" });
+  });
+
+  it("send doctor: in the brain, the port line takes the port again when the brain does not hold it", async () => {
+    const w = make();
+    expect(w.steps.listening).toBe(false);
+    expect(await line(w, "whatsapp send port")).toMatchObject({ status: "ok", detail: expect.stringMatching(/This brain holds/) });
+    expect(w.steps.listening).toBe(true);
+  });
+
+  it("send doctor: in pnpm doctor, the port line only reports who holds the port and never takes it", async () => {
+    const w = make({ role: "doctor", portOwner: async () => ({ pid: 777, brain: true }) });
+    expect(await line(w, "whatsapp send port")).toMatchObject({ status: "ok", detail: expect.stringMatching(/the brain \(pid 777\)/) });
+    expect(w.steps.listening).toBe(false);
+  });
+
+  it("send doctor: the port line names the pid of another program holding the helper's port", async () => {
+    const w = make({ role: "doctor", portOwner: async () => ({ pid: 4242, brain: false }) });
+    const result = await line(w, "whatsapp send port");
+    expect(result?.detail).toMatch(/^WARNING: .*held by another program \(pid 4242\)/);
+  });
+
+  it("send doctor: the port line is ok when the brain under launchd holds it (pnpm doctor while the brain runs)", async () => {
+    const w = make({ role: "doctor", portOwner: async () => ({ pid: 777, brain: true }) });
+    expect(await line(w, "whatsapp send port")).toMatchObject({ status: "ok", detail: expect.stringMatching(/the brain \(pid 777\)/) });
+  });
+
+  it("send doctor: the port line runs with sending off too, since the brain holds the port either way", async () => {
+    const w = make({ role: "doctor", enabled: false, portOwner: async () => ({ pid: 4242, brain: false }) });
+    expect((await line(w, "whatsapp send port"))?.detail).toMatch(/pid 4242/);
+  });
+
+  it("send doctor: sending off says it does not disarm the helper, and that switching off its Accessibility does", async () => {
+    const w = make({ enabled: false });
+    const result = await line(w, "whatsapp send");
+    expect(`${result?.detail} ${result?.fix}`).toMatch(/does not disarm the helper/);
+    expect(`${result?.detail} ${result?.fix}`).toMatch(/switch WhatsAppSendHelper off in System Settings > Privacy & Security > Accessibility/);
+  });
+
+  it("send doctor: says the helper is not built and how to build it and allow it", async () => {
+    const w = make({ ui: { throwOn: "accessibilityAllowed", throwError: new HelperMissingError() } });
+    const result = await line(w, "whatsapp send permission");
+    expect(result?.detail).toMatch(/^WARNING: The WhatsApp send helper is not built/);
+    expect(result?.fix).toMatch(/helpers\/whatsapp-send\/build\.sh/);
+    expect(result?.fix).toMatch(/WhatsAppSendHelper/);
+  });
+
+  it("send doctor: with the permission, says only the helper holds it, and that node needs none", async () => {
+    const w = make();
+    const result = await line(w, "whatsapp send permission");
+    expect(result).toMatchObject({ status: "ok", detail: expect.stringMatching(/WhatsAppSendHelper/) });
+    expect(result?.detail).toMatch(/remove node/i);
   });
 
   it("send doctor: warns when WhatsApp desktop is not installed", async () => {
