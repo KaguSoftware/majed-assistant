@@ -536,7 +536,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         recordingStarted = Date()
         // Apple's recogniser listens while you talk, so the text is ready when the key is let go. Whisper is the backup.
         if settings.recognition == .apple {
-            let live = LiveDictation()
+            let live = LiveDictation(mode: settings.appleMode, minimum: settings.appleMinConfidence)
             dictation = live.start() ? live : nil
         }
         show(.recording, "Listening…", detail: "Let go of \(settings.hotkey.label) when you are done.")
@@ -598,7 +598,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             var engine = "whisper"
             if let recognised {
                 spoken = recognised.text
-                engine = "apple"
+                engine = engineName(apple: true, mode: settings.appleMode)
                 log.add("apple", seconds: recognitionSeconds)
             }
             // A wake-started question always goes to Whisper: Apple's recogniser woke it, and Whisper is the independent second check of the phrase.
@@ -674,6 +674,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
 /// Prints what the helper would run with. Never prints the token itself.
 func runCheck(_ settings: Settings) -> Bool {
+    if let problem = settings.appleMinConfidenceProblem { print("recognition \(problem)") }
     print("hotkey      \(settings.hotkey.label)\(settings.hotkeyProblem.map { "  (\($0))" } ?? "")")
     print("env file    \(settings.envFile?.path ?? "not found (looked for .env.local next to pnpm-workspace.yaml)")")
     print("token       \(settings.token == nil ? "missing: set BRAIN_LOCAL_TOKEN in .env.local" : "found")")
@@ -773,6 +774,9 @@ if arguments.contains("--recognisers") {
     // For `pnpm doctor`: one line per language, "ok" or "missing", on-device only. Needs no permission and no microphone.
     let missing = missingOnDeviceLocales()
     for locale in dictationLocales { print("\(locale) \(missing.contains(locale) ? "missing" : "ok")") }
+    let loaded = Settings.load()
+    print("mode \(loaded.appleMode.rawValue)")
+    print("min_confidence \(loaded.appleMinConfidence)")
     exit(0)
 }
 if arguments.contains("--wake-test") {

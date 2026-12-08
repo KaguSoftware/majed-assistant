@@ -13,20 +13,43 @@ const MANAGE_VOICES = "System Settings > Accessibility > Spoken Content > System
 const fail = (detail: string, fix: string): DoctorResult => ({ status: "fail", detail, fix });
 
 const RECOGNISER_LANGUAGES = ["en-US", "ar-SA", "tr-TR"] as const;
-const RecogniserLineSchema = z.string().regex(/^(en-US|ar-SA|tr-TR) (ok|missing)$/);
+const RecogniserLineSchema = z.string().regex(/^((en-US|ar-SA|tr-TR) (ok|missing)|mode (all|english)|min_confidence [0-9.]+)$/);
 
-/** The helper's `--recognisers` output: exactly one valid line for each of the three languages, or undefined. */
-export function parseRecognisers(stdout: string): Record<(typeof RECOGNISER_LANGUAGES)[number], "ok" | "missing"> | undefined {
+export interface Recognisers {
+  states: Record<(typeof RECOGNISER_LANGUAGES)[number], "ok" | "missing">;
+  /** VOICE_APPLE_MODE as the helper reads it. A helper that does not print it is from before the setting, which means `all`. */
+  mode: "all" | "english";
+  /** The minimum confidence English-only mode is using, when the helper says. */
+  minConfidence?: number;
+}
+
+/** The helper's `--recognisers` output: exactly one valid line for each of the three languages and at most one mode line, or undefined. */
+export function parseRecognisers(stdout: string): Recognisers | undefined {
   const lines = stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   const found = new Map<string, string>();
+  let mode: string | undefined;
+  let minConfidence: number | undefined;
   for (const line of lines) {
     if (!RecogniserLineSchema.safeParse(line).success) return undefined;
-    const [language, state] = line.split(" ") as [string, string];
-    if (found.has(language)) return undefined;
-    found.set(language, state);
+    const [key, state] = line.split(" ") as [string, string];
+    if (key === "min_confidence") {
+      const value = z.number().min(0.5).max(1).safeParse(Number(state));
+      if (minConfidence !== undefined || !value.success) return undefined;
+      minConfidence = value.data;
+    } else if (key === "mode") {
+      if (mode !== undefined) return undefined;
+      mode = state;
+    } else {
+      if (found.has(key)) return undefined;
+      found.set(key, state);
+    }
   }
   if (found.size !== RECOGNISER_LANGUAGES.length) return undefined;
-  return Object.fromEntries(RECOGNISER_LANGUAGES.map((language) => [language, found.get(language)])) as Record<(typeof RECOGNISER_LANGUAGES)[number], "ok" | "missing">;
+  return {
+    states: Object.fromEntries(RECOGNISER_LANGUAGES.map((language) => [language, found.get(language)])) as Recognisers["states"],
+    mode: mode === "english" ? "english" : "all",
+    ...(minConfidence === undefined ? {} : { minConfidence }),
+  };
 }
 
 /** Where helper/build.sh puts the push-to-talk menu bar helper. */
@@ -108,12 +131,22 @@ export function createDoctorChecks(config: VoiceConfig, run: Run, helperBinary: 
         } catch {
           return warn("on-device recognition was not checked: the Mac helper is not built, or is too old to answer --recognisers", rebuild);
         }
-        const states = parseRecognisers(stdout);
-        if (!states) return warn("on-device recognition was not checked: the Mac helper gave an unexpected answer, so it needs rebuilding", rebuild);
+        const parsed = parseRecognisers(stdout);
+        if (!parsed) return warn("on-device recognition was not checked: the Mac helper gave an unexpected answer, so it needs rebuilding", rebuild);
+        const { states, mode, minConfidence } = parsed;
+        if (mode === "english") {
+          if (states["en-US"] === "missing") {
+            return warn("English-only mode is on, but English has no on-device recognition, so every voice question on the Mac goes to Whisper", "System Settings > Keyboard > Dictation > Languages: add English and let it download");
+          }
+          return warn(
+            `English-only mode is on (minimum confidence ${minConfidence ?? "default"}): English is recognised on this Mac, and Arabic and Turkish spoken through the hotkey rely on the confidence fallback to Whisper`,
+            "set VOICE_APPLE_MODE=all once Arabic and Turkish dictation are downloaded, or raise VOICE_APPLE_MIN_CONFIDENCE if they are misread as English",
+          );
+        }
         const missing = RECOGNISER_LANGUAGES.filter((language) => states[language] === "missing");
-        if (missing.length === 0) return ok("English, Arabic and Turkish are recognised on this Mac");
+        if (missing.length === 0) return ok("all-languages mode: English, Arabic and Turkish are recognised on this Mac");
         return warn(
-          `no on-device recognition for ${missing.join(", ")}; every voice question on the Mac goes to Whisper until all three languages are there`,
+          `no on-device recognition for ${missing.join(", ")}; every voice question on the Mac goes to Whisper until all three languages are there (or VOICE_APPLE_MODE=english is set)`,
           "System Settings > Keyboard > Dictation > Languages: add the missing languages and let them download",
         );
       },

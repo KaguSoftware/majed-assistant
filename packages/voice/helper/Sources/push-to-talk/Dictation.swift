@@ -5,7 +5,8 @@ import Speech
 /// Apple's on-device speech recognition for questions. Every request requires on-device recognition, so audio
 /// never goes to Apple's servers; a language that cannot be recognised on this Mac is simply left out.
 /// English, Arabic and Turkish are recognised side by side and the language that fits the speech wins
-/// (`chooseTranscript`); when none is usable the caller asks Whisper instead.
+/// (`chooseTranscript`); when none is usable the caller asks Whisper instead. With VOICE_APPLE_MODE=english only the
+/// English recogniser runs and its result must pass `trustedEnglish`.
 let dictationLocales = ["en-US", "ar-SA", "tr-TR"]
 
 /// The languages that have no on-device recogniser on this Mac, for the doctor and for the choice below.
@@ -19,9 +20,13 @@ func missingOnDeviceLocales() -> [String] {
 /// The recognisers to run side by side, or none. They are used only when English, Arabic and Turkish all have
 /// an on-device recogniser: with one missing, speech in that language would be guessed by another language's
 /// recogniser and look confident, so every question goes to Whisper instead, as before.
-private func onDeviceRecognisers() -> [SFSpeechRecognizer] {
-    guard SFSpeechRecognizer.authorizationStatus() == .authorized, missingOnDeviceLocales().isEmpty else { return [] }
-    return dictationLocales.compactMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
+private func onDeviceRecognisers(mode: AppleMode) -> [SFSpeechRecognizer] {
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return [] }
+    let missing = missingOnDeviceLocales()
+    // English mode needs only en-US; the other languages are caught by the confidence check, not by a second recogniser.
+    let wanted = mode == .english ? ["en-US"] : dictationLocales
+    guard wanted.allSatisfy({ !missing.contains($0) }) else { return [] }
+    return wanted.compactMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
 }
 
 /// The mean confidence of the words. Zero when the recogniser reported none (partial results), which counts as unusable.
@@ -29,7 +34,7 @@ private func makeHeard(_ result: SFSpeechRecognitionResult, locale: String) -> H
     let segments = result.bestTranscription.segments
     let total = segments.reduce(Float(0)) { $0 + $1.confidence }
     let confidence = segments.isEmpty ? 0 : total / Float(segments.count)
-    return Heard(text: result.bestTranscription.formattedString, confidence: confidence, locale: locale)
+    return Heard(text: result.bestTranscription.formattedString, confidence: confidence, locale: locale, isFinal: result.isFinal, words: segments.map { $0.confidence })
 }
 
 /// Listens while the hotkey is held, on its own microphone tap, and has the text ready the moment it is let go.
@@ -44,10 +49,17 @@ final class LiveDictation {
     private var waiter: CheckedContinuation<Heard?, Never>?
     private var ending = false
     private var resolved = false
+    private let mode: AppleMode
+    private let minimum: Float
+
+    init(mode: AppleMode = .all, minimum: Float = defaultEnglishConfidence) {
+        self.mode = mode
+        self.minimum = minimum
+    }
 
     /// False when nothing can run on-device (no permission, or no language available), so Whisper is used.
     func start() -> Bool {
-        let recognisers = onDeviceRecognisers()
+        let recognisers = onDeviceRecognisers(mode: mode)
         guard !recognisers.isEmpty else { return false }
         for (index, recogniser) in recognisers.enumerated() {
             let request = SFSpeechAudioBufferRecognitionRequest()
@@ -121,6 +133,6 @@ final class LiveDictation {
         resolved = true
         self.waiter = nil
         tasks.forEach { $0.cancel() }
-        waiter.resume(returning: chooseTranscript(Array(latest.values)))
+        waiter.resume(returning: chooseApple(Array(latest.values), mode: mode, minimum: minimum))
     }
 }

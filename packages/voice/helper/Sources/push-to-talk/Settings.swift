@@ -422,6 +422,12 @@ struct Settings {
     var voiceNames: [String: String] = defaultVoiceNames
     /** Apple's on-device recogniser first, Whisper as the backup. VOICE_RECOGNITION=whisper skips Apple's. */
     var recognition: Recognition = .apple
+    /** VOICE_APPLE_MODE: `all` (default) or `english`. See AppleMode. */
+    var appleMode: AppleMode = .all
+    /** VOICE_APPLE_MIN_CONFIDENCE for `english` mode, default 0.8. */
+    var appleMinConfidence: Float = defaultEnglishConfidence
+    /** Set when VOICE_APPLE_MIN_CONFIDENCE was given but not accepted; the default is used instead. */
+    var appleMinConfidenceProblem: String?
     var envFile: URL?
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
@@ -457,7 +463,9 @@ struct Settings {
             sounds: on("VOICE_SOUNDS"), hud: on("VOICE_HUD"), wake: optIn("VOICE_WAKE"), wakePhrase: phrase.isEmpty ? defaultWakePhrase : phrase,
             wakeTools: parseWakeTools(value("VOICE_WAKE_TOOLS")),
             voiceNames: ["en": value("VOICE_EN") ?? defaultVoiceNames["en"]!, "ar": value("VOICE_AR") ?? defaultVoiceNames["ar"]!, "tr": value("VOICE_TR") ?? defaultVoiceNames["tr"]!],
-            recognition: Recognition.parse(value("VOICE_RECOGNITION")), envFile: envFile)
+            recognition: Recognition.parse(value("VOICE_RECOGNITION")), appleMode: AppleMode.parse(value("VOICE_APPLE_MODE")),
+            appleMinConfidence: parseAppleConfidence(value("VOICE_APPLE_MIN_CONFIDENCE")),
+            appleMinConfidenceProblem: appleConfidenceProblem(value("VOICE_APPLE_MIN_CONFIDENCE")), envFile: envFile)
         settings.liveHotkey = liveHotkey ?? settings.liveHotkey
         settings.liveHotkeyEnabled = liveHotkey != nil
         settings.liveHotkeyProblem = liveProblem
@@ -494,6 +502,11 @@ func findEnvFile(from start: URL) -> URL? {
         dir = parent
     }
     return nil
+}
+
+/// A recogniser result for the self-test. Every field is stated; the word confidences default to the mean for each word.
+func testHeard(text: String, confidence: Float, locale: String, isFinal: Bool = true, words: [Float]? = nil) -> Heard {
+    Heard(text: text, confidence: confidence, locale: locale, isFinal: isFinal, words: words ?? Array(repeating: confidence, count: max(1, text.split(separator: " ").count)))
 }
 
 /// Checks the pure parts. Prints the name of each failed check, so a failure says exactly what broke.
@@ -672,10 +685,28 @@ func runSelfTest() -> Bool {
     let voiceEnv = Settings.from(environment: ["VOICE_EN": "Zoe"], file: ["VOICE_TR": "Cem"], envFile: nil)
     check("settings: VOICE_EN and VOICE_TR override, VOICE_AR keeps its default", voiceEnv.voiceNames == ["en": "Zoe", "ar": "Majed", "tr": "Cem"])
     check("settings: Apple's recogniser is the default, VOICE_RECOGNITION=whisper turns it off", Settings.from(environment: [:], file: [:], envFile: nil).recognition == .apple && Settings.from(environment: ["VOICE_RECOGNITION": "whisper"], file: [:], envFile: nil).recognition == .whisper)
-    check("recognition: the language with the highest confidence wins", chooseTranscript([Heard(text: "ذهب الولد", confidence: 0.2, locale: "tr-TR"), Heard(text: "what time is it", confidence: 0.9, locale: "en-US")])?.locale == "en-US")
-    check("recognition: empty or low-confidence text goes to Whisper", chooseTranscript([Heard(text: "  ", confidence: 0.9, locale: "en-US")]) == nil && chooseTranscript([Heard(text: "mumble", confidence: 0.2, locale: "en-US")]) == nil && chooseTranscript([]) == nil)
-    check("recognition: a tie is won by the longer text, then the locale, in any order", chooseTranscript([Heard(text: "hi", confidence: 0.8, locale: "tr-TR"), Heard(text: "hello there", confidence: 0.8, locale: "en-US")])?.locale == "en-US" && chooseTranscript([Heard(text: "hello", confidence: 0.8, locale: "tr-TR"), Heard(text: "hello", confidence: 0.8, locale: "ar-SA")])?.locale == "ar-SA" && chooseTranscript([Heard(text: "hello", confidence: 0.8, locale: "ar-SA"), Heard(text: "hello", confidence: 0.8, locale: "tr-TR")])?.locale == "ar-SA")
-    check("recognition: a result with no confidence (a partial result) goes to Whisper", chooseTranscript([Heard(text: "what time is it", confidence: 0, locale: "en-US")]) == nil)
+    check("recognition: the language with the highest confidence wins", chooseTranscript([testHeard(text: "ذهب الولد", confidence: 0.2, locale: "tr-TR"), testHeard(text: "what time is it", confidence: 0.9, locale: "en-US")])?.locale == "en-US")
+    check("recognition: empty or low-confidence text goes to Whisper", chooseTranscript([testHeard(text: "  ", confidence: 0.9, locale: "en-US")]) == nil && chooseTranscript([testHeard(text: "mumble", confidence: 0.2, locale: "en-US")]) == nil && chooseTranscript([]) == nil)
+    check("recognition: a tie is won by the longer text, then the locale, in any order", chooseTranscript([testHeard(text: "hi", confidence: 0.8, locale: "tr-TR"), testHeard(text: "hello there friend", confidence: 0.8, locale: "en-US")])?.locale == "en-US" && chooseTranscript([testHeard(text: "hello", confidence: 0.8, locale: "tr-TR"), testHeard(text: "hello", confidence: 0.8, locale: "ar-SA")])?.locale == "ar-SA" && chooseTranscript([testHeard(text: "hello", confidence: 0.8, locale: "ar-SA"), testHeard(text: "hello", confidence: 0.8, locale: "tr-TR")])?.locale == "ar-SA")
+    check("recognition: a result with no confidence (a partial result) goes to Whisper", chooseTranscript([testHeard(text: "what time is it", confidence: 0, locale: "en-US")]) == nil)
+    let confident = testHeard(text: "what is on my calendar", confidence: 0.9, locale: "en-US")
+    check("apple mode: all is the default and behaves as before, the most confident language wins", Settings.from(environment: [:], file: [:], envFile: nil).appleMode == .all && chooseApple([testHeard(text: "ذهب الولد", confidence: 0.6, locale: "ar-SA"), testHeard(text: "hello", confidence: 0.5, locale: "en-US")], mode: .all)?.locale == "ar-SA" && chooseApple([testHeard(text: "hello", confidence: 0.5, locale: "en-US")], mode: .all)?.locale == "en-US")
+    check("apple mode: VOICE_APPLE_MODE=english is read, anything else is all", Settings.from(environment: ["VOICE_APPLE_MODE": "english"], file: [:], envFile: nil).appleMode == .english && Settings.from(environment: ["VOICE_APPLE_MODE": "englsh"], file: [:], envFile: nil).appleMode == .all)
+    check("apple mode: the English threshold defaults to 0.8, is stricter than all's 0.45, and a bad value falls back", Settings.from(environment: [:], file: [:], envFile: nil).appleMinConfidence == 0.8 && defaultEnglishConfidence > minimumConfidence && parseAppleConfidence("0.9") == 0.9 && parseAppleConfidence("0") == 0.8 && parseAppleConfidence("2") == 0.8 && parseAppleConfidence("high") == 0.8)
+    check("apple english: a confident final English result is used", chooseApple([confident], mode: .english)?.text == "what is on my calendar")
+    check("apple english: a result between 0.45 and 0.8 goes to Whisper, though all mode would take it", chooseApple([testHeard(text: "kind of english", confidence: 0.6, locale: "en-US")], mode: .english) == nil && chooseApple([testHeard(text: "kind of english", confidence: 0.6, locale: "en-US")], mode: .all) != nil)
+    check("apple english: a partial result goes to Whisper, even a confident-looking one", chooseApple([testHeard(text: "what is on", confidence: 0.9, locale: "en-US", isFinal: false)], mode: .english) == nil)
+    check("apple english: zero confidence goes to Whisper", chooseApple([testHeard(text: "what is on my calendar", confidence: 0, locale: "en-US")], mode: .english, minimum: 0.0001) == nil)
+    check("apple english: empty text goes to Whisper", chooseApple([testHeard(text: "   ", confidence: 0.95, locale: "en-US")], mode: .english) == nil)
+    check("apple english: nothing from the recogniser (en-US unavailable) goes to Whisper", chooseApple([], mode: .english) == nil && chooseApple([testHeard(text: "hello", confidence: 0.95, locale: "tr-TR")], mode: .english) == nil)
+    check("apple english: the threshold is the setting's value", chooseApple([testHeard(text: "hello there friend", confidence: 0.8, locale: "en-US")], mode: .english, minimum: 0.9) == nil && chooseApple([testHeard(text: "hello there friend", confidence: 0.8, locale: "en-US")], mode: .english, minimum: 0.8) != nil)
+    check("timings: the engine name says which recogniser answered", engineName(apple: true, mode: .all) == "apple" && engineName(apple: true, mode: .english) == "apple_english" && engineName(apple: false, mode: .english) == "whisper")
+    check("apple english: a short result of fewer than 3 words goes to Whisper", chooseApple([testHeard(text: "what time", confidence: 0.95, locale: "en-US")], mode: .english) == nil)
+    check("apple english: one low word (under 0.5) sends the result to Whisper though the mean passes", chooseApple([testHeard(text: "what is on my calendar", confidence: 0.85, locale: "en-US", words: [0.95, 0.95, 0.95, 0.45, 0.95])], mode: .english) == nil)
+    check("apple english: \"sugar on yeah\" at 0.8, 0.7, 0.8 (mean 0.77) goes to Whisper", chooseApple([testHeard(text: "sugar on yeah", confidence: 0.7667, locale: "en-US", words: [0.8, 0.7, 0.8])], mode: .english) == nil)
+    check("apple english: three confident words are enough", chooseApple([testHeard(text: "open my calendar", confidence: 0.9, locale: "en-US")], mode: .english) != nil)
+    check("apple english: the confidence setting only accepts 0.5 to 1, otherwise the default", parseAppleConfidence("0.075") == 0.8 && parseAppleConfidence("0.4") == 0.8 && parseAppleConfidence("0.5") == 0.5 && parseAppleConfidence("1") == 1 && parseAppleConfidence("1.5") == 0.8)
+    check("apple english: a rejected confidence value is reported, a good or unset one is not", appleConfidenceProblem("0.075") != nil && appleConfidenceProblem("0.8") == nil && appleConfidenceProblem(nil) == nil && Settings.from(environment: ["VOICE_APPLE_MIN_CONFIDENCE": "0.075"], file: [:], envFile: nil).appleMinConfidenceProblem != nil && Settings.from(environment: [:], file: [:], envFile: nil).appleMinConfidenceProblem == nil)
     var log = StepLog()
     log.add("record", seconds: 3.2)
     log.add("apple", seconds: 0.153)

@@ -47,7 +47,66 @@ struct Heard: Equatable {
     /// 0...1, the mean over the words. 0 when the recogniser gave none (a partial result), which is never used.
     var confidence: Float
     var locale: String
+    /// A final result, not a partial one that the recogniser may still change.
+    var isFinal: Bool
+    /// The confidence of each word, in order, for the English-only check.
+    var words: [Float]
 }
+
+/// VOICE_APPLE_MODE. `all`: Apple's recognisers run only when English, Arabic and Turkish all work on-device, and the
+/// most confident language wins. `english`: only the English recogniser runs, and its answer is used only when it is
+/// trustworthy (`trustedEnglish`); anything else goes to Whisper.
+enum AppleMode: String {
+    case all, english
+    static func parse(_ text: String?) -> AppleMode { AppleMode(rawValue: (text ?? "").lowercased()) ?? .all }
+}
+
+/// English-only mode is stricter than `all` (0.45) because there is no other language to outvote a misreading:
+/// Arabic or Turkish speech heard by the English recogniser has to fall below the bar and go to Whisper.
+/// 0.8 is an unmeasured starting point, not a known property of Apple's recogniser: it has not been checked
+/// against real Arabic or Turkish speech. Raise VOICE_APPLE_MIN_CONFIDENCE if such speech is ever taken as English.
+let defaultEnglishConfidence: Float = 0.8
+/// The setting only accepts this range, so a typo such as 0.075 cannot nearly switch the check off.
+let acceptedEnglishConfidence: ClosedRange<Float> = 0.5...1
+/// In English-only mode every word must reach this, and a result needs at least this many words: a short misread
+/// ("sugar on yeah" for a Turkish phrase) can have a passing average while one word is clearly a guess.
+let minimumWordConfidence: Float = 0.5
+let minimumEnglishWords = 3
+
+/// VOICE_APPLE_MIN_CONFIDENCE: a number from 0.5 to 1, otherwise the default.
+func parseAppleConfidence(_ text: String?) -> Float {
+    guard let text, let value = Float(text), acceptedEnglishConfidence.contains(value) else { return defaultEnglishConfidence }
+    return value
+}
+
+/// Why a VOICE_APPLE_MIN_CONFIDENCE value was not used, or nil when it is unset or fine.
+func appleConfidenceProblem(_ text: String?) -> String? {
+    guard let text, !text.isEmpty else { return nil }
+    if let value = Float(text), acceptedEnglishConfidence.contains(value) { return nil }
+    return "VOICE_APPLE_MIN_CONFIDENCE \"\(text)\" is not a number from 0.5 to 1; using \(defaultEnglishConfidence)"
+}
+
+/// The English recogniser's result when it can be trusted: en-US, a final result, at least 3 words, every word at
+/// least 0.5, and an average that is above zero (partial results report zero) and at or above the minimum.
+/// Otherwise nil, and the audio goes to Whisper.
+func trustedEnglish(_ candidates: [Heard], minimum: Float = defaultEnglishConfidence) -> Heard? {
+    candidates.first { heard in
+        heard.locale == "en-US" && heard.isFinal && heard.confidence > 0 && heard.confidence >= minimum
+            && !heard.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && heard.words.count >= minimumEnglishWords && (heard.words.min() ?? 0) >= minimumWordConfidence
+    }
+}
+
+/// What Apple's recognisers' results become, by mode.
+func chooseApple(_ candidates: [Heard], mode: AppleMode, minimum: Float = defaultEnglishConfidence) -> Heard? {
+    switch mode {
+    case .all: return chooseTranscript(candidates)
+    case .english: return trustedEnglish(candidates, minimum: minimum)
+    }
+}
+
+/// The engine name in the timing report: which recogniser answered.
+func engineName(apple: Bool, mode: AppleMode) -> String { apple ? (mode == .english ? "apple_english" : "apple") : "whisper" }
 
 /// Below this, the recogniser is guessing (wrong language, noise) and Whisper is asked instead.
 let minimumConfidence: Float = 0.45

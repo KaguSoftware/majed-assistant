@@ -32,7 +32,7 @@ export const TIMING_STEPS = ["record", "apple", "whisper", "brain_first_token", 
  */
 export const TimingsRequestSchema = z.object({
   source: z.enum(["mac", "live", "phone"]),
-  engine: z.enum(["apple", "whisper"]).optional(),
+  engine: z.enum(["apple", "apple_english", "whisper"]).optional(),
   steps: z.partialRecord(z.enum(TIMING_STEPS), z.number().min(0).max(600_000)),
 });
 export type TimingsRequest = z.infer<typeof TimingsRequestSchema>;

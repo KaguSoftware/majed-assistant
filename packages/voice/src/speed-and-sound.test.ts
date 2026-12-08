@@ -324,6 +324,36 @@ describe("doctor: on-device recognition", () => {
     expect(result.detail).toMatch(/^WARNING: no on-device recognition for ar-SA, tr-TR/);
     expect(result.fix).toContain("Keyboard > Dictation > Languages");
   });
+  it("doctor: english mode with English available warns that Arabic and Turkish rely on the confidence fallback", async () => {
+    const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
+    expect(result.status).toBe("skip");
+    expect(result.detail).toMatch(/^WARNING: English-only mode is on.*Arabic and Turkish.*confidence fallback/);
+  });
+  it("doctor: english mode shows the minimum confidence actually in use", async () => {
+    const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\nmin_confidence 0.85\n");
+    expect(result.detail).toContain("minimum confidence 0.85");
+  });
+  it("doctor: a min_confidence outside 0.5 to 1, a repeated one or a non-number is a rebuild warning", async () => {
+    for (const line of ["min_confidence 0.075", "min_confidence 2", "min_confidence abc", "min_confidence 0.8\nmin_confidence 0.9"]) {
+      expect((await check(`en-US ok\nar-SA ok\ntr-TR ok\nmode english\n${line}\n`)).detail, line).toMatch(/rebuilding/);
+    }
+  });
+  it("doctor: english mode with English unavailable says every question goes to Whisper", async () => {
+    const result = await check("en-US missing\nar-SA ok\ntr-TR ok\nmode english\n");
+    expect(result.detail).toMatch(/^WARNING: English-only mode is on, but English has no on-device recognition/);
+  });
+  it("doctor: an explicit all mode behaves as before", async () => {
+    expect((await check("en-US ok\nar-SA missing\ntr-TR missing\nmode all\n")).detail).toMatch(/^WARNING: no on-device recognition for ar-SA, tr-TR/);
+    expect((await check("en-US ok\nar-SA ok\ntr-TR ok\nmode all\n")).status).toBe("ok");
+  });
+  it("doctor: an unknown or repeated mode line is a rebuild warning", async () => {
+    expect((await check("en-US ok\nar-SA ok\ntr-TR ok\nmode both\n")).detail).toMatch(/rebuilding/);
+    expect((await check("en-US ok\nar-SA ok\ntr-TR ok\nmode all\nmode english\n")).detail).toMatch(/rebuilding/);
+  });
+  it("timings: the engine can be apple_english, so the log shows which recogniser answered", () => {
+    expect(TimingsRequestSchema.safeParse({ source: "mac", engine: "apple_english", steps: { apple: 120 } }).success).toBe(true);
+    expect(TimingsRequestSchema.safeParse({ source: "mac", engine: "google", steps: { apple: 120 } }).success).toBe(false);
+  });
   it("doctor: is ok when all three languages are recognised on-device", async () => {
     expect(await check("en-US ok\nar-SA ok\ntr-TR ok\n")).toMatchObject({ status: "ok" });
   });
