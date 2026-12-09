@@ -58,18 +58,20 @@ function world() {
       }),
     ],
   };
-  let events: Array<{ ref: string; title: string }> = [];
+  let events: Array<{ ref: string; title: string; calendar?: string }> = [];
   const cal: ToolPackage = {
     name: "cal",
     tools: [
       defineReadTool({
         name: "cal_list", description: "Lists fixture events, for tests.", audience: "owner", privacy: "standard", untrusted: true, egress: false,
-        input: z.object({ from: z.string().optional(), to: z.string().optional(), ...window }), output: z.object({ events: z.array(z.object({ ref: z.string(), title: z.string() })) }),
+        input: z.object({ from: z.string().optional(), to: z.string().optional(), ...window }), output: z.object({ events: z.array(z.object({ ref: z.string(), title: z.string(), calendar: z.string().optional() })) }),
         run: async (input) => (record("cal_list")(input), { events }),
       }),
       defineDraftTool({
         name: "cal_update", description: "Changes a fixture event, for tests.", audience: "owner", privacy: "standard", changesExisting: true,
-        input: z.object({ ref: z.string(), start: z.string().optional() }), payload: z.object({ ref: z.string(), start: z.string().optional() }), result: z.object({ ok: z.boolean() }),
+        input: z.object({ ref: z.string(), calendar: z.string().optional(), start: z.string().optional() }),
+        payload: z.object({ ref: z.string(), calendar: z.string().optional(), start: z.string().optional() }),
+        result: z.object({ ok: z.boolean() }),
         prepare: async (i) => i, preview: (p) => ({ title: `Change ${p.ref}`, body: p.ref }), execute: async () => ({ ok: true }),
       }),
       defineDraftTool({
@@ -215,6 +217,15 @@ describe("safety: the gate holds where the request really is unclear", () => {
     const t = turn("move my dentist appointment to 3pm");
     await t.call("cal_list", { from: "today" });
     expect(await t.call("cal_update", { ref: "made-up|2026-12-07T10:00:00Z", start: "2026-12-07T15:00" })).toMatchObject(refused);
+  });
+
+  it("guard: a made-up ref is not let through because another argument, like the calendar name, appeared in an earlier listing", async () => {
+    const t = turn("move my dentist appointment to 3pm");
+    t.setEvents([{ ref: "standup|2026-12-11T05:30:00Z", title: "Standup", calendar: "Home" }]);
+    await t.call("cal_list", { from: "friday" });
+    t.setEvents([]);
+    await t.call("cal_list", { from: "today" });
+    expect(await t.call("cal_update", { ref: "made-up|2026-12-07T10:00:00Z", calendar: "Home", start: "2026-12-07T15:00" })).toMatchObject(refused);
   });
 });
 

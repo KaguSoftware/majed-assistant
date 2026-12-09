@@ -51,6 +51,8 @@ const NAME_KEYS = new Set(["chat", "person", "to", "recipient", "channel", "team
 /** Draft keys that set when something happens. */
 const WHEN_KEYS = new Set(["start", "end", "date", "due", "dueDate", "when", "time", "startDate", "endDate"]);
 const MAX_WINDOW_MS = 62 * 86_400_000;
+/** Draft keys that hold the id of what it acts on: ref, refs, id, threadId, taskId, milestoneId... */
+const ID_KEY = /^(?:refs?|ids?)$|Ids?$/;
 
 /**
  * Whether a read found something to act on. Empty lists and nulls are
@@ -167,9 +169,10 @@ export class BrainTurnGuard implements TurnGuard {
       const last = fromSource.filter((r) => r.targets.some((t) => names.some((n) => overlaps(t, n)))).at(-1);
       return last ? this.readDoubt(tool.source, last.verdict) : undefined;
     }
-    // Drafts that name an event, thread or task by id: fine when a lookup this turn showed that id.
-    const ids = said.filter((s) => s.length >= 4);
-    if (ids.some((id) => fromSource.some((r) => r.verdict === "found" && r.text.includes(id)))) return undefined;
+    // Drafts that name an event, thread or task by id: fine when a lookup this turn showed every id it names.
+    // Only id arguments count: a calendar or account name also shows up in listings, but picks out nothing.
+    const ids = Object.entries(args).flatMap(([k, v]) => (ID_KEY.test(k) ? strings(v, new Set()) : [])).filter((s) => s.length >= 4);
+    if (ids.length > 0 && ids.every((id) => fromSource.some((r) => r.verdict === "found" && r.text.includes(id)))) return undefined;
     const last = fromSource.at(-1);
     return last ? this.readDoubt(tool.source, last.verdict) : undefined;
   }
