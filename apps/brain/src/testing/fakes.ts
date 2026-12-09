@@ -221,6 +221,8 @@ export interface TestBrainOptions {
   memoryCheck?: BrainDeps["memoryCheck"];
   /** The people directory. Without it nobody is looked up. */
   people?: BrainDeps["people"];
+  /** The Qwen tag the brain runs, pulled in the fake Ollama too. Default qwen3:8b. */
+  qwenModel?: string;
 }
 
 export function testBrain(options: TestBrainOptions = {}) {
@@ -237,7 +239,8 @@ export function testBrain(options: TestBrainOptions = {}) {
   const store = new LocalStore(":memory:");
   const cloud = new CloudLog(store, sink, now);
   const mcpRuns = new McpRuns();
-  const ollama = fakeOllama(options.ollama ?? []);
+  const qwenModel = options.qwenModel ?? "qwen3:8b";
+  const ollama = fakeOllama(options.ollama ?? [], [qwenModel]);
   let mcpApp: Hono | undefined;
   const claude = fakeClaude(() => {
     if (!mcpApp) throw new Error("mcp app not ready");
@@ -254,7 +257,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     mcpRuns,
     mcpUrl: "http://127.0.0.1:8788/mcp",
     systemPrompt: "You are a test assistant.",
-    qwenModel: "qwen3:8b",
+    qwenModel,
     qwenNumCtx: 8192,
     ...(options.memoryCheck ? { memoryCheck: options.memoryCheck } : {}),
     ...(options.people ? { people: options.people } : {}),
