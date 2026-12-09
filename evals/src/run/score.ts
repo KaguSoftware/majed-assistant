@@ -4,6 +4,7 @@
  * Answer-quality checks that need judgement use a local model as judge; the report says so.
  */
 import type { OllamaClient } from "../../../apps/brain/src/ollama.ts";
+import { NO_THINK } from "../../../apps/brain/src/qwen-loop.ts";
 import type { Check, EvalCase } from "../schema.ts";
 import { registeredName } from "../tool-map.ts";
 import type { Outcome } from "./run-case.ts";
@@ -39,20 +40,25 @@ export interface ScoreDeps {
 }
 export type Judge = (question: string) => Promise<boolean>;
 
-/** A yes/no judge on a local model with thinking off. Slightly strict on purpose: anything but a clear YES is a no. */
+/**
+ * A yes/no judge on a local model with thinking off. Slightly strict on purpose: anything but a clear YES is a no.
+ * think:false alone still lets Qwen3 reason out loud, so the question also carries its /no_think switch (as the
+ * brain's turns do), and the empty think block Qwen may still emit is dropped before reading the answer.
+ */
 export function ollamaJudge(ollama: OllamaClient, model: string, numCtx: number): Judge {
   return async (question) => {
     const result = await ollama.chat({
       model,
       messages: [
         { role: "system", content: "You grade an AI assistant's answer. Reply with exactly one word: YES or NO." },
-        { role: "user", content: question },
+        { role: "user", content: `${question}\n\n${NO_THINK}` },
       ],
       think: false,
       numCtx,
-      maxTokens: 8,
+      // Room for an empty think block before the one-word answer.
+      maxTokens: 16,
     });
-    return /^\s*yes\b/i.test(result.content);
+    return /^\s*yes\b/i.test(result.content.replace(/<think>[\s\S]*?<\/think>/gi, ""));
   };
 }
 
