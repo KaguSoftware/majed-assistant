@@ -1,6 +1,6 @@
 import { createDummyPackage, InMemoryDraftStore, ToolGateway, type DummyNote, type ToolContext } from "@assistant/mcp-server";
 import { describe, expect, it } from "vitest";
-import { MAX_TOOL_CALLS, runQwenTurn, withoutThinkingStream } from "./qwen-loop.js";
+import { MAX_TOOL_CALLS, runQwenTurn, thinkingCanBeOff, withoutThinkingStream } from "./qwen-loop.js";
 import { fakeOllama, OTHER_ADMIN, OWNER, mailPackage, type ScriptedReply } from "./testing/fakes.js";
 
 function setup(script: ScriptedReply[], notes: DummyNote[] = []) {
@@ -14,11 +14,11 @@ function setup(script: ScriptedReply[], notes: DummyNote[] = []) {
     signal: new AbortController().signal,
   };
   const deltas: string[] = [];
-  const run = (message: string, extra: { think?: boolean; ctx?: ToolContext; history?: Array<{ request: string; answer: string }> } = {}) =>
+  const run = (message: string, extra: { think?: boolean; model?: string; ctx?: ToolContext; history?: Array<{ request: string; answer: string }> } = {}) =>
     runQwenTurn({
       ollama,
       gateway,
-      model: "qwen3:8b",
+      model: extra.model ?? "qwen3:8b",
       numCtx: 8192,
       systemPrompt: "SYSTEM",
       history: extra.history ?? [],
@@ -148,6 +148,28 @@ describe("qwen loop", () => {
     const { run, ollama } = setup([{ content: "ok" }]);
     await run("a long ask", { think: true });
     expect(ollama.requests[0]?.messages.at(-1)?.content).toBe("a long ask");
+  });
+
+  it("qwen loop: qwen3:30b-a3b cannot switch thinking off, so a quick question asks Ollama to separate it and carries no /no_think", async () => {
+    const { run, ollama } = setup([{ content: "Good, you?" }]);
+    await run("how are you doing?", { model: "qwen3:30b-a3b" });
+    expect(ollama.requests[0]?.think).toBe(true);
+    expect(ollama.requests[0]?.messages.at(-1)?.content).toBe("how are you doing?");
+  });
+
+  it("qwen loop: qwen3:8b keeps think off and /no_think on a quick question", async () => {
+    const { run, ollama } = setup([{ content: "Good, you?" }]);
+    await run("how are you doing?", { model: "qwen3:8b" });
+    expect(ollama.requests[0]?.think).toBe(false);
+    expect(ollama.requests[0]?.messages.at(-1)?.content).toBe("how are you doing?\n\n/no_think");
+  });
+
+  it("thinking support: only the 30B-A3B and 235B tags always think; the 8B and the instruct builds can switch it off", () => {
+    expect(thinkingCanBeOff("qwen3:30b-a3b")).toBe(false);
+    expect(thinkingCanBeOff("qwen3:30b-a3b-q4_K_M")).toBe(false);
+    expect(thinkingCanBeOff("qwen3:30b-a3b-thinking-2507-q4_K_M")).toBe(false);
+    expect(thinkingCanBeOff("qwen3:8b")).toBe(true);
+    expect(thinkingCanBeOff("qwen3:30b-a3b-instruct-2507-q4_K_M")).toBe(true);
   });
 
   it("qwen loop: reasoning in <think> blocks is never streamed to Majed", async () => {
