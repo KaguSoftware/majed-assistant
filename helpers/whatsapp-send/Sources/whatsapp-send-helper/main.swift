@@ -303,21 +303,23 @@ struct Ticket {
     let draftId: String
     let code: String
     let step: String
+    /** Handed out by the brain at begin; the result is refused without it. */
+    let reportKey: String
 }
 
 /** Reads the ticket and asks the brain to begin this step. Without the brain's yes, nothing else happens. */
 func beginStep(_ step: String) -> (ticket: Ticket, fromBrain: [String: Any]) {
     guard let request = parseRequest(FileHandle.standardInput.readDataToEndOfFile()) else { fail(.badInput) }
-    let ticket = Ticket(draftId: request.draftId, code: request.code, step: step)
-    guard let answer = askBrain(["draftId": ticket.draftId, "code": ticket.code, "step": step, "phase": "begin"]),
+    guard let answer = askBrain(["draftId": request.draftId, "code": request.code, "step": step, "phase": "begin"]),
           let fromBrain = answer["input"] as? [String: Any]
     else { fail(.refused) }
-    return (ticket, fromBrain)
+    guard let reportKey = answer["reportKey"] as? String else { fail(.refused) }
+    return (Ticket(draftId: request.draftId, code: request.code, step: step, reportKey: reportKey), fromBrain)
 }
 
 /** Posts this step's result to the brain, which hands it to the send. */
 func report(_ ticket: Ticket, _ result: [String: Any]) {
-    guard askBrain(["draftId": ticket.draftId, "code": ticket.code, "step": ticket.step, "phase": "result", "result": result]) != nil else { fail(.refused) }
+    guard askBrain(["draftId": ticket.draftId, "code": ticket.code, "step": ticket.step, "phase": "result", "reportKey": ticket.reportKey, "result": result]) != nil else { fail(.refused) }
     emit(["ok": true])
 }
 

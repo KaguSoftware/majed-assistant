@@ -352,6 +352,13 @@ describe("whatsapp send helper: the Swift source", () => {
     expect(source.slice(deadline, press)).not.toMatch(/scan\(|snapshot\(/);
   });
 
+  it("helper source: keeps the brain's reportKey from begin and sends it with the step result, or the brain refuses every send", () => {
+    // send-steps.ts refuses a result without the key it handed out at begin ("report without its key").
+    expect(body("beginStep")).toMatch(/let reportKey = answer\["reportKey"\] as\? String/);
+    expect(source).toMatch(/struct Ticket \{[^}]*let reportKey: String/);
+    expect(body("report")).toMatch(/"reportKey": ticket\.reportKey/);
+  });
+
   it("helper source: the self-test covers refusing a request that carries a number or a text", () => {
     expect(body("selfTest")).toMatch(/parseRequest\([^)]*phone/);
     expect(body("selfTest")).toMatch(/parseRequest\([^)]*text/);
