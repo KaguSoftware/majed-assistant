@@ -62,6 +62,19 @@ describe("whatsapp_draft_send: who it is for", () => {
     expect(await w.store.list()).toEqual([]);
   });
 
+  it("whatsapp_draft_send: two chats named exactly the same are refused even when many newer chats contain the name", async () => {
+    const w = make();
+    w.fixture.addChat({ jid: "905550000020@s.whatsapp.net", name: "Ali", at: "2026-12-01T08:00:00Z" });
+    ["Alice", "Natalie", "Khalil", "Salih", "Alican"].forEach((name, i) =>
+      w.fixture.addChat({ jid: `90555000003${i}@s.whatsapp.net`, name, at: `2026-12-03T0${i + 1}:00:00Z` }),
+    );
+    w.fixture.addChat({ jid: "905550000010@s.whatsapp.net", name: "Ali", at: "2026-12-04T07:00:00Z" });
+    const result = await w.gateway.call("whatsapp_draft_send", { chat: "Ali", text: "hi" }, fakeContext());
+    expect(result).toMatchObject({ ok: false });
+    expect(JSON.stringify(result)).toMatch(/which one/i);
+    expect(await w.store.list()).toEqual([]);
+  });
+
   it("whatsapp_draft_send: the exact name matches regardless of case and accents", async () => {
     const w = make();
     w.fixture.addChat({ jid: "905551110078@s.whatsapp.net", name: "Görkem" });

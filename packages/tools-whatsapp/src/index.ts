@@ -85,16 +85,20 @@ function resolveChat(reader: WhatsAppReader, term: string): Resolved {
 /** Names compared without case or accents ("görkem" is "Görkem"), and with the Turkish dotless i as i. */
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").replace(/ı/g, "i").replace(/\s+/g, " ").trim().toLowerCase();
 
+const SEND_MATCH_LIMIT = 10_000;
+
 /**
  * For a send: the chat id itself, or the one chat whose whole name is `term`. A name that is only part of
  * a chat's name ("Ali" for "Alican Yilmaz") is never picked: the candidates go back so Majed chooses.
  */
 function resolveExactChat(reader: WhatsAppReader, term: string): Resolved {
   const t = term.trim();
-  const found = reader.findChats(t);
-  const byJid = found.find((c) => c.jid === t);
+  // Every chat containing the name, not just the newest few: a second chat with exactly this name must be seen.
+  const all = reader.findChats(t, SEND_MATCH_LIMIT);
+  const found = all.slice(0, 6);
+  const byJid = all.find((c) => c.jid === t);
   if (byJid) return { chat: byJid };
-  const exact = found.filter((c) => fold(c.name) === fold(t));
+  const exact = all.filter((c) => fold(c.name) === fold(t));
   if (exact.length === 1 && exact[0]) return { chat: exact[0] };
   return { chat: undefined, candidates: exact.length > 1 ? exact : found };
 }

@@ -46,10 +46,10 @@ export const SQL = {
     WHERE c.ZUNREADCOUNT > 0 AND COALESCE(c.ZARCHIVED, 0) = 0 AND ${NOT_STATUS}
     ORDER BY c.ZLASTMESSAGEDATE DESC LIMIT ?`,
 
-  /** Exact JID, or a name containing the search words. Params: jid, like. */
+  /** Exact JID, or a name containing the search words. Params: jid, like, jid, limit. */
   findChats: `SELECT ${CHAT_COLUMNS} FROM ZWACHATSESSION c
     WHERE ${NOT_STATUS} AND (c.ZCONTACTJID = ? OR c.ZPARTNERNAME LIKE ? ESCAPE '\\')
-    ORDER BY (c.ZCONTACTJID = ?) DESC, c.ZLASTMESSAGEDATE DESC LIMIT 6`,
+    ORDER BY (c.ZCONTACTJID = ?) DESC, c.ZLASTMESSAGEDATE DESC LIMIT ?`,
 
   chatByJid: `SELECT ${CHAT_COLUMNS} FROM ZWACHATSESSION c WHERE c.ZCONTACTJID = ? AND ${NOT_STATUS}`,
 

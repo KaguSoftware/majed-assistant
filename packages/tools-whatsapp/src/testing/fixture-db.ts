@@ -28,7 +28,7 @@ export interface FixtureDb {
   path: string;
   addMessage(m: { chat: string; text: string | null; at: string; fromMe?: boolean; member?: number }): number;
   /** Adds a chat (a person unless `group`), for tests that need one the base fixture lacks. */
-  addChat(c: { jid: string; name: string; group?: boolean }): void;
+  addChat(c: { jid: string; name: string; group?: boolean; at?: string }): void;
   close(): void;
 }
 
@@ -57,9 +57,9 @@ export function createFixtureDb(options: { withSchema?: boolean } = {}): Fixture
       db.prepare(insertSql).run(pk, chatIds[chat] ?? 0, fromMe ? 1 : 0, coreData(at), text, text === null ? 1 : 0, chat, null, member ?? null);
       return pk;
     },
-    addChat({ jid, name, group = false }) {
+    addChat({ jid, name, group = false, at = "2026-12-04T08:00:00Z" }) {
       const pk = Math.max(0, ...Object.values(chatIds)) + 1;
-      db.prepare("INSERT INTO ZWACHATSESSION VALUES (?, ?, ?, ?, ?, ?, ?)").run(pk, jid, name, group ? 1 : 0, 0, coreData("2026-12-04T08:00:00Z"), 0);
+      db.prepare("INSERT INTO ZWACHATSESSION VALUES (?, ?, ?, ?, ?, ?, ?)").run(pk, jid, name, group ? 1 : 0, 0, coreData(at), 0);
       chatIds[jid] = pk;
     },
     close: () => void (db.isOpen && db.close()),
