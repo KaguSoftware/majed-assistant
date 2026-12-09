@@ -161,6 +161,12 @@ describe("morning summary: the route and the setting", () => {
     expect(pkg.tools).toHaveLength(0);
     expect(pkg.routes?.[0]?.path).toBe("/v1/morning-summary/run");
   });
+  it("morning summary: the brain's own 'couldn't put an answer together' fallback is not a summary, so the day is not marked sent", async () => {
+    const stream =
+      `event: turn.finished\ndata: {"type":"turn.finished","answer":"I couldn't put an answer together. Try again, or start your message with \\"ask Claude\\".","stopReason":"answered"}\n\n`;
+    const ask = askBrain({ url: "http://127.0.0.1:8787", token: "tok", fetch: async () => new Response(stream) });
+    expect((await ask("prompt")).ok).toBe(false);
+  });
   it("morning summary: asking the brain reads the streamed answer and sends the local token with thinking off", async () => {
     let seen: { auth?: string | undefined; body?: string | undefined } = {};
     const stream =
