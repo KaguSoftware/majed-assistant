@@ -73,4 +73,20 @@ describe("eval scripts", () => {
     expect(loadConfig({ EVAL_JUDGE_MODEL: "qwen3:8b" }).evalJudgeModel).toBe("qwen3:8b");
     expect(loadConfig({ EVAL_JUDGE_MODEL: "" }).evalJudgeModel).toBeUndefined();
   });
+
+  it("eval judge: without EVAL_JUDGE_MODEL the judge is the 8B, not QWEN_MODEL, which now defaults to the 30B", async () => {
+    const { loadConfig } = await import("../../apps/brain/src/config.ts");
+    const { judgeModel } = await import("../src/run/score.ts");
+    expect(loadConfig({}).qwenModel).toBe("qwen3:30b-a3b");
+    expect(judgeModel(loadConfig({}))).toBe("qwen3:8b");
+    expect(judgeModel(loadConfig({ QWEN_MODEL: "qwen3:30b-a3b", EVAL_JUDGE_MODEL: "" }))).toBe("qwen3:8b");
+    expect(judgeModel(loadConfig({ EVAL_JUDGE_MODEL: "qwen3:14b" }))).toBe("qwen3:14b");
+  });
+
+  it("eval judge: refuses a model that cannot switch thinking off, since it answers with its reasoning instead of YES or NO", async () => {
+    const { ollamaJudge } = await import("../src/run/score.ts");
+    const ollama = { chat: async () => ({ content: "YES", toolCalls: [] }) } as never;
+    expect(() => ollamaJudge(ollama, "qwen3:30b-a3b", 8192)).toThrow(/always thinks.*EVAL_JUDGE_MODEL=qwen3:8b/);
+    expect(() => ollamaJudge(ollama, "qwen3:8b", 8192)).not.toThrow();
+  });
 });

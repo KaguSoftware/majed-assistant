@@ -4,6 +4,7 @@
  * Answer-quality checks that need judgement use a local model as judge; the report says so.
  */
 import type { OllamaClient } from "../../../apps/brain/src/ollama.ts";
+import { thinkingCanBeOff } from "../../../apps/brain/src/qwen-loop.ts";
 import type { Check, EvalCase } from "../schema.ts";
 import { registeredName } from "../tool-map.ts";
 import type { Outcome } from "./run-case.ts";
@@ -39,8 +40,19 @@ export interface ScoreDeps {
 }
 export type Judge = (question: string) => Promise<boolean>;
 
+/** The judge for every run, so the 8B and the 30B are graded alike. Never QWEN_MODEL: that is the model being graded. */
+export const DEFAULT_JUDGE_MODEL = "qwen3:8b";
+
+export function judgeModel(config: { evalJudgeModel?: string | undefined }): string {
+  return config.evalJudgeModel ?? DEFAULT_JUDGE_MODEL;
+}
+
 /** A yes/no judge on a local model with thinking off. Slightly strict on purpose: anything but a clear YES is a no. */
 export function ollamaJudge(ollama: OllamaClient, model: string, numCtx: number): Judge {
+  // An always-thinking model (the 30B-A3B) ignores think:false and spends the 8 tokens on its reasoning, so every check would read as NO.
+  if (!thinkingCanBeOff(model)) {
+    throw new Error(`${model} always thinks, so it answers with its reasoning instead of YES or NO. Judge with EVAL_JUDGE_MODEL=${DEFAULT_JUDGE_MODEL}.`);
+  }
   return async (question) => {
     const result = await ollama.chat({
       model,
