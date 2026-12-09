@@ -11,6 +11,8 @@
 //   move-main    commits and points the clone's main at that commit
 //   trailer      commits by itself with a Co-Authored-By trailer
 //   other-author commits by itself as someone else
+//   claude-md    edits the repo's CLAUDE.md
+//   trailer-file adds a file whose name is an AI trailer
 //   fail         ends with an error result
 //   hang         never finishes
 import { spawnSync } from "node:child_process";
@@ -93,6 +95,12 @@ if (mode === "hang") {
   edit();
   git("add", "--all");
   git("-c", "commit.gpgsign=false", "-c", "user.name=Someone", "-c", "user.email=someone@example.com", "commit", "-q", "-m", "feat: add CHANGE.md");
+  finish(clean);
+} else if (mode === "claude-md") {
+  appendFileSync("CLAUDE.md", "Keep commits small.\n");
+  finish({ commitMessage: "docs: ask for small commits", prTitle: "Ask for small commits", summary: "Asks for small commits." });
+} else if (mode === "trailer-file") {
+  writeFileSync("Generated with Claude Code.md", "x\n");
   finish(clean);
 } else {
   edit();

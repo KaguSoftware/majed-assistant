@@ -26,8 +26,8 @@ Coding jobs in my repos, run by headless Claude Code (`claude -p`) on my Mac. A 
 5. **Checks.** Main in my clone has not moved and the worktree is still on its branch. Otherwise the task fails and nothing is pushed.
 6. **Commit** as me (my configured git identity, the repo's own hooks run, never `--no-verify`). The message is Claude's suggestion with anything mentioning Claude, AI or co-authors removed, in conventional form. Every commit on the branch must be by my identity with no AI trailers, or nothing is pushed.
 7. **Tests**: the repo's `testCommand`, if set. The result goes in the PR either way.
-8. **Push** `refs/heads/assistant/…:refs/heads/assistant/…`, never `--force`, never the base.
-9. **PR** with `gh pr create --base <base> --head assistant/…`. The title and description are checked for AI mentions too. The worktree is removed; the branch stays.
+8. **Push** `refs/heads/assistant/…:refs/heads/assistant/…`, never `--force`, never the base. Right before it, the main checks and the commit checks run again, the branch must still be at the commit that was checked, and the PR title and description are checked for AI mentions (changed file paths only for trailers: `CLAUDE.md` is a file name, not an attribution).
+9. **PR** with `gh pr create --base <base> --head assistant/…`. The worktree is removed; the branch stays.
 
 At most 2 tasks at once (`MAX_CONCURRENT_TASKS`), 30 minutes each by default.
 

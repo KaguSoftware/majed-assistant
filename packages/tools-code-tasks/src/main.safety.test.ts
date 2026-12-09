@@ -133,6 +133,23 @@ describe("safety: commits and PRs are the owner's alone", () => {
     expect(t.ghCalls()).toEqual([]);
   });
 
+  it("code tasks: a change to the repo's CLAUDE.md opens its PR, the file name is not an attribution", async () => {
+    const { t } = setup("claude-md");
+    const task = await t.runTask();
+    expect(task.status, task.error).toBe("done");
+    expect(task.changedFiles).toEqual(["CLAUDE.md"]);
+    expect(t.ghCalls()[0]!.stdin).toContain("- `CLAUDE.md`");
+  });
+
+  it("code tasks: a changed file named like an AI trailer is refused before anything is pushed", async () => {
+    const { t, originBranches } = setup("trailer-file");
+    const task = await t.runTask();
+    expect(task.status).toBe("failed");
+    expect(task.error).toMatch(/authorship rules.*Generated with/);
+    expect(originBranches()).toEqual(["refs/heads/main"]);
+    expect(t.ghCalls()).toEqual([]);
+  });
+
   it("authorship: a commit under someone else's identity is never pushed", async () => {
     const { t, originBranches } = setup("other-author");
     const task = await t.runTask();

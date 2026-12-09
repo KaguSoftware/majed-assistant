@@ -18,7 +18,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Logger } from "@assistant/mcp-server";
 import { z } from "zod";
-import { assertClean, attributionProblems, AuthorshipError, commitMessage, scrubAttribution } from "./authorship.js";
+import { assertClean, attributionProblems, AuthorshipError, commitMessage, filePathProblems, scrubAttribution } from "./authorship.js";
 import { parseReport, taskPrompt, type ClaudeTaskRunner } from "./claude-runner.js";
 import { MAX_CONCURRENT_TASKS, type Repo } from "./config.js";
 import { tail, type Exec } from "./exec.js";
@@ -298,6 +298,12 @@ export class TaskManager {
       if ((await git.run(wt, ["rev-parse", "HEAD"])) !== commitSha) {
         throw new MainGuardError(`${record.branch} changed after its commits were checked. Nothing was pushed.`);
       }
+      // The pull request's title and description are checked before the push,
+      // so a refusal really does leave nothing on GitHub.
+      const title = prTitle(report.prTitle, record);
+      const body = prBody(record, summary);
+      assertClean("pull request title", title);
+      assertCleanBody(record, summary);
       await this.update(record, { step: "pushing" });
       assertTaskBranch(record.branch, repo.baseBranch);
       const ref = `refs/heads/${record.branch}`;
@@ -305,10 +311,6 @@ export class TaskManager {
 
       // 6. Open the pull request. Never merge.
       await this.update(record, { step: "opening_pr" });
-      const title = prTitle(report.prTitle, record);
-      const body = prBody(record, summary);
-      assertClean("pull request title", title);
-      assertClean("pull request description", body);
       const pr = await this.o.exec(
         this.o.ghBin,
         ["pr", "create", "--repo", repo.github, "--base", repo.baseBranch, "--head", record.branch, "--title", title, "--body-file", "-"],
@@ -447,6 +449,20 @@ async function repoRules(worktree: string): Promise<string> {
 function prTitle(proposed: string | undefined, record: TaskRecord): string {
   const clean = (text: string): string => scrubAttribution(text).split("\n")[0]?.trim().slice(0, 120) ?? "";
   return clean(proposed ?? "") || clean(record.instruction) || `Code task ${record.branch}`;
+}
+
+/**
+ * The description without its file list must be clean. Each listed path is
+ * checked for trailers only: CLAUDE.md is a file name, not an attribution. A
+ * path with a backtick or line break could escape its code span, so it gets
+ * the full check.
+ */
+function assertCleanBody(record: TaskRecord, summary: string): void {
+  assertClean("pull request description", prBody({ ...record, changedFiles: [] }, summary));
+  for (const file of record.changedFiles) {
+    const problems = /[`\n\r]/.test(file) ? attributionProblems(file) : filePathProblems(file);
+    if (problems.length > 0) throw new AuthorshipError("list of changed files", problems);
+  }
 }
 
 function prBody(record: TaskRecord, summary: string): string {
