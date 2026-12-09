@@ -143,9 +143,11 @@ describe("local store", () => {
     expect(store.claudeUsage("2026-12-07")).toEqual({ runs: 0, costUsd: 0 });
   });
 
-  it("claude usage: the day is the local calendar day", () => {
-    expect(localDay(new Date(2026, 11, 5, 23, 59))).toBe("2026-12-05");
-    expect(localDay(new Date(2026, 0, 6, 0, 1))).toBe("2026-01-06");
+  it("claude usage: the day is the Istanbul calendar day, whatever the machine's zone", () => {
+    expect(localDay(new Date("2026-12-05T23:59:00+03:00"))).toBe("2026-12-05");
+    expect(localDay(new Date("2026-01-06T00:01:00+03:00"))).toBe("2026-01-06");
+    // 22:30 UTC on the 5th is already 01:30 on the 6th in Istanbul.
+    expect(localDay(new Date("2026-12-05T22:30:00Z"))).toBe("2026-12-06");
   });
 });
 

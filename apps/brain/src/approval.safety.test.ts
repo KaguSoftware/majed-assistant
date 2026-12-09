@@ -266,11 +266,12 @@ describe("safety: the step cap and the daily Claude limit", () => {
   });
 
   it("claude limit: resets the next day", async () => {
-    let now = new Date(2026, 11, 5, 23, 30);
+    // Istanbul times, so the test means the same instants on a Mac in Istanbul and a CI runner in UTC.
+    let now = new Date("2026-12-05T23:30:00+03:00");
     const t = testBrain({ now: () => now, limits: { maxRuns: 1, maxUsd: 100 }, claude: [{ answer: "one" }, { answer: "two" }] });
     await t.chat("ask Claude one");
     expect((await t.chat("ask Claude blocked")).finished?.stopReason).toBe("claude_limit");
-    now = new Date(2026, 11, 6, 0, 5);
+    now = new Date("2026-12-06T00:05:00+03:00");
     expect((await t.chat("ask Claude two")).finished?.stopReason).toBe("answered");
   });
 
