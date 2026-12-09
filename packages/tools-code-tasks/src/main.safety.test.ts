@@ -3,6 +3,8 @@
  * Each test runs a whole task against real git with a fake `claude` that
  * misbehaves in a different way.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertTaskBranch, MainGuardError } from "./git.js";
 import { setupTasks } from "./testing/fixture.js";
@@ -70,6 +72,17 @@ describe("safety: main is never touched", () => {
     expect(originBranches()).toEqual(["refs/heads/main"]);
     expect(t.ghCalls()).toEqual([]);
     expect(t.fx.sha(t.fx.origin, "refs/heads/main")).not.toBe("");
+  });
+
+  it("code tasks: git hooks the task edited run without the runner's secrets, and the push runs no hooks", async () => {
+    const { t } = setup("hooks");
+    // Like this repo: a relative hooks path, which resolves inside the task's worktree.
+    t.fx.git(t.fx.clone, "config", "core.hooksPath", ".githooks");
+    const task = await t.runTask();
+    expect(task.status, task.error).toBe("done");
+    const log = readFileSync(path.join(t.fx.root, "hooks.log"), "utf8").trim().split("\n");
+    // The repo's commit hook still runs (never --no-verify), just without secrets.
+    expect(log).toEqual(["pre-commit token= key="]);
   });
 
   it("main guard: the task gets no GitHub token, API key, ssh agent or gh login", async () => {

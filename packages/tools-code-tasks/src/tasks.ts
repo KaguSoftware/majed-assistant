@@ -256,12 +256,15 @@ export class TaskManager {
       await this.update(record, { step: "committing" });
       const report = parseReport(claude.answer);
       const summary = scrubAttribution(report.summary ?? "");
-      if (await git.run(wt, ["status", "--porcelain"])) {
-        await git.run(wt, ["add", "--all"]);
+      // These can run hooks and fsmonitor from the worktree Claude edited (a
+      // relative core.hooksPath resolves there), so they get the sandbox: no
+      // secrets, and no push works.
+      if (await git.run(wt, ["status", "--porcelain"], { env })) {
+        await git.run(wt, ["add", "--all"], { env });
         const message = commitMessage(report.commitMessage, record.instruction);
         assertClean("commit message", message);
         // Never --no-verify: the repo's own hooks run too.
-        await git.run(wt, ["commit", "--quiet", "-m", message]);
+        await git.run(wt, ["commit", "--quiet", "-m", message], { env });
       }
       const commits = await git.run(wt, ["rev-list", `${snapshot.remoteBase}..HEAD`]);
       if (!commits) {
@@ -309,7 +312,8 @@ export class TaskManager {
       const ref = `refs/heads/${record.branch}`;
       // A stop approved after Claude finished still means nothing is pushed.
       if (signal.aborted) return await this.end(record, "stopped", { error: "Stopped before the push. Nothing was pushed." });
-      await git.run(wt, ["push", "--porcelain", "origin", `${ref}:${ref}`]);
+      // The push needs the runner's credentials, so it runs no hooks at all.
+      await git.run(wt, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "push", "--porcelain", "origin", `${ref}:${ref}`]);
 
       // 6. Open the pull request. Never merge.
       await this.update(record, { step: "opening_pr" });
