@@ -99,6 +99,12 @@ describe("router", () => {
     "yarın ne zaman boşum",
     "كم يوم بقي على رأس السنة",
     "think hard about how to word this to Kemal",
+    "20% off 340 TL, what do I pay?",
+    "what is 120 - 45",
+    "120 / 4",
+    "how long until my 3pm?",
+    "split the 900 TL bill 4 ways",
+    "yüzde 18'i kaç eder 1200 TL'nin",
   ];
   for (const message of reasoning) {
     it(`reasoning: "${message}" needs the thinking model`, () => {
@@ -120,6 +126,15 @@ describe("router", () => {
     "what did I write about the SmartFil budget?",
     "summarise https://example.com/a+b?x=1%20y",
     "I think Kemal is late, check WhatsApp",
+    // Numbers in everyday sentences: none of these is a sum, so none is worth a model swap.
+    "my battery is at 20%, should I charge?",
+    "pil %20, şarj edeyim mi",
+    "the student discount is 20%, tell Parsa",
+    "split the 3 tasks between Kemal and Parsa",
+    "send Parsa the 2 - 3 page draft",
+    "how long does it take to get to Kadıköy, like 40 minutes?",
+    "I went to the gym 3 times this week",
+    "what did Kemal send 10 minutes ago?",
   ];
   for (const message of quick) {
     it(`reasoning: "${message}" stays on the fast model`, () => {

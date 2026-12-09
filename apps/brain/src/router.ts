@@ -41,15 +41,22 @@ export function shouldThink(message: string, override?: boolean): boolean {
  */
 export function needsReasoning(message: string): boolean {
   const text = message.replace(/\b(?:https?:\/\/|www\.)\S+/gi, " ");
-  return THINK_ASKED.test(text) || ARITHMETIC.test(text) || DATE_MATH.test(text) || FREE_SLOT.test(text);
+  return THINK_ASKED.test(text) || PERCENT.test(text) || ARITHMETIC.test(text) || DATE_MATH.test(text) || FREE_SLOT.test(text);
 }
 
 const THINK_ASKED = /^\s*think\s+(?:hard|carefully|it through|about (?:it|this))\b/i;
-// Operators between numbers. "-" and "/" and "x" only with spaces, so dates (2026-12-10, 10/12) and times (09:00-10:30) don't count.
+// A number with a percent sign is everyday text ("battery at 20%") unless it asks for a share: "15% of", "20% off",
+// "what percent", or Turkish "%18'i" / "yüzde 18'i".
+const PERCENT =
+  /\d\s*%\s*(?:of|off)\b|\b\d+\s*percent (?:of|off)\b|\bwhat (?:percent|percentage)\b|(?:%\s*|yüzde\s*)\d+['’]?(?:i|ı|u|ü|si|sı|su|sü)(?![\p{L}])/iu;
+// "+", "*", "×", "÷" and "^" between numbers are sums. "-", "/" and "x" also appear in ranges, dates and times
+// (2 - 3 pages, 10/12, 09:00-10:30), so they count only when the message is the sum itself or asks for it.
 const ARITHMETIC =
-  /\d\s*[+*×÷^]\s*\d|\d\s+[-/x]\s+\d|\d\s*%|%\s*\d|\b(?:times|plus|minus|multiplied by|divided by|squared|square root of)\b\s*\d|\d\s*(?:times|plus|minus|multiplied by|divided by)\b|\b(?:calculate|compute|split|average)\b[^.?!]*\d|\b(?:hesapla|kaç eder|yüzde)|احسب/iu;
+  /\d\s*[+*×÷^]\s*\d|^\s*[\d.,]+(?:\s*[-/x]\s*[\d.,]+)+\s*[?=]?\s*$|\b(?:what(?:'s|s| is)|how much is|calculate|compute)\s+[\d.,]+\s*[-/x]\s*[\d.,]+|\d\s*(?:times|plus|minus|multiplied by|divided by)\s*\d|\bsquare root of\s*\d|\d\s+squared\b|\b(?:calculate|compute|average)\b[^.?!]*\d|\bsplit\b[^.?!]*(?:\d[\d.,]*\s*(?:tl|lira|try|\$|€|£|usd|eur|euros?|dollars?)(?![\p{L}])|\b(?:between|among)\s+(?:\d+|two|three|four|five|six)\s+(?:people|persons|friends|of us)\b|\b(?:\d+|two|three|four|five|six)\s+ways\b)|\bhesapla|\bkaç eder|احسب/iu;
+// "how long" alone is a travel time or a duration to look up; it needs "until", "between" or "since" to be date math.
+// "10 minutes ago" is a lookup too, not a sum.
 const DATE_MATH =
-  /\bhow (?:many|long)\b[^.?!]*\b(?:days?|weeks?|months?|years?|hours?|minutes?|mins)\b|\b(?:days?|weeks?|months?|hours?|minutes?)\s+(?:until|till|left|since|ago|between|from now)\b|\bhow long\b[^.?!]*\b(?:between|until|till|since)\b|\bwhat day of the week\b|\bwhich day (?:does|will|did)\b[^.?!]*\bfall\b|kaç\s+(?:gün|hafta|ay|yıl|saat|dakika)|كم\s+(?:يوم|أسبوع|شهر|ساعة|دقيقة)/iu;
+  /\bhow many\b[^.?!]*\b(?:days?|weeks?|months?|years?|hours?|minutes?|mins)\b|\b(?:days?|weeks?|months?|hours?|minutes?)\s+(?:until|till|left|between|from now)\b|\bhow long\b[^.?!]*\b(?:between|until|till|since)\b|\bwhat day of the week\b|\bwhich day (?:does|will|did)\b[^.?!]*\bfall\b|kaç\s+(?:gün|hafta|ay|yıl|saat|dakika)|كم\s+(?:يوم|أسبوع|شهر|ساعة|دقيقة)/iu;
 const FREE_SLOT =
   /\b(?:free (?:slots?|time|blocks?|hours?|windows?)|when am i free|when (?:can|could) i (?:fit|squeeze|schedule|meet)|(?:fit|squeeze) (?:in )?(?:a|an|\d)|find (?:me )?(?:a )?(?:time|slot)|focus (?:block|time)|(?:open|available) (?:slots?|windows?))\b|ne zaman boş|boş (?:vakt|zaman|saat)|müsait (?:miyim|olduğum|saat|zaman)|متى (?:أكون )?(?:متفرغ|فاضي)|وقت فراغ/iu;
 
