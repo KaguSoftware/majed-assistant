@@ -2,6 +2,7 @@ import type { Caller, DoctorCheck, PackageRoute } from "@assistant/mcp-server";
 import type { NetworkInterfaceInfo } from "node:os";
 import { z } from "zod";
 import { LIVE_SERVICES } from "./live-services.js";
+import { readAtMost } from "./routes.js";
 import { LIVE_IDENTITY, liveKeyProblem, liveNetworkSettings, mintRoomToken, newRoomName, resolveLiveKeys } from "./live-settings.js";
 
 /** What the phone gets: where to connect, the room token, and when it stops working. */
@@ -16,7 +17,8 @@ export type LiveTokenResponse = z.infer<typeof LiveTokenResponseSchema>;
 
 /** The body is an empty object, or nothing. There is nothing for the caller to choose. */
 const LiveTokenRequestSchema = z.strictObject({});
-const BODY_LIMIT = 1_000;
+/** The body is read up to this many bytes and refused with 413 past it, so a huge upload is never held in memory. */
+const BODY_LIMIT = 2 * 1024;
 
 export interface LiveTokenDeps {
   env: (name: string) => string | undefined;
@@ -40,8 +42,9 @@ export function createLiveTokenRoute(deps: LiveTokenDeps): PackageRoute {
     path: "/v1/voice/live/token",
     async handle(request: Request, caller: Caller) {
       if (caller.role !== "owner") return error(403, "forbidden", "Live voice is limited to Majed.");
-      const raw = await request.text().catch(() => "");
-      if (raw.length > BODY_LIMIT) return error(400, "invalid_request", "The body is too large.");
+      const bytes = await readAtMost(request, BODY_LIMIT).catch(() => new Uint8Array());
+      if (!bytes) return error(413, "too_long", "The body is over 2 KB.");
+      const raw = new TextDecoder().decode(bytes);
       if (raw.trim()) {
         let json: unknown;
         try {

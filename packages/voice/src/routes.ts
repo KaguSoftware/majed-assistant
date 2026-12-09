@@ -53,6 +53,23 @@ export async function readAtMost(request: Request, limit: number): Promise<Uint8
   return out;
 }
 
+/** Body caps for the JSON endpoints. The longest reply (2,000 characters, every one escaped as \uXXXX) is about 12 KB. */
+export const SPEAK_BODY_LIMIT = 64 * 1024;
+export const TIMINGS_BODY_LIMIT = 16 * 1024;
+
+const TOO_BIG = Symbol("too big");
+
+/** Reads a JSON body of at most `limit` bytes. TOO_BIG when it is over; undefined when it is not JSON. */
+async function readJsonAtMost(request: Request, limit: number): Promise<unknown> {
+  const bytes = await readAtMost(request, limit).catch(() => new Uint8Array());
+  if (!bytes) return TOO_BIG;
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return undefined;
+  }
+}
+
 export interface VoiceEngines {
   transcribe: Transcriber;
   speak: Synthesizer;
@@ -96,7 +113,9 @@ export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: 
       method: "POST",
       path: "/v1/voice/speak",
       handle: guard(async (request) => {
-        const parsed = SpeakRequestSchema.safeParse(await request.json().catch(() => undefined));
+        const body = await readJsonAtMost(request, SPEAK_BODY_LIMIT);
+        if (body === TOO_BIG) return json(413, "too_long", "The request is over 64 KB.");
+        const parsed = SpeakRequestSchema.safeParse(body);
         if (!parsed.success) return json(400, "invalid_request", z.prettifyError(parsed.error));
         const timer = new StepTimer();
         const speech = await timer.time("total", () => engines.speak(parsed.data.text, parsed.data.language, timer));
@@ -109,7 +128,9 @@ export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: 
       method: "POST",
       path: "/v1/voice/timings",
       handle: guard(async (request) => {
-        const parsed = TimingsRequestSchema.safeParse(await request.json().catch(() => undefined));
+        const body = await readJsonAtMost(request, TIMINGS_BODY_LIMIT);
+        if (body === TOO_BIG) return json(413, "too_long", "The request is over 16 KB.");
+        const parsed = TimingsRequestSchema.safeParse(body);
         if (!parsed.success) return json(400, "invalid_request", z.prettifyError(parsed.error));
         logTimings(log, parsed.data.source, parsed.data.steps, parsed.data.engine ? { engine: parsed.data.engine } : {});
         return Response.json({ ok: true });
