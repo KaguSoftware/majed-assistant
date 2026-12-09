@@ -57,6 +57,15 @@ describe("mime: building a reply", () => {
     expect(Buffer.from(body.replace(/\r\n/g, ""), "base64").toString("utf8")).toBe("Merhaba, تمام.\r\nSee you Friday.");
   });
 
+  it("buildReply: a long References header is folded so no header line is longer than 78 characters", () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `<reference-${i}.abcdefghijklmnopqrstuvwxyz@mail.example.com>`);
+    const text = decodeRaw(buildReply({ ...reply, references: ids.join(" ") }));
+    const head = text.split("\r\n\r\n")[0] ?? "";
+    for (const line of head.split("\r\n")) expect(line.length).toBeLessThanOrEqual(78);
+    const unfolded = head.replace(/\r\n /g, " ");
+    expect(unfolded).toContain(`References: ${ids.join(" ")}`);
+  });
+
   it("buildReply: a line break in a header value cannot start a new header", () => {
     const text = decodeRaw(buildReply({ ...reply, subject: "Hi\r\nBcc: boss@y.com", cc: [] }));
     expect(text.split("\r\n\r\n")[0]).not.toMatch(/^Bcc:/m);

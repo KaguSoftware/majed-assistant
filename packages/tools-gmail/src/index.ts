@@ -53,6 +53,28 @@ const MessageOutSchema = z.object({
 /** Thread ids are opaque tokens; refuse anything that could change the request path. */
 const threadIdField = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "not a Gmail thread id");
 
+const MAX_REFERENCES = 4_000;
+
+/**
+ * The References header for a reply: the thread's ids plus the message being answered.
+ * A long thread is cut the way RFC 5322 suggests: keep the first id and the most recent ids that fit.
+ */
+export function replyReferences(previous: string | undefined, messageId: string | undefined, max = MAX_REFERENCES): string {
+  const ids = [...(previous ?? "").split(/\s+/), messageId ?? ""].filter(Boolean);
+  const [first, ...rest] = ids;
+  if (first === undefined) return "";
+  if (first.length > max) return "";
+  const tail: string[] = [];
+  let length = first.length;
+  for (let i = rest.length - 1; i >= 0; i--) {
+    const id = rest[i] ?? "";
+    if (length + 1 + id.length > max) break;
+    tail.unshift(id);
+    length += 1 + id.length;
+  }
+  return [first, ...tail].join(" ");
+}
+
 const ReplyPayloadSchema = z.object({
   account: AccountSchema,
   threadId: threadIdField,
@@ -63,7 +85,7 @@ const ReplyPayloadSchema = z.object({
   subject: z.string().min(1).max(300).regex(/^[^\r\n]*$/, "one line"),
   body: z.string().min(1).max(20_000),
   inReplyTo: z.string().max(998).regex(/^[^\r\n]*$/, "one line").optional(),
-  references: z.string().max(4_000).regex(/^[^\r\n]*$/, "one line").optional(),
+  references: z.string().max(MAX_REFERENCES).regex(/^[^\r\n]*$/, "one line").optional(),
 });
 
 /** Gmail's own search syntax for a time window: `after:` and `before:` take Unix seconds. */
@@ -250,7 +272,7 @@ export function createGmailPackage(host: HostServices, options: GmailOptions = {
       if (to.length === 0) throw new Error("Could not work out who to reply to.");
 
       const messageId = header(target.payload, "Message-ID");
-      const references = [header(target.payload, "References"), messageId].filter(Boolean).join(" ");
+      const references = replyReferences(header(target.payload, "References"), messageId);
       return {
         account: input.account,
         threadId: input.threadId,
