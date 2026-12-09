@@ -87,6 +87,42 @@ describe("task manager", () => {
     expect(t.ghCalls()).toEqual([]);
   });
 
+  /** A task whose stop is approved just before the runner runs the given git subcommand. */
+  function stopAt(subcommand: string, options: { testCommand?: string } = {}) {
+    const holder: { t?: ReturnType<typeof setupTasks> } = {};
+    let stopping: Promise<unknown> | undefined;
+    const t = setupTasks({
+      ...options,
+      beforeExec: async (call) => {
+        if (stopping || call[0] !== "git" || !call.includes(subcommand)) return;
+        const [task] = await holder.t!.manager.list(1);
+        stopping = holder.t!.manager.stop(task!.taskId).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 20));
+      },
+    });
+    holder.t = t;
+    return t;
+  }
+
+  it("code tasks: a stop approved after Claude finished pushes nothing", async () => {
+    const t = stopAt("commit");
+    cleanups.push(t.fx.cleanup);
+    const task = await t.runTask();
+    expect(task.status).toBe("stopped");
+    expect(task.error).toMatch(/Nothing was pushed/);
+    expect(t.fx.git(t.fx.origin, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe("refs/heads/main");
+    expect(t.ghCalls()).toEqual([]);
+  });
+
+  it("code tasks: a stop approved during the push opens no PR and says the branch was pushed", async () => {
+    const t = stopAt("push");
+    cleanups.push(t.fx.cleanup);
+    const task = await t.runTask();
+    expect(task.status).toBe("stopped");
+    expect(task.error).toMatch(/was pushed.*no pull request was opened/i);
+    expect(t.ghCalls()).toEqual([]);
+  });
+
   it("task manager: a task that changes nothing ends done with no push and no PR", async () => {
     const t = setupTasks({ mode: "noop" });
     cleanups.push(t.fx.cleanup);

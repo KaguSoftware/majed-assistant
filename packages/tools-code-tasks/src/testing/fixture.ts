@@ -67,6 +67,8 @@ export interface TaskSetupOptions {
   ghMode?: string;
   runner?: ClaudeTaskRunner;
   testCommand?: string;
+  /** Awaited before each command the package runs, e.g. to stop the task at an exact point. */
+  beforeExec?: (call: string[]) => void | Promise<void>;
 }
 
 export function setupTasks(options: TaskSetupOptions = {}) {
@@ -100,8 +102,9 @@ export function setupTasks(options: TaskSetupOptions = {}) {
     ANTHROPIC_API_KEY: "sk-ant-must-not-reach-the-task",
   };
   const calls: string[][] = [];
-  const exec: Exec = (cmd, args, opts) => {
+  const exec: Exec = async (cmd, args, opts) => {
     calls.push([cmd, ...args]);
+    await options.beforeExec?.([cmd, ...args]);
     return realExec(cmd, args, opts);
   };
   const host = fakeHost({

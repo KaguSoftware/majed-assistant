@@ -307,10 +307,17 @@ export class TaskManager {
       await this.update(record, { step: "pushing" });
       assertTaskBranch(record.branch, repo.baseBranch);
       const ref = `refs/heads/${record.branch}`;
+      // A stop approved after Claude finished still means nothing is pushed.
+      if (signal.aborted) return await this.end(record, "stopped", { error: "Stopped before the push. Nothing was pushed." });
       await git.run(wt, ["push", "--porcelain", "origin", `${ref}:${ref}`]);
 
       // 6. Open the pull request. Never merge.
       await this.update(record, { step: "opening_pr" });
+      if (signal.aborted) {
+        return await this.end(record, "stopped", {
+          error: `Stopped after ${record.branch} was pushed, so the branch is on GitHub, but no pull request was opened.`,
+        });
+      }
       const pr = await this.o.exec(
         this.o.ghBin,
         ["pr", "create", "--repo", repo.github, "--base", repo.baseBranch, "--head", record.branch, "--title", title, "--body-file", "-"],
