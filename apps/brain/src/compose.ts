@@ -105,9 +105,10 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     ...(people ? { people } : {}),
     memoryCheck: async (model) => {
       const inputs = await memory.inputs(model);
-      if (!inputs.available) host.log.warn("memory guard: could not read free memory, checking the GPU limit only");
+      if (!inputs.available) host.log.warn("memory guard: could not read free memory, loading if it fits the GPU limit");
       const verdict = judgeMemory(model, inputs);
-      host.log.info(`memory guard: ${verdict.ok ? "loading" : "refused"} ${model}: ${verdict.summary}`);
+      const action = !verdict.ok ? "refused" : verdict.shortBytes > 0 ? "loading, macOS makes room for the rest," : "loading";
+      host.log.info(`memory guard: ${action} ${model}: ${verdict.summary}`);
       return verdict;
     },
   });

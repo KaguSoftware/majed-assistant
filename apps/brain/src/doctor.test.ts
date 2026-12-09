@@ -92,8 +92,8 @@ describe("doctor", () => {
   it("doctor: qwen memory check only warns for the 30B when 10 GB is available and it is not loaded", async () => {
     const memory = fixedMemory(memoryInputs({ availableGb: 10, needGb: 18.6, gpuGb: 28.1 }));
     const r = await check({ memory, ollama: fakeOllama([], ["qwen3:30b-a3b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
-    expect(r["qwen memory"]).toMatchObject({ status: "skip", fix: "close heavy apps before the next question" });
-    expect(r["qwen memory"]?.detail).toMatch(/^available 10.0 GB .*; needs 18.6 GB \(test\); GPU limit 28.1 GB \(test\); tighter: memory$/);
+    expect(r["qwen memory"]).toMatchObject({ status: "skip", fix: "it still loads; the first answer may be slower while macOS frees memory" });
+    expect(r["qwen memory"]?.detail).toMatch(/^available 10.0 GB .*; needs 18.6 GB \(test\); GPU limit 28.1 GB \(test\); tighter: memory; short 8.6 GB$/);
   });
 
   it("doctor: qwen memory line with real numbers from Ollama, vm_stat and Metal fits the contract's 300 characters", async () => {

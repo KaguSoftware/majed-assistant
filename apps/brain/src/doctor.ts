@@ -147,14 +147,13 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
           createMemoryProbe({ numCtx: config.qwenNumCtx, ollamaHost: config.ollamaHost, overrideGb: config.qwenMinFreeGb, ollama: deps.ollama, env: (n) => process.env[n] });
         const inputs = await probe.inputs(model);
         const verdict = judgeMemory(model, inputs);
-        if (verdict.ok) {
-          return inputs.available ? ok(verdict.summary) : skip(`${verdict.summary}; loads without a memory check`);
-        }
-        // Over the GPU limit is a failure: closing apps cannot fix it. Low memory is a warning: it changes by the
-        // minute and the brain checks again before every load.
-        return verdict.tighter === "gpu"
-          ? fail(verdict.summary, "use a smaller model or a lower QWEN_NUM_CTX in .env.local")
-          : skip(verdict.summary, "close heavy apps before the next question");
+        // Over the GPU limit is a failure: closing apps cannot fix it, and the brain refuses the load. Short memory is
+        // only a warning: the brain loads anyway and macOS makes room, so the first answer can be slower.
+        if (!verdict.ok) return fail(verdict.summary, "use a smaller model or a lower QWEN_NUM_CTX in .env.local");
+        if (!inputs.available) return skip(`${verdict.summary}; loads without a memory check`);
+        return verdict.shortBytes > 0
+          ? skip(verdict.summary, "it still loads; the first answer may be slower while macOS frees memory")
+          : ok(verdict.summary);
       },
     },
     {

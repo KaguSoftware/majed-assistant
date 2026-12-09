@@ -189,12 +189,15 @@ export interface MemoryInputs {
 }
 
 export type MemoryVerdict =
-  | { ok: true; summary: string; tighter: "memory" | "gpu" | undefined }
-  | { ok: false; summary: string; tighter: "memory" | "gpu"; message: string };
+  /** `shortBytes`: how much more than is available now macOS has to free, by compressing or swapping; 0 when it fits. */
+  | { ok: true; summary: string; tighter: "memory" | "gpu" | undefined; shortBytes: number }
+  | { ok: false; summary: string; tighter: "gpu"; message: string };
 
 /**
  * Compares what the model needs with the memory a load can have and with the GPU's working-set limit, and names
- * the tighter of the two. With neither readable the verdict is ok: a guard that cannot see does not block.
+ * the tighter of the two. Only the GPU limit refuses: Metal will not hold more than that. Short memory never does:
+ * macOS makes room when the model loads, by compressing app memory and swapping a little, as it did on 9 Dec when
+ * the guard refused at 18.4 of 18.6 GB and the same load straight into Ollama worked. With nothing readable it is ok.
  */
 export function judgeMemory(model: string, inputs: MemoryInputs): MemoryVerdict {
   const { need, available, gpu } = inputs;
@@ -209,17 +212,19 @@ export function judgeMemory(model: string, inputs: MemoryInputs): MemoryVerdict 
     ...(available ? [{ kind: "memory" as const, bytes: available.bytes }] : []),
     ...(gpu ? [{ kind: "gpu" as const, bytes: gpu.bytes }] : []),
   ];
-  if (limits.length === 0) return { ok: true, summary: parts.join("; "), tighter: undefined };
+  if (limits.length === 0) return { ok: true, summary: parts.join("; "), tighter: undefined, shortBytes: 0 };
   const tightest = limits.reduce((a, b) => (b.bytes < a.bytes ? b : a));
-  const summary = [...parts, limits.length === 2 ? `tighter: ${tightest.kind === "gpu" ? "GPU" : "memory"}` : undefined]
+  const shortBytes = available ? Math.max(0, need.bytes - available.bytes) : 0;
+  const summary = [
+    ...parts,
+    limits.length === 2 ? `tighter: ${tightest.kind === "gpu" ? "GPU" : "memory"}` : undefined,
+    shortBytes > 0 ? `short ${gb(shortBytes)} GB` : undefined,
+  ]
     .filter(Boolean)
     .join("; ");
-  if (need.bytes <= tightest.bytes) return { ok: true, summary, tighter: tightest.kind };
-  const message =
-    tightest.kind === "memory"
-      ? `There is not enough free memory to load ${model}: about ${gb(tightest.bytes)} GB is available and it needs about ${gb(need.bytes)} GB. Close something heavy, then ask again.`
-      : `${model} needs about ${gb(need.bytes)} GB, more than the ${gb(tightest.bytes)} GB the GPU may use. Closing apps will not help: use a smaller model or a lower QWEN_NUM_CTX.`;
-  return { ok: false, summary, tighter: tightest.kind, message };
+  if (!gpu || need.bytes <= gpu.bytes) return { ok: true, summary, tighter: tightest.kind, shortBytes };
+  const message = `${model} needs about ${gb(need.bytes)} GB, more than the ${gb(gpu.bytes)} GB the GPU may use. Closing apps will not help: use a smaller model or a lower QWEN_NUM_CTX.`;
+  return { ok: false, summary, tighter: "gpu", message };
 }
 
 // ---------------------------------------------------------------- reading the real numbers

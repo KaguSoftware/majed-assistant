@@ -81,6 +81,23 @@ describe("memory guard", () => {
     expect(verdict).toMatchObject({ ok: true, tighter: "memory" });
   });
 
+  it("memory guard: still loads the 30B when memory is 0.2 GB short, as at 16:51 on 9 Dec when it refused; macOS makes room", () => {
+    const verdict = judgeMemory("qwen3:30b-a3b", memoryInputs({ availableGb: 18.4, needGb: 18.6, gpuGb: 28.1 }));
+    expect(verdict).toMatchObject({ ok: true, tighter: "memory" });
+    expect(verdict).toMatchObject({ shortBytes: expect.closeTo(0.2 * GB, 0) });
+    expect(verdict.summary).toMatch(/; tighter: memory; short 0.2 GB$/);
+  });
+
+  it("memory guard: a question is still sent to Qwen when memory is short, since macOS frees the rest when it loads", async () => {
+    const t = testBrain({
+      ollama: [{ content: "Hello." }],
+      memoryCheck: async (model) => judgeMemory(model, memoryInputs({ availableGb: 18.2, needGb: 18.6, gpuGb: 28.1 })),
+    });
+    const { finished } = await t.chat("what model are you");
+    expect(finished).toMatchObject({ stopReason: "answered", answer: "Hello." });
+    expect(t.ollama.requests).toHaveLength(1);
+  });
+
   it("available memory: counts free pages, cached files and a quarter of app memory, from vm_stat", () => {
     const a = availableMemory(parseVmStat(VM_STAT_9_DEC));
     expect(a.free).toBe(pages(126931));
@@ -121,11 +138,16 @@ describe("memory guard", () => {
     expect(needFromName("qwen3:30b-a3b", "Ollama gave no size")).toEqual({ bytes: 20 * GB, source: "guessed from the name, Ollama gave no size" });
   });
 
-  it("memory guard: refuses with 12 GB available, names memory as the tighter limit and says how much it needs", () => {
+  it("memory guard: never refuses for memory, even 6.6 GB short, and says how short it is", () => {
     const verdict = judgeMemory("qwen3:30b-a3b", memoryInputs({ availableGb: 12, needGb: 18.6, gpuGb: 28.1 }));
-    expect(verdict).toMatchObject({ ok: false, tighter: "memory" });
-    expect(verdict.ok === false && verdict.message).toMatch(/not enough free memory to load qwen3:30b-a3b: about 12.0 GB is available and it needs about 18.6 GB/);
-    expect(verdict.summary).toMatch(/tighter: memory$/);
+    expect(verdict).toMatchObject({ ok: true, tighter: "memory" });
+    expect(verdict.summary).toMatch(/^available 12.0 GB .*needs 18.6 GB .*; tighter: memory; short 6.6 GB$/);
+  });
+
+  it("memory guard: says nothing about being short when the model fits", () => {
+    const verdict = judgeMemory("qwen3:30b-a3b", memoryInputs({ availableGb: 26, needGb: 18.6, gpuGb: 28.1 }));
+    expect(verdict).toMatchObject({ ok: true, shortBytes: 0 });
+    expect(verdict.summary).not.toMatch(/short/);
   });
 
   it("memory guard: refuses on the GPU limit, even with memory to spare, and says closing apps will not help", () => {
@@ -158,7 +180,7 @@ describe("memory guard", () => {
     ];
     for (const need of needs) {
       for (const gpu of [{ bytes: 999.9 * GB, source: GPU_SOURCES.metal }, { bytes: 1 * GB, source: GPU_SOURCES.sysctl }, undefined]) {
-        for (const avail of [available, undefined]) {
+        for (const avail of [available, { bytes: 0.1 * GB, free: 0.1 * GB, cachedFiles: 0, compressible: 0 }, undefined]) {
           const { summary } = judgeMemory("m", { need, available: avail, gpu });
           expect(summary.length, summary).toBeLessThanOrEqual(300);
         }
@@ -183,14 +205,14 @@ describe("memory guard", () => {
     expect(finished).toMatchObject({ stopReason: "answered", answer: "Hello." });
   });
 
-  it("memory guard: a question is answered with the reason, and Qwen is not called, when memory is short", async () => {
+  it("memory guard: a question is answered with the reason, and Qwen is not called, when the model is over the GPU limit", async () => {
     const t = testBrain({
       ollama: [{ content: "should not run" }],
-      memoryCheck: async (model) => judgeMemory(model, memoryInputs({ availableGb: 3, gpuGb: 28 })),
+      memoryCheck: async (model) => judgeMemory(model, memoryInputs({ availableGb: 40, needGb: 30, gpuGb: 28 })),
     });
     const { finished } = await t.chat("what is on my calendar");
     expect(finished).toMatchObject({ stopReason: "error" });
-    expect(finished?.type === "turn.finished" && finished.answer).toMatch(/not enough free memory/);
+    expect(finished?.type === "turn.finished" && finished.answer).toMatch(/more than the 28.0 GB the GPU may use/);
     expect(t.ollama.requests).toHaveLength(0);
   });
 
