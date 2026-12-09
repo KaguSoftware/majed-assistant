@@ -18,6 +18,8 @@ import {
 import { KAGUOS_REFRESH_TOKEN } from "./host.js";
 import { OllamaError } from "./ollama.js";
 import { fakeOllama, fixedMemory, memoryInputs } from "./testing/fakes.js";
+import { VM_STAT_9_DEC } from "./testing/vm-stat-9-dec.js";
+import { createMemoryProbe } from "./model-memory.js";
 
 let dataDir: string;
 beforeAll(async () => {
@@ -86,20 +88,42 @@ describe("doctor", () => {
     const memory = fixedMemory(memoryInputs({ availableGb: 10, needGb: 18.6, gpuGb: 28.1 }));
     const r = await check({ memory, ollama: fakeOllama([], ["qwen3:30b-a3b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
     expect(r["qwen memory"]).toMatchObject({ status: "skip", fix: "close heavy apps before the next question" });
-    expect(r["qwen memory"]?.detail).toMatch(/^available 10.0 GB .*; needs 18.6 GB \(test\); GPU limit 28.1 GB \(test\); memory is the tighter limit$/);
+    expect(r["qwen memory"]?.detail).toMatch(/^available 10.0 GB .*; needs 18.6 GB \(test\); GPU limit 28.1 GB \(test\); tighter: memory$/);
+  });
+
+  it("doctor: qwen memory line with real numbers from Ollama, vm_stat and Metal fits the contract's 300 characters", async () => {
+    const answers: Record<string, string> = {
+      "/usr/bin/vm_stat": VM_STAT_9_DEC,
+      "/usr/sbin/sysctl": "0\n",
+      "/usr/bin/swift": "30150672384\n",
+      "/usr/sbin/lsof": "721\n",
+      "/bin/ps": "ollama serve OLLAMA_KV_CACHE_TYPE=q8_0\n",
+    };
+    const memory = createMemoryProbe({
+      numCtx: 16384,
+      ollamaHost: "http://127.0.0.1:11434",
+      ollama: { modelFacts: async () => ({ weightsBytes: 18_556_699_314, layers: 48, kvHeads: 4, keyLength: 128, valueLength: 128 }) },
+      env: () => undefined,
+      run: async (bin) => answers[bin] ?? Promise.reject(new Error(bin)),
+      platform: "darwin",
+    });
+    const r = await check({ memory, ollama: fakeOllama([], ["qwen3:30b-a3b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
+    expect(r["qwen memory"]?.detail).not.toBe("the check returned an invalid result");
+    expect(r["qwen memory"]?.status).toBe("ok");
+    expect(r["qwen memory"]?.detail).toMatch(/needs 18.6 GB .*from Ollama/);
   });
 
   it("doctor: qwen memory check fails when the model is bigger than the GPU limit, since closing apps cannot help", async () => {
     const memory = fixedMemory(memoryInputs({ availableGb: 40, needGb: 30, gpuGb: 28.1 }));
     const r = await check({ memory, ollama: fakeOllama([], ["qwen3:30b-a3b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
     expect(r["qwen memory"]).toMatchObject({ status: "fail", fix: "use a smaller model or a lower QWEN_NUM_CTX in .env.local" });
-    expect(r["qwen memory"]?.detail).toMatch(/the GPU limit is the tighter limit$/);
+    expect(r["qwen memory"]?.detail).toMatch(/tighter: GPU$/);
   });
 
   it("doctor: qwen memory check shows available, needed and the GPU limit when it passes", async () => {
     const r = await check({}, { QWEN_MODEL: "qwen3:30b-a3b" });
     expect(r["qwen memory"]).toMatchObject({ status: "ok" });
-    expect(r["qwen memory"]?.detail).toMatch(/^available 30.0 GB \(free 30.0 .*from vm_stat\); needs 18.6 GB \(test\); GPU limit 28.1 GB \(test\); the GPU limit is the tighter limit$/);
+    expect(r["qwen memory"]?.detail).toMatch(/^available 30.0 GB \(vm_stat: free 30.0 .*\); needs 18.6 GB \(test\); GPU limit 28.1 GB \(test\); tighter: GPU$/);
   });
 
   it("doctor: qwen memory check is OK while the 30B is loaded, even with 10 GB free", async () => {
@@ -112,7 +136,7 @@ describe("doctor", () => {
   it("doctor: qwen memory check skips when free memory cannot be read", async () => {
     const r = await check({ memory: fixedMemory(memoryInputs({ gpuGb: 28.1 })) });
     expect(r["qwen memory"]?.status).toBe("skip");
-    expect(r["qwen memory"]?.detail).toMatch(/available memory could not be read.*the model loads without a memory check$/);
+    expect(r["qwen memory"]?.detail).toMatch(/available memory unreadable.*loads without a memory check$/);
   });
 
   it("doctor: qwen keep-alive check fails when the 30B would stay loaded for 24 hours", async () => {

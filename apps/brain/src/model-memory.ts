@@ -135,6 +135,18 @@ const KV_BYTES: Record<KvCacheType, number> = { f16: 2, q8_0: 34 / 32, q4_0: 18 
 /** Room for the compute buffers. Measured 0.15 GB for the 30B at 16384 tokens on 9 Dec 2026; 0.5 leaves a margin. */
 export const WORKING_BYTES = 0.5 * GB;
 
+/**
+ * Where the numbers came from, kept short: the doctor line is one contract line of at most 300 characters
+ * (DoctorResultSchema), and the summary must fit with the longest of these and large numbers.
+ */
+export const KV_SOURCES = {
+  brainEnv: "OLLAMA_KV_CACHE_TYPE",
+  running: "running Ollama",
+  ollamaDefault: "Ollama default",
+  assumed: "assumed",
+} as const;
+export const GPU_SOURCES = { sysctl: "iogpu.wired_limit_mb", metal: "Metal default" } as const;
+
 export interface Need {
   bytes: number;
   /** Where the number came from, for the doctor line. */
@@ -149,16 +161,16 @@ export function needFromOllama(facts: ModelFacts, numCtx: number, kv: { type: Kv
   const cache = kvCacheBytes(facts, numCtx, kv.type);
   return {
     bytes: facts.weightsBytes + cache + WORKING_BYTES,
-    source: `weights ${gb(facts.weightsBytes)} GB from Ollama + KV cache ${gb(cache)} GB for ${numCtx} tokens at ${kv.type} (${kv.source}) + ${gb(WORKING_BYTES)} GB working memory`,
+    source: `weights ${gb(facts.weightsBytes)} + KV ${gb(cache)} for ${numCtx} tokens at ${kv.type} (${kv.source}) + working ${gb(WORKING_BYTES)}, from Ollama`,
   };
 }
 
 export function needFromName(model: string, why: string): Need {
-  return { bytes: modelMemoryGb(model) * GB, source: `guessed from the name ${model}, because ${why}` };
+  return { bytes: modelMemoryGb(model) * GB, source: `guessed from the name, ${why}` };
 }
 
 export function needFromOverride(gbValue: number): Need {
-  return { bytes: gbValue * GB, source: "QWEN_MIN_FREE_GB in .env.local" };
+  return { bytes: gbValue * GB, source: "QWEN_MIN_FREE_GB" };
 }
 
 // ---------------------------------------------------------------- the verdict
@@ -188,10 +200,10 @@ export function judgeMemory(model: string, inputs: MemoryInputs): MemoryVerdict 
   const { need, available, gpu } = inputs;
   const parts = [
     available
-      ? `available ${gb(available.bytes)} GB (free ${gb(available.free)} + cached files ${gb(available.cachedFiles)} + a quarter of app memory ${gb(available.compressible)}, from vm_stat)`
-      : "available memory could not be read",
+      ? `available ${gb(available.bytes)} GB (vm_stat: free ${gb(available.free)} + cached files ${gb(available.cachedFiles)} + quarter of app memory ${gb(available.compressible)})`
+      : "available memory unreadable",
     `needs ${gb(need.bytes)} GB (${need.source})`,
-    gpu ? `GPU limit ${gb(gpu.bytes)} GB (${gpu.source})` : "GPU limit could not be read",
+    gpu ? `GPU limit ${gb(gpu.bytes)} GB (${gpu.source})` : "GPU limit unreadable",
   ];
   const limits = [
     ...(available ? [{ kind: "memory" as const, bytes: available.bytes }] : []),
@@ -199,7 +211,7 @@ export function judgeMemory(model: string, inputs: MemoryInputs): MemoryVerdict 
   ];
   if (limits.length === 0) return { ok: true, summary: parts.join("; "), tighter: undefined };
   const tightest = limits.reduce((a, b) => (b.bytes < a.bytes ? b : a));
-  const summary = [...parts, limits.length === 2 ? `${tightest.kind === "gpu" ? "the GPU limit" : "memory"} is the tighter limit` : undefined]
+  const summary = [...parts, limits.length === 2 ? `tighter: ${tightest.kind === "gpu" ? "GPU" : "memory"}` : undefined]
     .filter(Boolean)
     .join("; ");
   if (need.bytes <= tightest.bytes) return { ok: true, summary, tighter: tightest.kind };
@@ -251,35 +263,35 @@ export function createMemoryProbe(options: {
   async function gpu(): Promise<GpuLimit | undefined> {
     if (!onMac) return undefined;
     const set = Number((await run("/usr/sbin/sysctl", ["-n", "iogpu.wired_limit_mb"]).catch(() => "")).trim());
-    if (set > 0) return { bytes: set * 1024 ** 2, source: "iogpu.wired_limit_mb" };
+    if (set > 0) return { bytes: set * 1024 ** 2, source: GPU_SOURCES.sysctl };
     // The default does not change while the Mac is up, and Swift takes about a second, so it is read once.
     metalDefault ??= run("/usr/bin/swift", ["-e", "import Metal; print(MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? 0)"])
       .then((out) => Number(out.trim()) || undefined)
       .catch(() => undefined);
     const bytes = await metalDefault;
-    return bytes ? { bytes, source: "Metal's default, iogpu.wired_limit_mb is 0" } : undefined;
+    return bytes ? { bytes, source: GPU_SOURCES.metal } : undefined;
   }
 
   async function kvType(): Promise<{ type: KvCacheType; source: string }> {
     const own = KvCacheTypeSchema.safeParse(options.env("OLLAMA_KV_CACHE_TYPE"));
-    if (own.success) return { type: own.data, source: "OLLAMA_KV_CACHE_TYPE in the brain's environment" };
+    if (own.success) return { type: own.data, source: KV_SOURCES.brainEnv };
     try {
       const port = new URL(options.ollamaHost).port || "11434";
       const pid = (await run("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"])).split("\n").find(Boolean);
       if (pid) {
         const type = kvTypeFromEnvironment(await run("/bin/ps", ["eww", "-o", "command=", "-p", pid.trim()]));
-        return type ? { type, source: "the running Ollama's setting" } : { type: "f16", source: "Ollama's default" };
+        return type ? { type, source: KV_SOURCES.running } : { type: "f16", source: KV_SOURCES.ollamaDefault };
       }
     } catch {
       // Falls through to the largest cache, so the guess errs on the safe side.
     }
-    return { type: "f16", source: "assumed, Ollama's setting could not be read" };
+    return { type: "f16", source: KV_SOURCES.assumed };
   }
 
   async function need(model: string): Promise<Need> {
     if (options.overrideGb !== undefined) return needFromOverride(options.overrideGb);
     const facts = await options.ollama.modelFacts?.(model).catch(() => undefined);
-    if (!facts) return needFromName(model, "Ollama did not give the model's size");
+    if (!facts) return needFromName(model, "Ollama gave no size");
     return needFromOllama(facts, options.numCtx, await kvType());
   }
 

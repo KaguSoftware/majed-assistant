@@ -148,7 +148,7 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
         const inputs = await probe.inputs(model);
         const verdict = judgeMemory(model, inputs);
         if (verdict.ok) {
-          return inputs.available ? ok(verdict.summary) : skip(`${verdict.summary}; the model loads without a memory check`);
+          return inputs.available ? ok(verdict.summary) : skip(`${verdict.summary}; loads without a memory check`);
         }
         // Over the GPU limit is a failure: closing apps cannot fix it. Low memory is a warning: it changes by the
         // minute and the brain checks again before every load.

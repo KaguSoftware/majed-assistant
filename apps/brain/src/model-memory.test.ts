@@ -16,6 +16,8 @@ import {
   parseVmStat,
   shouldWarmUp,
   WORKING_BYTES,
+  GPU_SOURCES,
+  KV_SOURCES,
   type ModelFacts,
 } from "./model-memory.js";
 import { memoryInputs, ollamaHttp, testBrain } from "./testing/fakes.js";
@@ -72,9 +74,9 @@ describe("memory guard", () => {
 
   it("memory guard: lets the 30B load with 16.6 GB free and 15 GB of cached files, as on 9 Dec when it refused", () => {
     const verdict = judgeMemory("qwen3:30b-a3b", {
-      need: needFromOllama(QWEN_30B, 16384, { type: "q8_0", source: "the running Ollama's setting" }),
+      need: needFromOllama(QWEN_30B, 16384, { type: "q8_0", source: KV_SOURCES.running }),
       available: availableMemory(parseVmStat(VM_STAT_9_DEC)),
-      gpu: { bytes: METAL_36GB, source: "Metal's default" },
+      gpu: { bytes: METAL_36GB, source: GPU_SOURCES.metal },
     });
     expect(verdict).toMatchObject({ ok: true, tighter: "memory" });
   });
@@ -106,43 +108,62 @@ describe("memory guard", () => {
   });
 
   it("model need: from Ollama is weights, KV cache and working memory, and says where each number came from", () => {
-    const need = needFromOllama(QWEN_30B, 16384, { type: "q8_0", source: "the running Ollama's setting" });
+    const need = needFromOllama(QWEN_30B, 16384, { type: "q8_0", source: KV_SOURCES.running });
     expect(need.bytes).toBe(QWEN_30B.weightsBytes + 816 * 1024 ** 2 + WORKING_BYTES);
     expect(need.source).toBe(
-      "weights 17.3 GB from Ollama + KV cache 0.8 GB for 16384 tokens at q8_0 (the running Ollama's setting) + 0.5 GB working memory",
+      "weights 17.3 + KV 0.8 for 16384 tokens at q8_0 (running Ollama) + working 0.5, from Ollama",
     );
   });
 
   it("model need: the name-based guess still sizes the 30B at 20 GB and the 8B at 7 GB", () => {
     expect(modelMemoryGb("qwen3:30b-a3b")).toBe(20);
     expect(modelMemoryGb("qwen3:8b")).toBe(7);
-    expect(needFromName("qwen3:30b-a3b", "Ollama did not answer")).toEqual({ bytes: 20 * GB, source: "guessed from the name qwen3:30b-a3b, because Ollama did not answer" });
+    expect(needFromName("qwen3:30b-a3b", "Ollama gave no size")).toEqual({ bytes: 20 * GB, source: "guessed from the name, Ollama gave no size" });
   });
 
   it("memory guard: refuses with 12 GB available, names memory as the tighter limit and says how much it needs", () => {
     const verdict = judgeMemory("qwen3:30b-a3b", memoryInputs({ availableGb: 12, needGb: 18.6, gpuGb: 28.1 }));
     expect(verdict).toMatchObject({ ok: false, tighter: "memory" });
     expect(verdict.ok === false && verdict.message).toMatch(/not enough free memory to load qwen3:30b-a3b: about 12.0 GB is available and it needs about 18.6 GB/);
-    expect(verdict.summary).toMatch(/memory is the tighter limit$/);
+    expect(verdict.summary).toMatch(/tighter: memory$/);
   });
 
   it("memory guard: refuses on the GPU limit, even with memory to spare, and says closing apps will not help", () => {
     const verdict = judgeMemory("big", memoryInputs({ availableGb: 40, needGb: 30, gpuGb: 28.1 }));
     expect(verdict).toMatchObject({ ok: false, tighter: "gpu" });
     expect(verdict.ok === false && verdict.message).toMatch(/more than the 28.1 GB the GPU may use. Closing apps will not help/);
-    expect(verdict.summary).toMatch(/the GPU limit is the tighter limit$/);
+    expect(verdict.summary).toMatch(/tighter: GPU$/);
   });
 
   it("memory guard: the summary shows available, needed and the GPU limit with where each came from", () => {
     const verdict = judgeMemory("qwen3:30b-a3b", {
       need: needFromOverride(14),
       available: availableMemory(parseVmStat(VM_STAT_9_DEC)),
-      gpu: { bytes: METAL_36GB, source: "Metal's default, iogpu.wired_limit_mb is 0" },
+      gpu: { bytes: METAL_36GB, source: GPU_SOURCES.metal },
     });
     expect(verdict.summary).toBe(
-      "available 21.0 GB (free 1.9 + cached files 15.0 + a quarter of app memory 4.1, from vm_stat); " +
-        "needs 14.0 GB (QWEN_MIN_FREE_GB in .env.local); GPU limit 28.1 GB (Metal's default, iogpu.wired_limit_mb is 0); memory is the tighter limit",
+      "available 21.0 GB (vm_stat: free 1.9 + cached files 15.0 + quarter of app memory 4.1); " +
+        "needs 14.0 GB (QWEN_MIN_FREE_GB); GPU limit 28.1 GB (Metal default); tighter: memory",
     );
+  });
+
+  it("memory guard: the summary fits a doctor line (300 characters) with the longest sources and numbers", () => {
+    const huge: ModelFacts = { weightsBytes: 999 * GB, layers: 999, kvHeads: 999, keyLength: 999, valueLength: 999 };
+    const available = { bytes: 999.9 * GB, free: 999.9 * GB, cachedFiles: 999.9 * GB, compressible: 999.9 * GB };
+    const needs = [
+      needFromOllama(huge, 1_048_576, { type: "q8_0", source: KV_SOURCES.brainEnv }),
+      needFromOllama(huge, 1_048_576, { type: "f16", source: KV_SOURCES.assumed }),
+      needFromName("hf.co/some-org/a-very-long-model-name-that-goes-on:Q4_K_M", "Ollama did not give the model's size"),
+      needFromOverride(999.9),
+    ];
+    for (const need of needs) {
+      for (const gpu of [{ bytes: 999.9 * GB, source: GPU_SOURCES.metal }, { bytes: 1 * GB, source: GPU_SOURCES.sysctl }, undefined]) {
+        for (const avail of [available, undefined]) {
+          const { summary } = judgeMemory("m", { need, available: avail, gpu });
+          expect(summary.length, summary).toBeLessThanOrEqual(300);
+        }
+      }
+    }
   });
 
   it("memory guard: judges on the GPU limit alone when vm_stat cannot be read", () => {
@@ -221,16 +242,16 @@ describe("memory probe", () => {
   it("memory probe: reads the size from Ollama, the KV cache type from the running Ollama, vm_stat and Metal's default", async () => {
     const m = mac();
     const inputs = await probe(m).inputs("qwen3:30b-a3b");
-    expect(inputs.need.source).toMatch(/^weights 17.3 GB from Ollama \+ KV cache 0.8 GB for 16384 tokens at q8_0 \(the running Ollama's setting\)/);
+    expect(inputs.need.source).toBe("weights 17.3 + KV 0.8 for 16384 tokens at q8_0 (running Ollama) + working 0.5, from Ollama");
     expect(inputs.available?.bytes).toBe(availableMemory(parseVmStat(VM_STAT_9_DEC)).bytes);
-    expect(inputs.gpu).toEqual({ bytes: 30_150_672_384, source: "Metal's default, iogpu.wired_limit_mb is 0" });
+    expect(inputs.gpu).toEqual({ bytes: 30_150_672_384, source: "Metal default" });
     expect(m.calls).toContain("/usr/sbin/lsof -nP -iTCP:11434 -sTCP:LISTEN -t");
     expect(m.calls).toContain("/bin/ps eww -o command= -p 721");
   });
 
   it("memory probe: falls back to the name-based guess only when Ollama does not answer", async () => {
     const down = await probe(mac(), { ollama: { modelFacts: async () => Promise.reject(new Error("unreachable")) } }).inputs("qwen3:30b-a3b");
-    expect(down.need).toEqual({ bytes: 20 * GB, source: "guessed from the name qwen3:30b-a3b, because Ollama did not give the model's size" });
+    expect(down.need).toEqual({ bytes: 20 * GB, source: "guessed from the name, Ollama gave no size" });
     const old = await probe(mac(), { ollama: {} }).inputs("qwen3:8b");
     expect(old.need.bytes).toBe(7 * GB);
   });
@@ -238,7 +259,7 @@ describe("memory probe", () => {
   it("memory probe: QWEN_MIN_FREE_GB replaces what the model needs, and Ollama is not asked", async () => {
     let asked = false;
     const inputs = await probe(mac(), { overrideGb: 14, ollama: { modelFacts: async () => ((asked = true), QWEN_30B) } }).inputs("qwen3:30b-a3b");
-    expect(inputs.need).toEqual({ bytes: 14 * GB, source: "QWEN_MIN_FREE_GB in .env.local" });
+    expect(inputs.need).toEqual({ bytes: 14 * GB, source: "QWEN_MIN_FREE_GB" });
     expect(asked).toBe(false);
   });
 
@@ -259,14 +280,14 @@ describe("memory probe", () => {
 
   it("memory probe: OLLAMA_KV_CACHE_TYPE in the brain's environment wins over the running Ollama's", async () => {
     const inputs = await probe(mac(), { env: (n) => (n === "OLLAMA_KV_CACHE_TYPE" ? "q4_0" : undefined) }).inputs("qwen3:30b-a3b");
-    expect(inputs.need.source).toMatch(/at q4_0 \(OLLAMA_KV_CACHE_TYPE in the brain's environment\)/);
+    expect(inputs.need.source).toMatch(/at q4_0 \(OLLAMA_KV_CACHE_TYPE\)/);
   });
 
   it("memory probe: assumes the largest KV cache (f16) when Ollama's setting cannot be read", async () => {
     const inputs = await probe(mac({ "/usr/sbin/lsof": new Error("lsof failed") })).inputs("qwen3:30b-a3b");
-    expect(inputs.need.source).toMatch(/KV cache 1.5 GB for 16384 tokens at f16 \(assumed, Ollama's setting could not be read\)/);
+    expect(inputs.need.source).toMatch(/KV 1.5 for 16384 tokens at f16 \(assumed\)/);
     const unset = await probe(mac({ "/bin/ps": "ollama serve HOME=/Users/x" })).inputs("qwen3:30b-a3b");
-    expect(unset.need.source).toMatch(/at f16 \(Ollama's default\)/);
+    expect(unset.need.source).toMatch(/at f16 \(Ollama default\)/);
   });
 
   it("memory probe: leaves memory and the GPU limit unread when vm_stat and Swift fail", async () => {
