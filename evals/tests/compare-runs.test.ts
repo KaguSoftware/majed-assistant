@@ -13,7 +13,7 @@ describe("compare runs", () => {
     expect(out).toContain("total");
     expect(out).toMatch(/total\s+1\/2\s+2\/2/);
     expect(out).toMatch(/b\s+small: fail, big: pass/);
-    expect(out).toContain("not scored in both: 2");
+    expect(out).toContain("not scored in all: 2");
   });
 
   it("compare runs: prints the original-60 subtotal apart from the total with the Round 2 cases", () => {
@@ -57,6 +57,31 @@ describe("saved runs", () => {
   });
 });
 
+describe("compare three runs", () => {
+  const out = (id: string, ms: number | null) => ({ caseId: id, firstWordMs: ms });
+  it("compare runs: three runs side by side, counted over cases scored in all three, with time to first word", () => {
+    const text = compareRuns(
+      { name: "8b", results: [r("a", "pass"), r("b", "fail"), r("c", "pass")], outcomes: [out("a", 1000), out("b", 2000), out("c", 3000)] },
+      { name: "30b", results: [r("a", "pass"), r("b", "pass"), r("c", "unscored")], outcomes: [out("a", 9000), out("b", 11000)] },
+      { name: "inst", results: [r("a", "pass"), r("b", "pass"), r("c", "pass")], outcomes: [out("a", 1500), out("b", 2500), out("c", 3500)] },
+    );
+    expect(text).toMatch(/total\s+1\/2\s+2\/2\s+2\/2/);
+    expect(text).toMatch(/first word, median\s+1\.5s\s+10\.0s\s+2\.0s/);
+    expect(text).toMatch(/first word, slowest\s+2\.0s\s+11\.0s\s+2\.5s/);
+    expect(text).toMatch(/b\s+8b: fail, 30b: pass, inst: pass/);
+    expect(text).toContain("not scored in all: 1");
+  });
+
+  it("compare runs: runs saved before timing existed still compare, with n/a for the first word", () => {
+    const text = compareRuns({ name: "old", results: [r("a", "pass")] }, { name: "new", results: [r("a", "pass")], outcomes: [out("a", 500)] });
+    expect(text).toMatch(/first word, median\s+n\/a\s+0\.5s/);
+  });
+
+  it("compare runs: one run alone is refused", () => {
+    expect(() => compareRuns({ name: "x", results: [] })).toThrow(/at least two/);
+  });
+});
+
 describe("eval scripts", () => {
   it("eval scripts: both runs are judged by the 8B and each names the model it runs, and a rerun resumes instead of starting over", async () => {
     const { readFileSync } = await import("node:fs");
@@ -64,6 +89,9 @@ describe("eval scripts", () => {
     expect(scripts["eval:8b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:8b .*--name qwen3-8b/);
     expect(scripts["eval:30b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b .*--name qwen3-30b-a3b/);
     // --fresh 1 would throw away a finished run on rerun and restart an interrupted one from the first case.
+    expect(scripts["eval:30b-instruct"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M .*--name qwen3-30b-instruct/);
+    expect(scripts["eval:compare"]).toBe("node src/run/compare.ts qwen3-8b qwen3-30b-a3b qwen3-30b-instruct");
+    expect(scripts["eval:30b-instruct"]).not.toContain("--fresh");
     expect(scripts["eval:8b"]).not.toContain("--fresh");
     expect(scripts["eval:30b"]).not.toContain("--fresh");
   });

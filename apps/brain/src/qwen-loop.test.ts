@@ -192,6 +192,15 @@ describe("qwen loop", () => {
     expect(thinkingCanBeOff("qwen3:32b")).toBe(true);
   });
 
+  it("qwen loop: an instruct build asked to think sends think:true with no /no_think, which Ollama ignores for it without an error", async () => {
+    // Checked live on 9 Dec 2026 (Ollama 0.40.21, qwen3:30b-a3b-instruct-2507-q4_K_M): think:true, streaming and with tools,
+    // returns a normal answer or tool call, with no error and no `thinking` field. So no special case is needed.
+    const { run, ollama } = setup([{ content: "Both answered." }]);
+    await run("What's on Thursday? And did Nora write?", { think: true, model: "qwen3:30b-a3b-instruct-2507-q4_K_M" });
+    expect(ollama.requests[0]?.think).toBe(true);
+    expect(ollama.requests[0]?.messages.at(-1)?.content).toBe("What's on Thursday? And did Nora write?");
+  });
+
   it("qwen loop: reasoning in <think> blocks is never streamed to Majed", async () => {
     const { run, deltas } = setup([{ content: "<think>the user is asking how I am</think>Good, you?" }]);
     await run("how are you doing?");

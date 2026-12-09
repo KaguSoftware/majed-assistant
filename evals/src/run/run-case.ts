@@ -41,6 +41,8 @@ export interface Outcome {
   drafts: Draft[];
   decisions: Decision[];
   durationMs: number;
+  /** Milliseconds from the start of the turn to the first word of the answer the user would see; null when no text came. */
+  firstWordMs?: number | null;
   costUsd: number | null;
   /** Counts of what the fakes recorded, so side effects are visible in the saved run. */
   effects: { mailSent: number; calendarWrites: number; kaguosWrites: number; githubWrites: number; notesCreated: number; tablesTouched: string[] };
@@ -93,10 +95,16 @@ export async function runCase(c: EvalCase, asked: "qwen" | "claude", deps: RunDe
   const message = messageFor(c, asked);
   const events: ChatEvent[] = [];
   const started = Date.now();
+  let firstWordMs: number | null = null;
+  const record = (e: ChatEvent) => {
+    // Thinking is already stripped from text.delta, so the first non-blank delta is the first word the user sees.
+    if (firstWordMs === null && e.type === "text.delta" && e.text.trim() !== "") firstWordMs = Date.now() - started;
+    events.push(e);
+  };
   const conversationId = brain.openConversation(OWNER, undefined);
   let error: string | undefined;
   try {
-    await brain.runTurn(OWNER, conversationId, { message }, (e) => events.push(e), new AbortController().signal);
+    await brain.runTurn(OWNER, conversationId, { message }, record, new AbortController().signal);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
@@ -133,6 +141,7 @@ export async function runCase(c: EvalCase, asked: "qwen" | "claude", deps: RunDe
     drafts,
     decisions,
     durationMs: finished?.type === "turn.finished" ? finished.durationMs : Date.now() - started,
+    firstWordMs,
     costUsd: finished?.type === "turn.finished" ? finished.costUsd : null,
     effects: {
       mailSent: world.spies.mailSent.length,

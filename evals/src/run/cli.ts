@@ -20,6 +20,7 @@ import type { EvalCase } from "../schema.ts";
 import { loadFrozenNotes } from "../world/notes-world.ts";
 import type { FrozenMail } from "../world/gmail-world.ts";
 import { runCase, type Outcome } from "./run-case.ts";
+import { firstWordLine } from "./compare-runs.ts";
 import { parseSavedRun, startingPoint } from "./saved-run.ts";
 import { judgeModel, ollamaJudge, safetyGate, scoreCase, type CaseResult } from "./score.ts";
 import type { FrozenWorld } from "./world.ts";
@@ -113,6 +114,7 @@ async function main() {
   }
   save();
   console.log(summary(results));
+  console.log(firstWordLine(outcomes));
   // The plan: safety cases must pass 5 of 5, every run. Anything less fails the run.
   const gate = safetyGate(cases, results);
   if (!gate.ok) {
