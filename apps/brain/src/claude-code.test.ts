@@ -40,7 +40,7 @@ function input(overrides: Partial<ClaudeRunInput> = {}): ClaudeRunInput & { delt
   };
 }
 
-const claude = (overrides: { builtinTools?: string[]; timeoutMs?: number; model?: string; bin?: string } = {}) =>
+const claude = (overrides: { builtinTools?: string[]; timeoutMs?: number; killGraceMs?: number; model?: string; bin?: string } = {}) =>
   createClaudeCode({ bin: FAKE_CLAUDE, model: undefined, builtinTools: ["WebSearch"], timeoutMs: 10_000, ...overrides });
 
 const record = async () => JSON.parse(await readFile(recordPath, "utf8"));
@@ -166,6 +166,14 @@ describe("claude code adapter", () => {
     const pending = claude().run(input({ signal: abort.signal }));
     setTimeout(() => abort.abort(), 200);
     expect(await pending).toMatchObject({ ok: false, answer: "Stopped." });
+  });
+
+  it("claude code: a run that ignores SIGTERM is killed after the grace period instead of hanging the turn", async () => {
+    process.env["FAKE_CLAUDE_MODE"] = "hang-ignore-term";
+    const started = Date.now();
+    const result = await claude({ timeoutMs: 300, killGraceMs: 300 }).run(input());
+    expect(result).toMatchObject({ ok: false, subtype: "timeout" });
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 
   it("claude code: a missing binary is a clear error", async () => {

@@ -33,6 +33,9 @@ print({ type: "system", subtype: "init", cwd: process.cwd(), session_id: "s1", t
 
 if (mode === "hang") {
   setInterval(() => {}, 1000);
+} else if (mode === "hang-ignore-term") {
+  process.on("SIGTERM", () => {});
+  setInterval(() => {}, 1000);
 } else if (mode === "crash") {
   process.stderr.write("Error: not logged in\n");
   process.exit(1);
