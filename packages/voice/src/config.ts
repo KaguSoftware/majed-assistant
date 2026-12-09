@@ -28,7 +28,12 @@ export function loadVoiceConfig(host: Pick<HostServices, "env" | "dataDir">): Vo
     whisperCli: host.env("WHISPER_CLI") || undefined,
     ffmpeg: host.env("FFMPEG") || undefined,
     whisperServer: host.env("WHISPER_SERVER") || undefined,
-    voices: { en: host.env("VOICE_EN") || DEFAULT_VOICES.en, ar: host.env("VOICE_AR") || DEFAULT_VOICES.ar, tr: host.env("VOICE_TR") || DEFAULT_VOICES.tr },
+    voices: loadVoiceNames((name) => host.env(name)),
     model: host.env("WHISPER_MODEL") || join(host.dataDir ?? join(homedir(), ".assistant"), "models", DEFAULT_MODEL_FILE),
   });
+}
+
+/** The voice for each language from VOICE_EN, VOICE_AR and VOICE_TR, with the defaults. The live voice worker reads the same settings. */
+export function loadVoiceNames(env: (name: string) => string | undefined): VoiceConfig["voices"] {
+  return { en: env("VOICE_EN") || DEFAULT_VOICES.en, ar: env("VOICE_AR") || DEFAULT_VOICES.ar, tr: env("VOICE_TR") || DEFAULT_VOICES.tr };
 }

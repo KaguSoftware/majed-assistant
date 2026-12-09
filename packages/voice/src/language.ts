@@ -3,9 +3,6 @@ import { z } from "zod";
 export const LanguageSchema = z.enum(["en", "ar", "tr"]);
 export type Language = z.infer<typeof LanguageSchema>;
 
-/** The built-in macOS voices, checked by `pnpm run doctor`. */
-export const VOICES: Record<Language, string> = { en: "Samantha", ar: "Majed", tr: "Yelda" };
-
 const ARABIC = /[؀-ۿݐ-ݿ]/g;
 const LATIN = /[A-Za-z]/g;
 const TURKISH_ONLY = /[ğĞşŞıİ]/g;

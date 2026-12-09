@@ -1,4 +1,5 @@
-import type { Language } from "./language.js";
+import { LanguageSchema, type Language } from "./language.js";
+import type { Run } from "./run.js";
 
 export type VoiceQuality = "premium" | "enhanced" | "basic";
 
@@ -46,3 +47,22 @@ export function resolveVoice(installed: readonly InstalledVoice[], wanted: strin
     .sort((a, b) => QUALITY_ORDER[b.quality] - QUALITY_ORDER[a.quality])[0];
 }
 
+
+/** The voices installed right now, from `say -v ?`. None when `say` fails, so speech falls back to the system voice. */
+export async function readInstalledVoices(run: Run): Promise<InstalledVoice[]> {
+  try {
+    return parseSayVoices((await run("say", ["-v", "?"], { timeoutMs: 10_000 })).stdout);
+  } catch {
+    return [];
+  }
+}
+
+/** The voice to speak a language with: the chosen one at its best installed quality, else the fallback voice. Undefined means `say` uses the system voice. */
+export function pickVoice(installed: readonly InstalledVoice[], wanted: string, language: Language): InstalledVoice | undefined {
+  return resolveVoice(installed, wanted) ?? resolveVoice(installed, FALLBACK_VOICES[language]);
+}
+
+/** The `say -v` name for each language, picked as the Mac voice picks it. Undefined where nothing suitable is installed. */
+export function pickVoices(installed: readonly InstalledVoice[], wanted: Record<Language, string>): Record<Language, string | undefined> {
+  return Object.fromEntries(LanguageSchema.options.map((language) => [language, pickVoice(installed, wanted[language], language)?.name])) as Record<Language, string | undefined>;
+}
