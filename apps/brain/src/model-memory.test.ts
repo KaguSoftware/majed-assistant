@@ -505,4 +505,75 @@ describe("thinking model swap", () => {
     expect(t.ollama.unloaded).toEqual([THINKING]);
     expect(t.ollama.requests.map((r) => r.model)).toEqual([THINKING, INSTRUCT]);
   });
+
+  it("thinking swap: a second reasoning question while the thinking model lingers reuses it, with no second swap", async () => {
+    const t = testBrain({ ollama: [{ content: "23 days." }, { content: "Friday." }], qwenModel: INSTRUCT, qwenThinkingModel: THINKING, thinkingLingerMs: 60_000 });
+    t.ollama.loaded.push(INSTRUCT);
+    await t.chat("how many days until new year?");
+    await t.chat("what day of the week is new year's eve?");
+    expect(t.ollama.requests.map((r) => r.model)).toEqual([THINKING, THINKING]);
+    expect(t.ollama.unloaded).toEqual([INSTRUCT]);
+  });
+
+  it("thinking swap: an ordinary question while the thinking model lingers swaps back at once and is answered by the instruct model", async () => {
+    const t = testBrain({ ollama: [{ content: "23 days." }, { content: "Nothing." }], qwenModel: INSTRUCT, qwenThinkingModel: THINKING, thinkingLingerMs: 60_000 });
+    t.ollama.loaded.push(INSTRUCT);
+    await t.chat("how many days until new year?");
+    const { finished } = await t.chat("what's on Thursday?");
+    expect(finished?.type === "turn.finished" && finished.answer).toBe("Nothing.");
+    expect(t.ollama.requests.map((r) => r.model)).toEqual([THINKING, INSTRUCT]);
+    expect(t.ollama.unloaded).toEqual([INSTRUCT, THINKING]);
+    expect(t.ollama.mostLoaded()).toBe(1);
+  });
+
+  it("thinking swap: with nothing asked, the instruct model is read back in once the linger time is up", async () => {
+    const t = testBrain({ ollama: [{ content: "23 days." }, { content: "" }], qwenModel: INSTRUCT, qwenThinkingModel: THINKING, thinkingLingerMs: 20 });
+    t.ollama.loaded.push(INSTRUCT);
+    await t.chat("how many days until new year?");
+    expect(t.ollama.unloaded).toEqual([INSTRUCT]);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await t.brain.swapBack;
+    expect(t.ollama.unloaded).toEqual([INSTRUCT, THINKING]);
+    expect(t.ollama.requests[1]).toMatchObject({ model: INSTRUCT, maxTokens: 1 });
+  });
+
+  it("thinking swap: an ordinary question asked during a thinking answer waits for it, so the thinking model is never cut off and both never load together", async () => {
+    let finishThinking!: () => void;
+    const thinkingHeld = new Promise<void>((resolve) => (finishThinking = resolve));
+    const t = testBrain({
+      ollama: [{ content: "23 days.", wait: thinkingHeld }, { content: "Nothing." }],
+      qwenModel: INSTRUCT,
+      qwenThinkingModel: THINKING,
+      thinkingLingerMs: 60_000,
+    });
+    t.ollama.loaded.push(INSTRUCT);
+    const slow = t.chat("how many days until new year?");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const quick = t.chat("what's on Thursday?");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The ordinary question has not reached Ollama while the thinking answer runs, and nothing was unloaded under it.
+    expect(t.ollama.requests.map((r) => r.model)).toEqual([THINKING]);
+    expect(t.ollama.unloaded).toEqual([INSTRUCT]);
+    finishThinking();
+    const [first, second] = await Promise.all([slow, quick]);
+    expect(first.finished?.type === "turn.finished" && first.finished.answer).toBe("23 days.");
+    expect(second.finished?.type === "turn.finished" && second.finished.answer).toBe("Nothing.");
+    expect(t.ollama.requests.map((r) => r.model)).toEqual([THINKING, INSTRUCT]);
+    expect(t.ollama.mostLoaded()).toBe(1);
+  });
+
+  it("thinking swap: a thinking model refused by the memory check brings the instruct model back at once, without lingering", async () => {
+    const t = testBrain({
+      ollama: [{ content: "" }],
+      qwenModel: INSTRUCT,
+      qwenThinkingModel: THINKING,
+      thinkingLingerMs: 60_000,
+      memoryCheck: async () => ({ ok: false, summary: "over", tighter: "gpu", message: "Too big for the GPU." }),
+    });
+    t.ollama.loaded.push(INSTRUCT);
+    const { finished } = await t.chat("how many days until new year?");
+    await t.brain.swapBack;
+    expect(finished?.type === "turn.finished" && finished.answer).toBe("Too big for the GPU.");
+    expect(t.ollama.requests).toEqual([expect.objectContaining({ model: INSTRUCT, maxTokens: 1 })]);
+  });
 });

@@ -102,6 +102,7 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     systemPrompt: promptText,
     qwenModel: config.qwenModel,
     ...(config.qwenThinkingModel ? { qwenThinkingModel: config.qwenThinkingModel } : {}),
+    thinkingLingerMs: config.qwenThinkingLingerMs,
     qwenNumCtx: config.qwenNumCtx,
     ...(people ? { people } : {}),
     memoryCheck: async (model) => {

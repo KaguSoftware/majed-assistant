@@ -37,6 +37,8 @@ const EnvSchema = z.object({
     .string()
     .default("qwen3:30b-a3b")
     .transform((v) => (v.trim() === "" || v.trim().toLowerCase() === "off" ? undefined : v.trim())),
+  /** Seconds the thinking model stays in after its answer, for a follow-up reasoning question. 0 swaps back at once. */
+  QWEN_THINKING_LINGER_S: z.coerce.number().int().min(0).max(3600).default(90),
   /**
    * Qwen's context window in tokens. It has to hold the system prompt, every tool and the conversation:
    * when it is too small Ollama silently cuts the start of the prompt, and the model loses tools and re-reads everything each turn.
@@ -84,6 +86,7 @@ export interface Config {
   ollamaHost: string;
   qwenModel: string;
   qwenThinkingModel: string | undefined;
+  qwenThinkingLingerMs: number;
   qwenNumCtx: number;
   qwenKeepAlive: string;
   qwenMinFreeGb: number | undefined;
@@ -117,6 +120,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ollamaHost: e.OLLAMA_HOST.replace(/\/+$/, ""),
     qwenModel: e.QWEN_MODEL,
     qwenThinkingModel: e.QWEN_THINKING_MODEL,
+    qwenThinkingLingerMs: e.QWEN_THINKING_LINGER_S * 1000,
     qwenNumCtx: e.QWEN_NUM_CTX,
     qwenKeepAlive: e.QWEN_KEEP_ALIVE,
     qwenMinFreeGb: e.QWEN_MIN_FREE_GB,

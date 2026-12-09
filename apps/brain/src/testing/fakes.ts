@@ -33,6 +33,8 @@ export const ADMIN_TOKEN = "admin-token-admin-token-admin-token-0002";
 export interface ScriptedReply {
   content?: string;
   toolCalls?: OllamaToolCall[];
+  /** Holds the reply until this settles, so a test can ask something else while this answer is still running. */
+  wait?: Promise<void>;
 }
 
 export type RecordedChat = Omit<ChatRequest, "signal" | "onDelta">;
@@ -41,15 +43,18 @@ export type RecordedChat = Omit<ChatRequest, "signal" | "onDelta">;
 export function fakeOllama(
   script: ScriptedReply[],
   models = ["qwen3:8b"],
-): OllamaClient & { requests: RecordedChat[]; loaded: string[]; unloaded: string[] } {
+): OllamaClient & { requests: RecordedChat[]; loaded: string[]; unloaded: string[]; mostLoaded: () => number } {
   const requests: RecordedChat[] = [];
   const loaded: string[] = [];
   const unloaded: string[] = [];
+  // The most models that were in memory at once, as Ollama would hold them.
+  let most = 0;
   let next = 0;
   return {
     requests,
     loaded,
     unloaded,
+    mostLoaded: () => most,
     async listModels() {
       return models;
     },
@@ -66,6 +71,10 @@ export function fakeOllama(
       requests.push(structuredClone(recorded));
       const reply = script[next++];
       if (!reply) throw new Error(`fakeOllama: no scripted reply for call ${next}`);
+      // Like Ollama, a chat loads its model.
+      if (!loaded.includes(request.model)) loaded.push(request.model);
+      most = Math.max(most, loaded.length);
+      await reply.wait;
       if (reply.content) request.onDelta?.(reply.content);
       return {
         content: reply.content ?? "",
@@ -225,6 +234,8 @@ export interface TestBrainOptions {
   qwenModel?: string;
   /** The thinking model swapped in for reasoning questions, pulled in the fake Ollama too. Default none. */
   qwenThinkingModel?: string;
+  /** How long the thinking model lingers after its answer. Default 0 here: the swap back starts straight away. */
+  thinkingLingerMs?: number;
 }
 
 export function testBrain(options: TestBrainOptions = {}) {
@@ -261,6 +272,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     systemPrompt: "You are a test assistant.",
     qwenModel,
     ...(options.qwenThinkingModel ? { qwenThinkingModel: options.qwenThinkingModel } : {}),
+    thinkingLingerMs: options.thinkingLingerMs ?? 0,
     qwenNumCtx: 8192,
     ...(options.memoryCheck ? { memoryCheck: options.memoryCheck } : {}),
     ...(options.people ? { people: options.people } : {}),

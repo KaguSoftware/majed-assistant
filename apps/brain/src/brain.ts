@@ -119,9 +119,14 @@ export interface BrainDeps {
   qwenModel: string;
   /**
    * The model for questions that need reasoning (sums, date math, free slots) when `qwenModel` has no thinking
-   * (an instruct build). It is swapped in for that one question and out again. Without it everything stays on `qwenModel`.
+   * (an instruct build). It is swapped in for that question and out again. Without it everything stays on `qwenModel`.
    */
   qwenThinkingModel?: string;
+  /**
+   * How long the thinking model stays in after its answer, so a follow-up reasoning question does not pay a second
+   * swap. An ordinary question in that time swaps back at once. Default 90 s; 0 swaps back straight after the answer.
+   */
+  thinkingLingerMs?: number;
   qwenNumCtx: number;
   /** Looks at free memory for a model that is about to load. Without it nothing is checked. */
   memoryCheck?: (model: string) => Promise<MemoryVerdict>;
@@ -395,19 +400,22 @@ export class Brain {
   ): Promise<{ answer: string; stopReason: StopReason }> {
     const { ollama, qwenModel } = this.deps;
     const { model, think } = choice;
-    // Two 18 GB models do not fit together, so the fast model leaves memory before the thinking model loads.
-    const swapped = model !== qwenModel;
-    const loaded = await ollama.loadedModels().catch((): string[] => []);
-    if (swapped && isLoaded(loaded, qwenModel)) await ollama.unload(qwenModel).catch(() => undefined);
-    // Only a model that is not loaded yet needs the check; one already in memory costs nothing more.
-    if (this.deps.memoryCheck && !isLoaded(loaded, model)) {
-      const verdict = await this.deps.memoryCheck(model);
-      if (!verdict.ok) {
-        if (swapped) void this.warmUp();
-        return { answer: verdict.message, stopReason: "error" };
-      }
-    }
+    // Waits while the other model is answering, then puts this one in charge. Two 18 GB models do not fit together,
+    // and unloading a model in the middle of another question's answer would cut that answer off.
+    await this.acquireModel(model);
+    let refused = false;
     try {
+      // Only a model that is not loaded yet needs the check; one already in memory costs nothing more.
+      if (this.deps.memoryCheck) {
+        const loaded = await ollama.loadedModels().catch((): string[] => []);
+        if (!isLoaded(loaded, model)) {
+          const verdict = await this.deps.memoryCheck(model);
+          if (!verdict.ok) {
+            refused = true;
+            return { answer: verdict.message, stopReason: "error" };
+          }
+        }
+      }
       const result = await runQwenTurn({
         ollama,
         gateway: this.gateway,
@@ -422,20 +430,77 @@ export class Brain {
       });
       return { answer: result.answer, stopReason: result.stopReason };
     } finally {
-      // After the answer, in the background: the thinking model leaves and the fast model is read back in,
-      // so the next ordinary question does not wait for a load.
-      if (swapped) {
-        this.swapBack = this.swapBack
-          .then(() => ollama.unload(model))
-          .catch(() => undefined)
-          .then(() => this.warmUp())
-          .then(() => undefined);
-      }
+      // A refused thinking model never loaded, so there is nothing to linger for: the fast model comes back now.
+      this.releaseModel(model !== qwenModel, refused);
     }
   }
 
-  /** The background swap back to the fast model after a thinking turn. Tests wait on it. */
+  /**
+   * The background swap back to the fast model after a thinking turn. Tests wait on it. It starts once the thinking
+   * model has lingered for `thinkingLingerMs` with no question, or at once when an ordinary question comes in.
+   */
   swapBack: Promise<void> = Promise.resolve();
+
+  /** The local model in charge: the one loaded, or about to be. Starts as the fast model. */
+  private activeModel: string | undefined;
+  /** Local turns answering on `activeModel` right now. */
+  private modelTurns = 0;
+  /** Turns waiting for the other model's turns to finish. */
+  private modelWaiters: Array<() => void> = [];
+  private lingerTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private async acquireModel(model: string): Promise<void> {
+    const { ollama, qwenModel } = this.deps;
+    this.activeModel ??= qwenModel;
+    while (this.modelTurns > 0 && this.activeModel !== model) {
+      await new Promise<void>((resolve) => this.modelWaiters.push(resolve));
+    }
+    if (this.lingerTimer) {
+      clearTimeout(this.lingerTimer);
+      this.lingerTimer = undefined;
+    }
+    // A swap back already on its way finishes first, so models never load over each other.
+    await this.swapBack;
+    if (this.activeModel !== model) {
+      const leaving = this.activeModel;
+      this.activeModel = model;
+      const loaded = await ollama.loadedModels().catch((): string[] => []);
+      if (isLoaded(loaded, leaving)) await ollama.unload(leaving).catch(() => undefined);
+    }
+    this.modelTurns += 1;
+  }
+
+  private releaseModel(thinkingTurn: boolean, swapBackNow = false): void {
+    this.modelTurns -= 1;
+    if (this.modelTurns > 0) return;
+    const waiters = this.modelWaiters.splice(0);
+    for (const wake of waiters) wake();
+    // Someone is waiting: they take over (and swap if they need the other model). Otherwise the thinking model
+    // lingers a little for a follow-up reasoning question, then the fast model is read back in.
+    if (!thinkingTurn || waiters.length > 0) return;
+    const linger = swapBackNow ? 0 : (this.deps.thinkingLingerMs ?? THINKING_LINGER_MS);
+    if (linger <= 0) {
+      this.startSwapBack();
+      return;
+    }
+    this.lingerTimer = setTimeout(() => {
+      this.lingerTimer = undefined;
+      this.startSwapBack();
+    }, linger);
+    this.lingerTimer.unref?.();
+  }
+
+  private startSwapBack(): void {
+    const { ollama, qwenModel } = this.deps;
+    const thinking = this.activeModel;
+    if (this.modelTurns > 0 || !thinking || thinking === qwenModel) return;
+    this.activeModel = qwenModel;
+    this.swapBack = this.swapBack
+      .then(() => ollama.unload(thinking))
+      .catch(() => undefined)
+      .then(() => this.warmUp())
+      .then(() => undefined);
+  }
 
   private async askClaude(
     ctx: ToolContext,
@@ -563,6 +628,9 @@ function explain(error: unknown, signal: AbortSignal): string {
   }
   return `Something went wrong: ${error instanceof Error ? error.message : String(error)}`;
 }
+
+/** How long the thinking model stays in after an answer before the fast model is read back in. */
+const THINKING_LINGER_MS = 90_000;
 
 interface QwenChoice {
   model: string;
