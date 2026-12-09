@@ -111,7 +111,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
     messages.push({
       role: "assistant",
       content: reply.content,
-      tool_calls: reply.toolCalls.map((call) => ({ function: call })),
+      tool_calls: reply.toolCalls.map((call) => ({ function: { name: call.name, arguments: call.arguments } })),
     });
     for (const call of reply.toolCalls) {
       if (calls >= MAX_TOOL_CALLS) {
@@ -130,7 +130,14 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
         continue;
       }
       calls += 1;
-      const result = await input.gateway.call(call.name, call.arguments, input.ctx);
+      const result =
+        call.unparsed === undefined
+          ? await input.gateway.call(call.name, call.arguments, input.ctx)
+          : ({
+              ok: false,
+              tool: call.name,
+              error: { code: "invalid_input", message: "The arguments were not valid JSON, so the tool did not run. Call it again with a JSON object." },
+            } as const);
       sources.push(...sourcesFrom(result));
       messages.push({ role: "tool", tool_name: call.name, content: input.gateway.render(result) });
     }

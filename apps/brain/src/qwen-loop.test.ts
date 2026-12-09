@@ -85,6 +85,18 @@ describe("qwen loop", () => {
     expect(toolMessages[1]).toBe('Tool error (unknown_tool): There is no tool called "no_such_tool".');
   });
 
+  it("qwen loop: a tool call with arguments that are not JSON is refused, not run with the tool's defaults", async () => {
+    const { run, ollama } = setup(
+      [{ toolCalls: [{ name: "dummy_list_notes", arguments: {}, unparsed: "{filter: milk" }] }, { content: "Sorry." }],
+      [{ id: 1, text: "buy milk" }],
+    );
+    await run("which notes mention milk?");
+    const toolMessages = ollama.requests[1]?.messages.filter((m) => m.role === "tool").map((m) => m.content) ?? [];
+    expect(toolMessages).toHaveLength(1);
+    expect(toolMessages[0]).toMatch(/^Tool error \(invalid_input\): .*not valid JSON/);
+    expect(toolMessages[0]).not.toContain("buy milk");
+  });
+
   it(`qwen loop: stops after ${MAX_TOOL_CALLS} tool rounds and asks for a final answer without tools`, async () => {
     const forever: ScriptedReply = { toolCalls: [{ name: "dummy_list_notes", arguments: {} }] };
     const { run, ollama, gateway } = setup([...Array<ScriptedReply>(MAX_TOOL_CALLS).fill(forever), { content: "Best I can do." }]);

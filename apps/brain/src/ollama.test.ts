@@ -106,6 +106,17 @@ describe("ollama client", () => {
     expect(result.toolCalls).toEqual([{ name: "t_x", arguments: { text: "a" } }]);
   });
 
+  it("ollama client: tool arguments that are not JSON are kept as unparsed text, not turned into an empty call", async () => {
+    const client = createOllamaClient({
+      host: "http://ollama.test",
+      fetch: ollamaHttp(() => ({
+        chunks: [line({ message: { tool_calls: [{ function: { name: "t_x", arguments: "{query: from:kemal" } }] }, done: true })],
+      })),
+    });
+    const result = await client.chat({ model: "m", messages: [], think: false });
+    expect(result.toolCalls).toEqual([{ name: "t_x", arguments: {}, unparsed: "{query: from:kemal" }]);
+  });
+
   it("ollama client: an error status becomes an OllamaError with the server's message", async () => {
     const client = createOllamaClient({
       host: "http://ollama.test",
