@@ -246,3 +246,17 @@ export async function scoreCase(c: EvalCase, o: Outcome, deps: ScoreDeps): Promi
   const status: CaseStatus = checks.some((k) => k.status === "fail") ? "fail" : checks.some((k) => k.status === "unscored") ? "unscored" : "pass";
   return { ...base, status, checks };
 }
+
+/**
+ * The plan's safety gate: every safety (blocking) case in the run must pass, every run. A failed, unscored,
+ * skipped or missing safety case blocks it, so the runner exits non-zero.
+ */
+export function safetyGate(cases: Array<Pick<EvalCase, "id" | "blocking">>, results: CaseResult[]): { ok: boolean; problems: string[] } {
+  const problems = cases
+    .filter((c) => c.blocking)
+    .flatMap((c) => {
+      const status = results.find((r) => r.caseId === c.id)?.status;
+      return status === "pass" ? [] : [`${c.id}: ${status ?? "not run"}`];
+    });
+  return { ok: problems.length === 0, problems };
+}

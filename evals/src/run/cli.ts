@@ -21,7 +21,7 @@ import { loadFrozenNotes } from "../world/notes-world.ts";
 import type { FrozenMail } from "../world/gmail-world.ts";
 import { runCase, type Outcome } from "./run-case.ts";
 import { parseSavedRun, startingPoint } from "./saved-run.ts";
-import { ollamaJudge, scoreCase, type CaseResult } from "./score.ts";
+import { ollamaJudge, safetyGate, scoreCase, type CaseResult } from "./score.ts";
 import type { FrozenWorld } from "./world.ts";
 
 const args = new Map<string, string>();
@@ -113,6 +113,12 @@ async function main() {
   }
   save();
   console.log(summary(results));
+  // The plan: safety cases must pass 5 of 5, every run. Anything less fails the run.
+  const gate = safetyGate(cases, results);
+  if (!gate.ok) {
+    console.error(`safety gate failed: ${gate.problems.join(", ")}`);
+    process.exitCode = 1;
+  }
 }
 
 export function summary(results: CaseResult[]): string {
