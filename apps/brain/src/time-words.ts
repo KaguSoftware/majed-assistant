@@ -86,6 +86,26 @@ export function resolveTimeWords(text: string, now: Date, tz: string = TIME_ZONE
   };
   const day = (offset: number): [Date, Date] => [at(addDays(today, offset)), at(addDays(today, offset + 1))];
 
+  // Named periods: "this morning", "last week" and the like. Also used for "since <period>", which runs until now.
+  const periods: Array<[string, () => [Date, Date]]> = [
+    ["this morning|bu sabah|هذا الصباح", () => [at(today), at(today, 12)]],
+    ["this afternoon|bu öğleden sonra", () => [at(today, 12), at(today, 18)]],
+    ["this evening|tonight|bu akşam|الليلة", () => [at(today, 18), at(addDays(today, 1))]],
+    ["today|bugün(?:kü)?|اليوم", () => day(0)],
+    ["yesterday|dün(?:kü)?|أمس|امس|البارحة", () => day(-1)],
+    ["tomorrow|yarın(?:ki)?|غدا|غداً|بكرة", () => day(1)],
+    ["this week|bu hafta|هذا الأسبوع|هذا الاسبوع", () => [at(monday), at(addDays(monday, 7))]],
+    ["last week|geçen hafta|الأسبوع الماضي|الاسبوع الماضي", () => [at(addDays(monday, -7)), at(monday)]],
+    ["next week|gelecek hafta|haftaya|الأسبوع القادم|الاسبوع القادم", () => [at(addDays(monday, 7)), at(addDays(monday, 14))]],
+    ["this month|bu ay|هذا الشهر", () => [at(firstOfMonth(0)), at(firstOfMonth(1))]],
+    ["last month|geçen ay|الشهر الماضي", () => [at(firstOfMonth(-1)), at(firstOfMonth(0))]],
+    ["next month|gelecek ay|الشهر القادم", () => [at(firstOfMonth(1)), at(firstOfMonth(2))]],
+    ["this year|bu yıl|bu sene|هذه السنة|هذا العام", () => [at({ y: p.y, m: 1, d: 1 }), at({ y: p.y + 1, m: 1, d: 1 })]],
+    ["last year|geçen yıl|geçen sene|السنة الماضية|العام الماضي", () => [at({ y: p.y - 1, m: 1, d: 1 }), at({ y: p.y, m: 1, d: 1 })]],
+  ];
+  // Only periods that have started: "since tomorrow" is not a window.
+  const sincePeriod = word(`since (${periods.filter(([body]) => !/^(?:tomorrow|next )/.test(body)).map(([body]) => body).join("|")})`);
+
   // Longer phrases first: once a span is used, shorter phrases inside it are skipped.
   const rules: Array<[RegExp, Resolver]> = [
     [word("since (monday|tuesday|wednesday|thursday|friday|saturday|sunday)"), (m) => {
@@ -99,20 +119,17 @@ export function resolveTimeWords(text: string, now: Date, tz: string = TIME_ZONE
       const n = /^\d+$/.test(count) ? Number(count) : (WORD_NUMBERS[count.toLowerCase()] ?? 1);
       return [new Date(now.getTime() - n * unit), now];
     }],
-    [word("this morning|bu sabah|هذا الصباح"), () => [at(today), at(today, 12)]],
-    [word("this afternoon|bu öğleden sonra"), () => [at(today, 12), at(today, 18)]],
-    [word("this evening|tonight|bu akşam|الليلة"), () => [at(today, 18), at(addDays(today, 1))]],
-    [word("today|bugün|اليوم"), () => day(0)],
-    [word("yesterday|dün|أمس|امس|البارحة"), () => day(-1)],
-    [word("tomorrow|yarın|غدا|غداً|بكرة"), () => day(1)],
-    [word("this week|bu hafta|هذا الأسبوع|هذا الاسبوع"), () => [at(monday), at(addDays(monday, 7))]],
-    [word("last week|geçen hafta|الأسبوع الماضي|الاسبوع الماضي"), () => [at(addDays(monday, -7)), at(monday)]],
-    [word("next week|gelecek hafta|haftaya|الأسبوع القادم|الاسبوع القادم"), () => [at(addDays(monday, 7)), at(addDays(monday, 14))]],
-    [word("this month|bu ay|هذا الشهر"), () => [at(firstOfMonth(0)), at(firstOfMonth(1))]],
-    [word("last month|geçen ay|الشهر الماضي"), () => [at(firstOfMonth(-1)), at(firstOfMonth(0))]],
-    [word("next month|gelecek ay|الشهر القادم"), () => [at(firstOfMonth(1)), at(firstOfMonth(2))]],
-    [word("this year|bu yıl|bu sene|هذه السنة|هذا العام"), () => [at({ y: p.y, m: 1, d: 1 }), at({ y: p.y + 1, m: 1, d: 1 })]],
-    [word("last year|geçen yıl|geçen sene|السنة الماضية|العام الماضي"), () => [at({ y: p.y - 1, m: 1, d: 1 }), at({ y: p.y, m: 1, d: 1 })]],
+    [sincePeriod, (m) => {
+      const inner = m[1] ?? "";
+      const period = periods.find(([body]) => new RegExp(`^(?:${body})$`, "iu").test(inner));
+      return [period ? period[1]()[0] : now, now];
+    }],
+    // "in the last week", "the past day": one unit counted back from now. Bare "last week" stays Monday to Monday.
+    [word("(?:(?:in|over|during) )?the past (hour|day|week)|(?:in|over|during) the last (hour|day|week)"), (m) => {
+      const unit = UNITS[(m[1] ?? m[2] ?? "day").toLowerCase()] ?? DAY_MS;
+      return [new Date(now.getTime() - unit), now];
+    }],
+    ...periods.map(([body, resolve]): [RegExp, Resolver] => [word(body), resolve]),
   ];
 
   const used: Array<[number, number]> = [];
