@@ -197,7 +197,7 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
       role: caller.role,
       tools: brain.gateway.describeTools(caller).map((t) => ({ name: t.name, kind: t.kind })),
       claude: { allowed, runs, maxRuns, costUsd, maxUsd },
-      health: brain.health,
+      health: caller.role === "owner" ? brain.health : sharedHealth(brain, caller),
       pendingDrafts: caller.role === "owner" ? (await brain.gateway.listDrafts({ status: "pending" })).length : null,
     };
     return c.json(response);
@@ -224,4 +224,15 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
   });
 
   return app;
+}
+
+/**
+ * The health lines another admin may see: the brain's own, and those of packages with a tool they can use.
+ * Lines about Majed's private sources (mail, WhatsApp, Teams, his calendar) can name accounts and errors.
+ */
+function sharedHealth(brain: Brain, caller: Caller): Brain["health"] {
+  if (!brain.health) return null;
+  const usable = new Set(brain.gateway.describeTools(caller).map((t) => t.name));
+  const hidden = brain.packages.filter((pkg) => !pkg.tools.some((tool) => usable.has(tool.name))).map((pkg) => `${pkg.name}: `);
+  return { ...brain.health, checks: brain.health.checks.filter((check) => !hidden.some((prefix) => check.name.startsWith(prefix))) };
 }

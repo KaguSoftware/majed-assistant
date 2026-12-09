@@ -498,6 +498,22 @@ describe("brain api: status", () => {
     expect(admin.tools.map((tool) => tool.name)).toEqual(["dummy_list_notes", "dummy_add_note"]);
   });
 
+  it("status: another admin does not see the health lines of Majed's private sources, only the shared ones", async () => {
+    const t = testBrain();
+    t.brain.health = {
+      checkedAt: "2026-12-07T05:00:00.000Z",
+      checks: [
+        { name: "node", status: "ok", detail: "v24" },
+        { name: "mail: token (personal)", status: "fail", detail: "token expired for majed@example.com" },
+        { name: "dummy: notes", status: "ok", detail: "readable" },
+      ],
+    };
+    const admin = StatusResponseSchema.parse((await t.call("GET", "/v1/status", undefined, ADMIN_TOKEN)).json);
+    expect(admin.health?.checks.map((c) => c.name)).toEqual(["node", "dummy: notes"]);
+    const owner = StatusResponseSchema.parse((await t.call("GET", "/v1/status")).json);
+    expect(owner.health?.checks.map((c) => c.name)).toEqual(["node", "mail: token (personal)", "dummy: notes"]);
+  });
+
   it("api: an unknown route is a JSON 404", async () => {
     const t = testBrain();
     const missing = await t.call("GET", "/v1/nope");
