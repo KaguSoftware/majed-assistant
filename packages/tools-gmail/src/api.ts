@@ -43,6 +43,16 @@ const SentSchema = z.object({ id: z.string(), threadId: z.string() });
 
 export type Query = Record<string, string | number | string[]>;
 
+const RESET_CODES = new Set(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"]);
+
+/** A timeout or a dropped connection: the request may have reached Gmail before the answer was lost. */
+function mayHaveArrived(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "TimeoutError" || error.name === "AbortError") return true;
+  const code = (error.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && RESET_CODES.has(code);
+}
+
 export class GmailApi {
   private readonly tokens = new Map<AccountId, { token: string; expiresAt: number }>();
   private readonly profiles = new Map<AccountId, string>();
@@ -74,7 +84,7 @@ export class GmailApi {
     method: "GET" | "POST",
     path: string,
     schema: T,
-    options: { query?: Query; body?: unknown } = {},
+    options: { query?: Query; body?: unknown; sends?: boolean } = {},
   ): Promise<z.infer<T>> {
     const url = new URL(`${GMAIL_BASE}${path}`);
     for (const [key, value] of Object.entries(options.query ?? {})) {
@@ -97,6 +107,11 @@ export class GmailApi {
       if (response.status === 401) response = await send(true);
     } catch (error) {
       if (error instanceof GmailAuthError) throw error;
+      if (options.sends && mayHaveArrived(error)) {
+        throw new GmailApiError(
+          `Gmail (${account}) did not answer, so the mail may or may not have been sent. Check your Sent folder before trying again.`,
+        );
+      }
       throw new GmailApiError(`Could not reach Gmail (${account}). Check the network.`);
     }
     const body: unknown = await response.json().catch(() => undefined);
@@ -129,6 +144,6 @@ export class GmailApi {
   }
 
   send(account: AccountId, raw: string, threadId: string) {
-    return this.request(account, "POST", "/messages/send", SentSchema, { body: { raw, threadId } });
+    return this.request(account, "POST", "/messages/send", SentSchema, { body: { raw, threadId }, sends: true });
   }
 }

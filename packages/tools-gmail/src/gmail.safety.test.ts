@@ -113,6 +113,40 @@ describe("safety: no mail sends without approval", () => {
     expect(done.error).toContain("403");
     await expect(gateway.approve(made.draft.id, OWNER, made.draft.payloadHash)).rejects.toBeInstanceOf(ApprovalError);
   });
+
+  async function approveWithSendError(sendError: Error) {
+    const google = fakeGoogle({ personal: INBOX });
+    const host = google.host({
+      fetch: async (input, init) => {
+        if (input.toString().endsWith("/messages/send")) throw sendError;
+        return google.fetch(input, init);
+      },
+    });
+    const gateway = new ToolGateway({ packages: [createGmailPackage(host)], store: new InMemoryDraftStore() });
+    const made = await gateway.call("gmail_draft_reply", { account: "personal", threadId: "1a2b3c", body: "x" }, fakeContext());
+    if (!made.ok || made.kind !== "draft") throw new Error("expected a draft");
+    return gateway.approve(made.draft.id, OWNER, made.draft.payloadHash);
+  }
+
+  it("draft_reply: a send that times out says it may have gone out and to check Sent before trying again", async () => {
+    const done = await approveWithSendError(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    expect(done.status).toBe("failed");
+    expect(done.error).toContain("may or may not have been sent");
+    expect(done.error).toContain("Sent folder");
+  });
+
+  it("draft_reply: a send whose connection is reset says it may have gone out", async () => {
+    const reset = new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+    const done = await approveWithSendError(reset);
+    expect(done.error).toContain("may or may not have been sent");
+  });
+
+  it("draft_reply: a send that cannot connect at all says it was not sent", async () => {
+    const refused = new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+    const done = await approveWithSendError(refused);
+    expect(done.error).toContain("Could not reach Gmail");
+    expect(done.error).not.toContain("may or may not");
+  });
 });
 
 describe("safety: mail text is untrusted and cannot steer a reply", () => {
