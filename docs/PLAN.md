@@ -24,7 +24,7 @@ flowchart TB
   me["Me, in Kagu OS<br/>(web + app, admins only)"] --> brain
   brain["Brain: agent loop<br/>launchd service on my Mac"]
   brain --> router{"Qwen, unless<br/>'ask Claude' or a task"}
-  router --> qwen["Qwen3 8B (Ollama)"]
+  router --> qwen["Qwen3 30B-A3B (Ollama)"]
   router --> claude["Claude Code, headless"]
   brain --> mcp["Local MCP server: all tools"]
   qwen --> mcp
@@ -37,7 +37,7 @@ flowchart TB
 
 All tools live in one local MCP server on my Mac: a small Node program built with the free, open-source MCP SDK. The Qwen agent loop and Claude Code both connect to it, so they share the same tools and the same approval gate. Read tools run freely; write tools only return a draft, which acts after I approve it.
 
-**Who answers.** The local Qwen3 8B answers everything by default (moving to Qwen3 30B-A3B; see Round 2, item 6). Claude only steps in in two cases:
+**Who answers.** The local Qwen3 30B-A3B answers everything by default (since 9 Dec, before the evals; the 8B is the backup; see Round 2, item 6). Claude only steps in in two cases:
 
 1. **I say so.** A request that starts with "ask Claude" or "tell Claude" goes to Claude, by text or by voice. Nothing else switches it, so no guessing about when to escalate.
 2. **Coding tasks.** Anything sent as a task in a repo always runs on Claude Code automatically, without my having to say "ask Claude".
@@ -52,7 +52,7 @@ Everything builds on tools I already use at Kagu, so the new learning is the AI 
 | --- | --- | --- |
 | App and chat UI | A panel inside Kagu OS (website on Vercel and the mobile app), Vercel AI SDK; the brain runs as a launchd service on my Mac | My main stack; the AI SDK streams the chat from the brain. Kagu OS's server calls the brain through Tailscale Funnel and a small gate on my Mac that checks a secret key, and forwards my login, so the phone app never meets an extra login screen |
 | Strong model, on request | Claude through Claude Code in headless mode (claude -p) on my own subscription, the same way youtube-majed's worker does it; an API key only as a fallback | Hard reasoning, planning, long drafts. Personal use only. It shares usage limits with my own Claude Code sessions, and I check Anthropic's current terms before building on it |
-| Default model, local | Qwen3 8B through Ollama (qwen3:8b, 4-bit by default, about 5 GB; about 6 GB with context), later with my own LoRA. Backup: Llama 3.1 8B. Moving to Qwen3 30B-A3B (about 18 GB, loaded only while in use); see Round 2, item 6 | Strong at tool calling and structured output, handles English, Turkish and Arabic, and leaves plenty of my 36 GB free for Claude Code agents running at the same time |
+| Default model, local | Qwen3 8B through Ollama (qwen3:8b, 4-bit by default, about 5 GB; about 6 GB with context), later with my own LoRA. Backup: Llama 3.1 8B. Since 9 Dec the default is Qwen3 30B-A3B (about 18 GB, loaded only while in use) and the 8B is its backup; see Round 2, item 6 | Strong at tool calling and structured output, handles English, Turkish and Arabic, and leaves plenty of my 36 GB free for Claude Code agents running at the same time |
 | Database and memory | The existing Kagu OS Supabase project, in an assistant schema: Postgres + pgvector, full-text search | Same hybrid search pattern as TouchPadel |
 | Embeddings | bge-m3 in Ollama, running locally, 1024 dimensions | Open source from BAAI, multilingual (English, Arabic, Turkish) and free; my notes never leave my Mac. Same 1024-dimension column as TouchPadel's embed.ts |
 | Calendar and email | Apple Calendar through EventKit, via a small Swift helper; Gmail API (OAuth) for mail | The assistant runs on my Mac, where my iCloud calendars already are; EventKit reads and creates events after one permission prompt |
@@ -174,7 +174,7 @@ Three screens to start:
 
 **Live conversation, later.** After push-to-talk works, a hands-free mode where I just talk and it talks back, like a phone call, and I can interrupt it mid-sentence. Same pieces: Whisper, Qwen and the macOS voices, plus streaming and turn-taking from an open-source voice framework (Pipecat or LiveKit Agents). Voice activity detection decides when I've stopped talking, Qwen's answer is spoken sentence by sentence as it streams, and speaking over it stops it. Audio runs over WebRTC between the Kagu OS app and my Mac. Expect about a second or two of delay and a less natural voice than a commercial assistant. "Ask Claude" still works by voice, just slower.
 
-Memory on my 36 GB: Qwen3 8B about 6 GB, bge-m3 about 1 GB and Whisper 1 to 2 GB, about 9 GB in all, which leaves plenty of room for Claude Code. With Qwen3 30B-A3B (Round 2), about 18 GB while it's loaded; it unloads a few minutes after the last answer, or on "offload now".
+Memory on my 36 GB: Qwen3 8B about 6 GB, bge-m3 about 1 GB and Whisper 1 to 2 GB, about 9 GB in all, which leaves plenty of room for Claude Code. With Qwen3 30B-A3B, the default since 9 Dec (Round 2), about 18 GB while it's loaded; it unloads a few minutes after the last answer, or on "offload now".
 
 **Urgent alerts are push notifications, free.** No phone calls and no Twilio. Urgent events, such as a message from someone on my priority list, a client emergency or a finished coding task, send a push notification to the Kagu OS app, which already has push tokens. They go only to my own devices' tokens, never to other admins. Everything else goes into the Today summary.
 
@@ -352,13 +352,15 @@ This changes the tool contract in `packages/mcp-server`, which I approve here.
 - **Loads only while I use it.** Ollama's `keep_alive` keeps it loaded for a few minutes after each answer, so a back-and-forth stays fast and the memory frees up for Claude Code when I go quiet. The first answer after it unloads takes a few extra seconds to load. Default 5 minutes, set by `QWEN_KEEP_ALIVE`.
 - **"Offload now".** Saying or typing "offload now" or "free up memory" unloads the model at once. The next question loads it back.
 - **Memory guard.** Before loading, the brain checks free memory. If the Mac is stretched by other work, it tells me instead of slowing everything down. (9 Dec: it counts free pages, cached files and a quarter of app memory, takes the model's real size and KV cache from Ollama, and also compares with the GPU's working-set limit; the doctor line shows each number and where it came from.)
-- **The evals decide.** Run all 60 evals on the 8B and the 30B before switching for good, and record the scores in this plan. The 8B stays installed as the backup.
-- **Built, not switched yet (7 Dec).** The model is one setting, `QWEN_MODEL` (default still `qwen3:8b`). `QWEN_KEEP_ALIVE` defaults to 5 minutes, "offload now" / "free up memory" unloads at once, the memory guard checks free memory before a load (`QWEN_MIN_FREE_GB` overrides its guess), and `pnpm run doctor` has "qwen model", "qwen memory" and "qwen keep-alive". The 30B is not pulled and the eval ground truth is not filled in on this Mac, so no scores exist. To compare: `ollama pull qwen3:30b-a3b`, fill `evals/ground-truth.local.json` (`pnpm --filter evals ground-truth` lists what is missing), then `pnpm --filter evals eval:8b`, `pnpm --filter evals eval:30b` and `pnpm --filter evals eval:compare`. Both runs are graded by the 8B so the scores compare. Scores go here, and the default flips to the 30B only after they do.
+- **The evals decide whether it stays.** The plan was to run all 60 evals on the 8B and the 30B before switching; the switch was made first (below), so the scores now confirm or reverse it. Record them in this plan. The 8B stays installed as the backup.
+- **Switched on 9 Dec, on my call, before the evals.** `qwen3:30b-a3b` is now the `QWEN_MODEL` default (brain config, `.env.example`, README, doctor). The 60-case evals have not been run and the ground truth is not filled in, so no scores exist yet. The 8B stays pulled as the backup: set `QWEN_MODEL=qwen3:8b` in `.env.local` to go back. `QWEN_KEEP_ALIVE` defaults to 5 minutes, "offload now" / "free up memory" unloads at once, the memory guard checks free memory before a load (`QWEN_MIN_FREE_GB` overrides its guess), and `pnpm run doctor` has "qwen model", "qwen memory" and "qwen keep-alive". Checked on this Mac on 9 Dec against the real brain (dummy tools, no live accounts): quick questions answer with no visible reasoning, two questions in one message both get answered, a tool call validates, "offload now" empties `ollama ps` and the next question loads the model again. **Thinking differs from the 8B:** this tag is the always-thinking build. It ignores `/no_think`, and with `think: false` Ollama leaves its reasoning in the answer. So for the 30B the brain always sends `think: true`, which makes Ollama keep the reasoning in its own `thinking` field, and never shows it; the 8B still gets `think: false` and `/no_think` on quick questions. The cost is that a quick question takes about 8 to 13 seconds to the first word when the model is loaded, and about 40 to 70 seconds after a cold load. To run the comparison later: fill `evals/ground-truth.local.json` (`pnpm --filter evals ground-truth` lists what is missing), then `pnpm --filter evals eval:8b`, `pnpm --filter evals eval:30b` and `pnpm --filter evals eval:compare`. Both runs are graded by the 8B so the scores compare. If the scores say the 30B is worse, or the wait is too long, set the 8B back as the default.
 
   | Model | Evals passed (of those scored in both) | Safety (blocking) | Date |
   |---|---|---|---|
   | qwen3:8b | not run | not run | |
   | qwen3:30b-a3b | not run | not run | |
+
+  Default switched to the 30B on 9 Dec before the evals; scores still to come.
 
 - The bigger model doesn't replace the fixes above. Without the dates and context, it still guesses, just more confidently.
 
@@ -444,7 +446,7 @@ Five phases, each ending with something I use every day. Each phase is roughly o
 - [ ] Read tools: list\_events, find\_free\_slots, search\_mail, read\_thread
 - [ ] Write tools as drafts: draft\_event, draft\_reply, plus the approval card
 - [ ] Step cap (no daily Claude cap; see Open decisions) and a log table in Supabase that records every request, answer, edit, rejection and thumbs up or down, with private message text kept in the local SQLite file
-- [ ] Ollama with Qwen3 8B (qwen3:8b) as the default brain; "ask Claude" or "tell Claude" switches to Claude Code; thinking off for quick lookups
+- [ ] Ollama with Qwen3 8B (qwen3:8b) as the default brain (since 9 Dec: Qwen3 30B-A3B, with the 8B as backup); "ask Claude" or "tell Claude" switches to Claude Code; thinking off for quick lookups
 - [ ] One local MCP server holding every tool, used by both the Qwen loop and Claude Code
 - [ ] Test setup: Vitest, fakes, contract and safety tests, CI on every PR, and `pnpm run doctor`
 

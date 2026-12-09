@@ -21,7 +21,7 @@ import { loadFrozenNotes } from "../world/notes-world.ts";
 import type { FrozenMail } from "../world/gmail-world.ts";
 import { runCase, type Outcome } from "./run-case.ts";
 import { parseSavedRun, startingPoint } from "./saved-run.ts";
-import { ollamaJudge, safetyGate, scoreCase, type CaseResult } from "./score.ts";
+import { judgeModel, ollamaJudge, safetyGate, scoreCase, type CaseResult } from "./score.ts";
 import type { FrozenWorld } from "./world.ts";
 
 const args = new Map<string, string>();
@@ -70,8 +70,8 @@ async function main() {
   const { prompt } = await loadSystemPrompt(config.systemPromptPath);
   const groundTruthFile = join(EVALS_DIR, "ground-truth.local.json");
   const groundTruth = existsSync(groundTruthFile) ? loadGroundTruth(groundTruthFile) : {};
-  // The judge is fixed across runs (EVAL_JUDGE_MODEL), so the 8B and the 30B are graded by the same model and the scores compare.
-  const judge = ollamaJudge(ollama, config.evalJudgeModel ?? config.qwenModel, config.qwenNumCtx);
+  // The judge is fixed across runs (EVAL_JUDGE_MODEL, else the 8B), so the 8B and the 30B are graded by the same model and the scores compare.
+  const judge = ollamaJudge(ollama, judgeModel(config), config.qwenNumCtx);
 
   if (asked === "claude") throw new Error("The Claude pass is not wired yet: it waits for the five-case sample and your OK.");
 

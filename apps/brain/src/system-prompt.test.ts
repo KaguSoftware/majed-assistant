@@ -28,3 +28,10 @@ describe("system prompt: WhatsApp", () => {
     expect(text).toMatch(/not sure who he means, ask him/i);
   });
 });
+
+describe("system prompt: which model", () => {
+  it("system prompt: names no model size, so the 30B is not told it is the 8B and the prompt stays right when QWEN_MODEL changes", () => {
+    expect(prompt).not.toMatch(/\b(?:8|30|235)B\b/i);
+    expect(prompt).toMatch(/You are the local Qwen model on his Mac\. You answer by default\./);
+  });
+});

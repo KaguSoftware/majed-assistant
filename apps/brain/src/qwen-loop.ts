@@ -38,6 +38,18 @@ export function ollamaTools(gateway: ToolGateway, caller: Caller): OllamaTool[] 
 export const NO_THINK = "/no_think";
 
 /**
+ * Whether `think: false` and /no_think work for this model. Checked live on 9 Dec 2026: qwen3:8b is the hybrid
+ * build and obeys both. The qwen3:30b-a3b tag (and the 235B) is the always-thinking build: its template opens
+ * <think> itself, /no_think is ignored, and with think:false the reasoning lands in the answer with a lone
+ * </think> after it. For those, the turn asks for think:true so Ollama puts the reasoning in its own
+ * `thinking` field, which the brain never shows. Instruct builds have no thinking and can be switched off.
+ */
+export function thinkingCanBeOff(model: string): boolean {
+  // The short tags qwen3:30b and qwen3:235b are the same weights as 30b-a3b and 235b-a22b on the Ollama registry.
+  return !/^qwen3:(?:30b(?:-a3b)?|235b(?:-a22b)?)(?=$|-)(?!.*-instruct)/.test(model);
+}
+
+/**
  * Passes streamed text on without any <think>...</think> block, even when a
  * tag is split across chunks, so reasoning is never shown or spoken.
  */
@@ -75,6 +87,8 @@ export function withoutThinkingStream(onDelta: (text: string) => void): (text: s
 export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult> {
   const tools = ollamaTools(input.gateway, input.ctx.caller);
 
+  const canSwitchOff = thinkingCanBeOff(input.model);
+  const think = input.think || !canSwitchOff;
   const messages: OllamaMessage[] = [
     { role: "system", content: input.systemPrompt },
     ...input.history.flatMap((turn): OllamaMessage[] => [
@@ -83,7 +97,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
     ]),
     // Qwen3's own switch. Ollama's `think: false` alone still lets it reason out loud in the answer,
     // which made "how are you?" take minutes.
-    { role: "user", content: input.think ? input.message : `${input.message}\n\n${NO_THINK}` },
+    { role: "user", content: think ? input.message : `${input.message}\n\n${NO_THINK}` },
   ];
   const onDelta = withoutThinkingStream(input.onDelta);
 
@@ -92,7 +106,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
       model: input.model,
       messages,
       ...(withTools ? { tools } : {}),
-      think: input.think,
+      think,
       numCtx: input.numCtx,
       signal: input.ctx.signal,
       onDelta,
