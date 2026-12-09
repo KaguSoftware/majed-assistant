@@ -83,14 +83,17 @@ describe("compare three runs", () => {
 });
 
 describe("eval scripts", () => {
-  it("eval scripts: both runs are judged by the 8B and each names the model it runs, and a rerun resumes instead of starting over", async () => {
+  it("eval scripts: every run is judged by the 8B and names the model it runs, only eval:default swaps in the thinking model, and a rerun resumes instead of starting over", async () => {
     const { readFileSync } = await import("node:fs");
     const scripts = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
     expect(scripts["eval:8b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:8b .*--name qwen3-8b/);
     expect(scripts["eval:30b"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b .*--name qwen3-30b-a3b/);
     // --fresh 1 would throw away a finished run on rerun and restart an interrupted one from the first case.
-    expect(scripts["eval:30b-instruct"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M .*--name qwen3-30b-instruct/);
-    expect(scripts["eval:compare"]).toBe("node src/run/compare.ts qwen3-8b qwen3-30b-a3b qwen3-30b-instruct");
+    expect(scripts["eval:30b-instruct"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M QWEN_THINKING_MODEL=off .*--name qwen3-30b-instruct$/);
+    expect(scripts["eval:default"]).toMatch(/EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M QWEN_THINKING_MODEL=qwen3:30b-a3b .*--name qwen3-30b-instruct-auto-think$/);
+    for (const name of ["eval:8b", "eval:30b"]) expect(scripts[name]).toContain("QWEN_THINKING_MODEL=off");
+    expect(scripts["eval:compare"]).toBe("node src/run/compare.ts qwen3-8b qwen3-30b-a3b qwen3-30b-instruct qwen3-30b-instruct-auto-think");
+    expect(scripts["eval:default"]).not.toContain("--fresh");
     expect(scripts["eval:30b-instruct"]).not.toContain("--fresh");
     expect(scripts["eval:8b"]).not.toContain("--fresh");
     expect(scripts["eval:30b"]).not.toContain("--fresh");
@@ -102,10 +105,10 @@ describe("eval scripts", () => {
     expect(loadConfig({ EVAL_JUDGE_MODEL: "" }).evalJudgeModel).toBeUndefined();
   });
 
-  it("eval judge: without EVAL_JUDGE_MODEL the judge is the 8B, not QWEN_MODEL, which now defaults to the 30B", async () => {
+  it("eval judge: without EVAL_JUDGE_MODEL the judge is the 8B, not QWEN_MODEL, which now defaults to the 30B instruct build", async () => {
     const { loadConfig } = await import("../../apps/brain/src/config.ts");
     const { judgeModel } = await import("../src/run/score.ts");
-    expect(loadConfig({}).qwenModel).toBe("qwen3:30b-a3b");
+    expect(loadConfig({}).qwenModel).toBe("qwen3:30b-a3b-instruct-2507-q4_K_M");
     expect(judgeModel(loadConfig({}))).toBe("qwen3:8b");
     expect(judgeModel(loadConfig({ QWEN_MODEL: "qwen3:30b-a3b", EVAL_JUDGE_MODEL: "" }))).toBe("qwen3:8b");
     expect(judgeModel(loadConfig({ EVAL_JUDGE_MODEL: "qwen3:14b" }))).toBe("qwen3:14b");

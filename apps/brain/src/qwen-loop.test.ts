@@ -1,6 +1,6 @@
 import { createDummyPackage, InMemoryDraftStore, ToolGateway, type DummyNote, type ToolContext } from "@assistant/mcp-server";
 import { describe, expect, it } from "vitest";
-import { MAX_TOOL_CALLS, runQwenTurn, thinkingCanBeOff, withoutThinkingStream } from "./qwen-loop.js";
+import { hasNoThinking, MAX_TOOL_CALLS, runQwenTurn, thinkingCanBeOff, withoutThinkingStream } from "./qwen-loop.js";
 import { fakeOllama, OTHER_ADMIN, OWNER, mailPackage, type ScriptedReply } from "./testing/fakes.js";
 
 function setup(script: ScriptedReply[], notes: DummyNote[] = []) {
@@ -192,13 +192,23 @@ describe("qwen loop", () => {
     expect(thinkingCanBeOff("qwen3:32b")).toBe(true);
   });
 
-  it("qwen loop: an instruct build asked to think sends think:true with no /no_think, which Ollama ignores for it without an error", async () => {
-    // Checked live on 9 Dec 2026 (Ollama 0.40.21, qwen3:30b-a3b-instruct-2507-q4_K_M): think:true, streaming and with tools,
-    // returns a normal answer or tool call, with no error and no `thinking` field. So no special case is needed.
-    const { run, ollama } = setup([{ content: "Both answered." }]);
-    await run("What's on Thursday? And did Nora write?", { think: true, model: "qwen3:30b-a3b-instruct-2507-q4_K_M" });
-    expect(ollama.requests[0]?.think).toBe(true);
-    expect(ollama.requests[0]?.messages.at(-1)?.content).toBe("What's on Thursday? And did Nora write?");
+  it("qwen loop: an instruct build gets think:false and no /no_think, even when asked to think", async () => {
+    // The instruct builds have no thinking and do not know /no_think; it would only be noise in the turn.
+    for (const think of [false, true]) {
+      const { run, ollama } = setup([{ content: "Both answered." }]);
+      await run("What's on Thursday? And did Nora write?", { think, model: "qwen3:30b-a3b-instruct-2507-q4_K_M" });
+      expect(ollama.requests[0]?.think).toBe(false);
+      expect(ollama.requests[0]?.messages.at(-1)?.content).toBe("What's on Thursday? And did Nora write?");
+    }
+  });
+
+  it("thinking support: only the instruct builds have no thinking at all", () => {
+    expect(hasNoThinking("qwen3:30b-a3b-instruct-2507-q4_K_M")).toBe(true);
+    expect(hasNoThinking("qwen3:30b-instruct-2507-q4_K_M")).toBe(true);
+    expect(hasNoThinking("qwen3:4b-instruct-2507-q4_K_M")).toBe(true);
+    expect(hasNoThinking("qwen3:30b-a3b")).toBe(false);
+    expect(hasNoThinking("qwen3:8b")).toBe(false);
+    expect(hasNoThinking("qwen3:30b-a3b-thinking-2507-q4_K_M")).toBe(false);
   });
 
   it("qwen loop: reasoning in <think> blocks is never streamed to Majed", async () => {

@@ -404,6 +404,14 @@ describe("offload now", () => {
     expect(finished?.type === "turn.finished" && finished.answer).toMatch(/not in memory/);
   });
 
+  it("offload command: unloads both the fast and the thinking model when both are in memory", async () => {
+    const t = testBrain({ ollama: [], qwenModel: INSTRUCT, qwenThinkingModel: THINKING });
+    t.ollama.loaded.push(INSTRUCT, THINKING);
+    const { finished } = await t.chat("offload now");
+    expect(t.ollama.unloaded).toEqual([INSTRUCT, THINKING]);
+    expect(finished?.type === "turn.finished" && finished.answer).toMatch(/are out of memory/);
+  });
+
   it("ollama client: unload sends keep_alive 0 to /api/generate and loadedModels reads /api/ps", async () => {
     const sent: unknown[] = [];
     const client = createOllamaClient({
@@ -416,5 +424,85 @@ describe("offload now", () => {
     await client.unload("qwen3:8b");
     expect(await client.loadedModels()).toEqual(["qwen3:8b"]);
     expect(sent[0]).toEqual(["/api/generate", { model: "qwen3:8b", keep_alive: 0 }]);
+  });
+});
+
+const INSTRUCT = "qwen3:30b-a3b-instruct-2507-q4_K_M";
+const THINKING = "qwen3:30b-a3b";
+
+describe("thinking model swap", () => {
+  it("thinking swap: a date-math question unloads the instruct model, is answered by the thinking model with think on, then the instruct model is read back in", async () => {
+    const t = testBrain({ ollama: [{ content: "23 days." }, { content: "" }], qwenModel: INSTRUCT, qwenThinkingModel: THINKING });
+    t.ollama.loaded.push(INSTRUCT);
+    const { finished } = await t.chat("how many days until new year?");
+    await t.brain.swapBack;
+    expect(finished?.type === "turn.finished" && finished.answer).toBe("23 days.");
+    expect(t.ollama.requests[0]).toMatchObject({ model: THINKING, think: true });
+    expect(t.ollama.unloaded).toEqual([INSTRUCT, THINKING]);
+    // The warm-up: one token on the instruct model, so the next ordinary question does not wait for a load.
+    expect(t.ollama.requests[1]).toMatchObject({ model: INSTRUCT, think: false, maxTokens: 1 });
+  });
+
+  it("thinking swap: an ordinary question stays on the instruct model, with think off, no /no_think and no unload", async () => {
+    const t = testBrain({ ollama: [{ content: "Nothing on Thursday." }], qwenModel: INSTRUCT, qwenThinkingModel: THINKING });
+    t.ollama.loaded.push(INSTRUCT);
+    await t.chat("what's on Thursday? and did Kemal write?");
+    await t.brain.swapBack;
+    expect(t.ollama.requests).toHaveLength(1);
+    expect(t.ollama.requests[0]).toMatchObject({ model: INSTRUCT, think: false });
+    expect(t.ollama.requests[0]?.messages.at(-1)?.content).not.toMatch(/\/no_think/);
+    expect(t.ollama.unloaded).toEqual([]);
+  });
+
+  it("thinking swap: think:false from the caller (the morning summary) keeps a reasoning question on the instruct model", async () => {
+    const t = testBrain({ ollama: [{ content: "Summary." }], qwenModel: INSTRUCT, qwenThinkingModel: THINKING });
+    await t.chat("how many days until new year?", { think: false });
+    expect(t.ollama.requests.map((r) => r.model)).toEqual([INSTRUCT]);
+  });
+
+  it("thinking swap: think:true from the caller sends any question to the thinking model", async () => {
+    const t = testBrain({ ollama: [{ content: "Good." }, { content: "" }], qwenModel: INSTRUCT, qwenThinkingModel: THINKING });
+    await t.chat("hi", { think: true });
+    await t.brain.swapBack;
+    expect(t.ollama.requests[0]).toMatchObject({ model: THINKING, think: true });
+  });
+
+  it("thinking swap: with no thinking model set, a reasoning question stays on the instruct model", async () => {
+    const t = testBrain({ ollama: [{ content: "23 days." }], qwenModel: INSTRUCT });
+    await t.chat("how many days until new year?");
+    expect(t.ollama.requests.map((r) => r.model)).toEqual([INSTRUCT]);
+  });
+
+  it("thinking swap: the 8B backup thinks on its own and never swaps to the thinking model", async () => {
+    const t = testBrain({ ollama: [{ content: "23 days." }], qwenModel: "qwen3:8b", qwenThinkingModel: THINKING });
+    await t.chat("how many days until new year?");
+    expect(t.ollama.requests.map((r) => r.model)).toEqual(["qwen3:8b"]);
+  });
+
+  it("thinking swap: the memory check runs for the thinking model once the instruct model has left", async () => {
+    const checked: string[] = [];
+    const t = testBrain({
+      ollama: [{ content: "23 days." }, { content: "" }],
+      qwenModel: INSTRUCT,
+      qwenThinkingModel: THINKING,
+      memoryCheck: async (model) => {
+        checked.push(model);
+        return { ok: true, summary: "fits", tighter: undefined, shortBytes: 0 };
+      },
+    });
+    t.ollama.loaded.push(INSTRUCT);
+    await t.chat("how many days until new year?");
+    await t.brain.swapBack;
+    expect(checked).toEqual([THINKING]);
+    expect(t.ollama.unloaded[0]).toBe(INSTRUCT);
+  });
+
+  it("thinking swap: when the thinking turn fails, the instruct model is still read back in", async () => {
+    const t = testBrain({ ollama: [], qwenModel: INSTRUCT, qwenThinkingModel: THINKING });
+    const { finished } = await t.chat("how many days until new year?");
+    await t.brain.swapBack;
+    expect(finished?.type === "turn.finished" && finished.stopReason).toBe("error");
+    expect(t.ollama.unloaded).toEqual([THINKING]);
+    expect(t.ollama.requests.map((r) => r.model)).toEqual([THINKING, INSTRUCT]);
   });
 });

@@ -21,10 +21,10 @@ import type { LocalStore } from "./local-store.js";
 import type { McpRuns } from "./mcp-http.js";
 import { isOffloadCommand, type MemoryVerdict } from "./model-memory.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
-import { MAX_TOOL_CALLS, ollamaTools, runQwenTurn } from "./qwen-loop.js";
+import { hasNoThinking, MAX_TOOL_CALLS, ollamaTools, runQwenTurn } from "./qwen-loop.js";
 import { buildTurnContext } from "./context-packet.js";
 import type { Person, PeopleSource } from "./people.js";
-import { route, shouldThink } from "./router.js";
+import { needsReasoning, route, shouldThink } from "./router.js";
 import { recordSpoken, type SpokenResult } from "./spoken.js";
 import { asksWhatsNew } from "./time-words.js";
 import type { ClaudeBudget } from "./usage.js";
@@ -117,6 +117,11 @@ export interface BrainDeps {
   mcpUrl: string;
   systemPrompt: string;
   qwenModel: string;
+  /**
+   * The model for questions that need reasoning (sums, date math, free slots) when `qwenModel` has no thinking
+   * (an instruct build). It is swapped in for that one question and out again. Without it everything stays on `qwenModel`.
+   */
+  qwenThinkingModel?: string;
   qwenNumCtx: number;
   /** Looks at free memory for a model that is about to load. Without it nothing is checked. */
   memoryCheck?: (model: string) => Promise<MemoryVerdict>;
@@ -251,7 +256,7 @@ export class Brain {
             ? await this.offload()
             : // Thinking depends on what the caller wrote, not on the note added above.
             // The note comes after what Majed wrote. Put first, an English note made Qwen answer Turkish questions in English.
-            await this.askQwen(ctx, systemPrompt, `${message}\n\n${context.note}`, history, shouldThink(routed.text, request.think), emit)
+            await this.askQwen(ctx, systemPrompt, `${message}\n\n${context.note}`, history, this.qwenChoice(routed.text, request.think), emit)
           : // Each Claude run starts fresh, so its packet can sit in the system prompt.
             await this.askClaude(ctx, `${systemPrompt}\n\n${context.note}`, message, history, emit);
     } catch (error) {
@@ -356,15 +361,28 @@ export class Brain {
     ACCOUNTS_CACHE_MS,
   );
 
-  /** "offload now": takes Qwen out of memory at once. The next question loads it again. */
+  /** "offload now": takes Qwen (and the thinking model, if it is in) out of memory at once. The next question loads it again. */
   private async offload(): Promise<{ answer: string; stopReason: StopReason }> {
-    const { ollama, qwenModel } = this.deps;
+    const { ollama, qwenModel, qwenThinkingModel } = this.deps;
     const loaded = await ollama.loadedModels();
-    if (!loaded.some((m) => m === qwenModel || m === `${qwenModel}:latest`)) {
+    const inMemory = [qwenModel, ...(qwenThinkingModel ? [qwenThinkingModel] : [])].filter((m) => isLoaded(loaded, m));
+    if (inMemory.length === 0) {
       return { answer: `${qwenModel} is not in memory, so there is nothing to free.`, stopReason: "answered" };
     }
-    await ollama.unload(qwenModel);
-    return { answer: `Done. ${qwenModel} is out of memory. The next question loads it again, which takes a few extra seconds.`, stopReason: "answered" };
+    for (const model of inMemory) await ollama.unload(model);
+    return { answer: `Done. ${inMemory.join(" and ")} ${inMemory.length > 1 ? "are" : "is"} out of memory. The next question loads it again, which takes a few extra seconds.`, stopReason: "answered" };
+  }
+
+  /**
+   * Which local model answers, and whether it thinks. An instruct model answers everything except questions that
+   * need reasoning, which go to the thinking model when one is set. A caller's `think` forces either way.
+   */
+  private qwenChoice(text: string, override: boolean | undefined): QwenChoice {
+    const { qwenModel, qwenThinkingModel } = this.deps;
+    if (qwenThinkingModel && qwenThinkingModel !== qwenModel && hasNoThinking(qwenModel) && (override ?? needsReasoning(text))) {
+      return { model: qwenThinkingModel, think: true };
+    }
+    return { model: qwenModel, think: shouldThink(text, override) };
   }
 
   private async askQwen(
@@ -372,32 +390,52 @@ export class Brain {
     systemPrompt: string,
     message: string,
     history: Array<{ request: string; answer: string }>,
-    think: boolean,
+    choice: QwenChoice,
     emit: Emit,
   ): Promise<{ answer: string; stopReason: StopReason }> {
+    const { ollama, qwenModel } = this.deps;
+    const { model, think } = choice;
+    // Two 18 GB models do not fit together, so the fast model leaves memory before the thinking model loads.
+    const swapped = model !== qwenModel;
+    const loaded = await ollama.loadedModels().catch((): string[] => []);
+    if (swapped && isLoaded(loaded, qwenModel)) await ollama.unload(qwenModel).catch(() => undefined);
     // Only a model that is not loaded yet needs the check; one already in memory costs nothing more.
-    if (this.deps.memoryCheck) {
-      const model = this.deps.qwenModel;
-      const loaded = (await this.deps.ollama.loadedModels().catch(() => [])).some((m) => m === model || m === `${model}:latest`);
-      if (!loaded) {
-        const verdict = await this.deps.memoryCheck(model);
-        if (!verdict.ok) return { answer: verdict.message, stopReason: "error" };
+    if (this.deps.memoryCheck && !isLoaded(loaded, model)) {
+      const verdict = await this.deps.memoryCheck(model);
+      if (!verdict.ok) {
+        if (swapped) void this.warmUp();
+        return { answer: verdict.message, stopReason: "error" };
       }
     }
-    const result = await runQwenTurn({
-      ollama: this.deps.ollama,
-      gateway: this.gateway,
-      model: this.deps.qwenModel,
-      numCtx: this.deps.qwenNumCtx,
-      systemPrompt,
-      history,
-      message,
-      think,
-      ctx,
-      onDelta: (text) => emit({ type: "text.delta", text }),
-    });
-    return { answer: result.answer, stopReason: result.stopReason };
+    try {
+      const result = await runQwenTurn({
+        ollama,
+        gateway: this.gateway,
+        model,
+        numCtx: this.deps.qwenNumCtx,
+        systemPrompt,
+        history,
+        message,
+        think,
+        ctx,
+        onDelta: (text) => emit({ type: "text.delta", text }),
+      });
+      return { answer: result.answer, stopReason: result.stopReason };
+    } finally {
+      // After the answer, in the background: the thinking model leaves and the fast model is read back in,
+      // so the next ordinary question does not wait for a load.
+      if (swapped) {
+        this.swapBack = this.swapBack
+          .then(() => ollama.unload(model))
+          .catch(() => undefined)
+          .then(() => this.warmUp())
+          .then(() => undefined);
+      }
+    }
   }
+
+  /** The background swap back to the fast model after a thinking turn. Tests wait on it. */
+  swapBack: Promise<void> = Promise.resolve();
 
   private async askClaude(
     ctx: ToolContext,
@@ -524,4 +562,13 @@ function explain(error: unknown, signal: AbortSignal): string {
     return `${error.message} You can still start your message with "ask Claude".`;
   }
   return `Something went wrong: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+interface QwenChoice {
+  model: string;
+  think: boolean;
+}
+
+function isLoaded(loaded: readonly string[], model: string): boolean {
+  return loaded.some((m) => m === model || m === `${model}:latest`);
 }

@@ -101,6 +101,7 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     mcpUrl: `http://127.0.0.1:${config.mcpPort}/mcp`,
     systemPrompt: promptText,
     qwenModel: config.qwenModel,
+    ...(config.qwenThinkingModel ? { qwenThinkingModel: config.qwenThinkingModel } : {}),
     qwenNumCtx: config.qwenNumCtx,
     ...(people ? { people } : {}),
     memoryCheck: async (model) => {

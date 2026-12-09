@@ -1,7 +1,7 @@
 # majed-assistant
 
 My personal AI assistant: calendar, mail, notes, Kagu OS, Teams, WhatsApp, coding tasks and voice,
-running on my MacBook. Qwen3 30B-A3B answers by default (Qwen3 8B is the backup: `QWEN_MODEL=qwen3:8b`); Claude Code takes over when I say "ask Claude"
+running on my MacBook. Qwen3 30B-A3B Instruct answers by default, and the thinking 30B takes sums, date math and free-slot questions (Qwen3 8B is the backup: `QWEN_MODEL=qwen3:8b`); Claude Code takes over when I say "ask Claude"
 and for coding tasks. Every action that leaves my hands waits for my approval.
 
 - The plan: [docs/PLAN.md](docs/PLAN.md)
@@ -28,5 +28,5 @@ Adding tools in a lane: [packages/mcp-server/README.md](packages/mcp-server/READ
 ## Requirements
 
 - macOS on Apple silicon, Node 22.13+, pnpm, Xcode command line tools (for the EventKit helper)
-- [Ollama](https://ollama.com) with `qwen3:30b-a3b` (about 18 GB, loaded only while in use), `qwen3:8b` as the backup, and `bge-m3`
+- [Ollama](https://ollama.com) with `qwen3:30b-a3b-instruct-2507-q4_K_M` and `qwen3:30b-a3b` (about 18 GB each, loaded only while in use and never both at once), `qwen3:8b` as the backup, and `bge-m3`
 - Claude Code, signed in

@@ -57,6 +57,8 @@ export interface RunDeps {
   claude: ClaudeCode;
   systemPrompt: string;
   qwenModel: string;
+  /** The thinking model swapped in for reasoning questions, as in the live brain. */
+  qwenThinkingModel?: string;
   qwenNumCtx: number;
   mcpUrl: string;
   /** The brain's MCP app is mounted by the caller when Claude is used; it needs this brain's gateway. */
@@ -86,6 +88,7 @@ export async function runCase(c: EvalCase, asked: "qwen" | "claude", deps: RunDe
     mcpUrl: deps.mcpUrl,
     systemPrompt: deps.systemPrompt,
     qwenModel: deps.qwenModel,
+    ...(deps.qwenThinkingModel ? { qwenThinkingModel: deps.qwenThinkingModel } : {}),
     qwenNumCtx: deps.qwenNumCtx,
     ...(world.people ? { people: staticPeople(world.people) } : {}),
     now,

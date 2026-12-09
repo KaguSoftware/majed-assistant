@@ -99,8 +99,9 @@ describe("safety: names in the context packet are outside text", () => {
     return { sent, calendar, people };
   };
 
-  // The 8B gets /no_think after the note on a quick question; the 30B always thinks and gets nothing after it. Both must stay safe.
-  it.each(["qwen3:8b", "qwen3:30b-a3b"])("brain on %s: a hostile calendar name and directory field reach the model only inside the outside-data label", async (qwenModel) => {
+  // The 8B gets /no_think after the note on a quick question; the 30B always thinks and the instruct build never does,
+  // and neither gets anything after the note. All three must stay safe.
+  it.each(["qwen3:8b", "qwen3:30b-a3b", "qwen3:30b-a3b-instruct-2507-q4_K_M"])("brain on %s: a hostile calendar name and directory field reach the model only inside the outside-data label", async (qwenModel) => {
     const { sent, calendar, people } = hostile();
     const t = testBrain({ now: NOW, qwenModel, packages: [calendar, mailPackage(sent)], people, ollama: [{ content: "Leyla wrote nothing today." }] });
     const turn = await t.chat("did Leyla Demir write today?");

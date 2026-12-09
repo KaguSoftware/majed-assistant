@@ -27,7 +27,16 @@ const EnvSchema = z.object({
   SYSTEM_PROMPT_PATH: optional(z.string().min(1)),
 
   OLLAMA_HOST: z.url().default("http://127.0.0.1:11434"),
-  QWEN_MODEL: z.string().min(1).default("qwen3:30b-a3b"),
+  /** The instruct build: no thinking, so most answers start in well under a second. */
+  QWEN_MODEL: z.string().min(1).default("qwen3:30b-a3b-instruct-2507-q4_K_M"),
+  /**
+   * The thinking build, swapped in only for questions that need reasoning (sums, date math, free slots) while
+   * QWEN_MODEL has no thinking. "off" (or empty) keeps everything on QWEN_MODEL.
+   */
+  QWEN_THINKING_MODEL: z
+    .string()
+    .default("qwen3:30b-a3b")
+    .transform((v) => (v.trim() === "" || v.trim().toLowerCase() === "off" ? undefined : v.trim())),
   /**
    * Qwen's context window in tokens. It has to hold the system prompt, every tool and the conversation:
    * when it is too small Ollama silently cuts the start of the prompt, and the model loses tools and re-reads everything each turn.
@@ -74,6 +83,7 @@ export interface Config {
   systemPromptPath: string;
   ollamaHost: string;
   qwenModel: string;
+  qwenThinkingModel: string | undefined;
   qwenNumCtx: number;
   qwenKeepAlive: string;
   qwenMinFreeGb: number | undefined;
@@ -106,6 +116,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     systemPromptPath: path.resolve(REPO_ROOT, e.SYSTEM_PROMPT_PATH ?? "prompts/system.md"),
     ollamaHost: e.OLLAMA_HOST.replace(/\/+$/, ""),
     qwenModel: e.QWEN_MODEL,
+    qwenThinkingModel: e.QWEN_THINKING_MODEL,
     qwenNumCtx: e.QWEN_NUM_CTX,
     qwenKeepAlive: e.QWEN_KEEP_ALIVE,
     qwenMinFreeGb: e.QWEN_MIN_FREE_GB,

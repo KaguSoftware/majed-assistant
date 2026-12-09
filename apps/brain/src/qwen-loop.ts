@@ -50,6 +50,15 @@ export function thinkingCanBeOff(model: string): boolean {
 }
 
 /**
+ * Whether the model has no thinking at all: the Qwen3 instruct builds (2507). They never reason before answering,
+ * do not know /no_think (it is only noise in the turn), and Ollama ignores `think` for them. Checked live on
+ * 9 Dec 2026 against qwen3:30b-a3b-instruct-2507-q4_K_M.
+ */
+export function hasNoThinking(model: string): boolean {
+  return /^qwen3:[^/]*-instruct/.test(model);
+}
+
+/**
  * Passes streamed text on without any <think>...</think> block, even when a
  * tag is split across chunks, so reasoning is never shown or spoken.
  */
@@ -87,8 +96,11 @@ export function withoutThinkingStream(onDelta: (text: string) => void): (text: s
 export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult> {
   const tools = ollamaTools(input.gateway, input.ctx.caller);
 
+  const noThinking = hasNoThinking(input.model);
   const canSwitchOff = thinkingCanBeOff(input.model);
-  const think = input.think || !canSwitchOff;
+  const think = !noThinking && (input.think || !canSwitchOff);
+  // An instruct build gets neither switch: think:false, and no /no_think it does not understand.
+  const turnText = think || noThinking ? input.message : `${input.message}\n\n${NO_THINK}`;
   const messages: OllamaMessage[] = [
     { role: "system", content: input.systemPrompt },
     ...input.history.flatMap((turn): OllamaMessage[] => [
@@ -97,7 +109,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
     ]),
     // Qwen3's own switch. Ollama's `think: false` alone still lets it reason out loud in the answer,
     // which made "how are you?" take minutes.
-    { role: "user", content: think ? input.message : `${input.message}\n\n${NO_THINK}` },
+    { role: "user", content: turnText },
   ];
   const onDelta = withoutThinkingStream(input.onDelta);
 

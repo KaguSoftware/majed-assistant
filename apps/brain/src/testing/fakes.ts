@@ -223,6 +223,8 @@ export interface TestBrainOptions {
   people?: BrainDeps["people"];
   /** The Qwen tag the brain runs, pulled in the fake Ollama too. Default qwen3:8b. */
   qwenModel?: string;
+  /** The thinking model swapped in for reasoning questions, pulled in the fake Ollama too. Default none. */
+  qwenThinkingModel?: string;
 }
 
 export function testBrain(options: TestBrainOptions = {}) {
@@ -240,7 +242,7 @@ export function testBrain(options: TestBrainOptions = {}) {
   const cloud = new CloudLog(store, sink, now);
   const mcpRuns = new McpRuns();
   const qwenModel = options.qwenModel ?? "qwen3:8b";
-  const ollama = fakeOllama(options.ollama ?? [], [qwenModel]);
+  const ollama = fakeOllama(options.ollama ?? [], [qwenModel, ...(options.qwenThinkingModel ? [options.qwenThinkingModel] : [])]);
   let mcpApp: Hono | undefined;
   const claude = fakeClaude(() => {
     if (!mcpApp) throw new Error("mcp app not ready");
@@ -258,6 +260,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     mcpUrl: "http://127.0.0.1:8788/mcp",
     systemPrompt: "You are a test assistant.",
     qwenModel,
+    ...(options.qwenThinkingModel ? { qwenThinkingModel: options.qwenThinkingModel } : {}),
     qwenNumCtx: 8192,
     ...(options.memoryCheck ? { memoryCheck: options.memoryCheck } : {}),
     ...(options.people ? { people: options.people } : {}),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countQuestions, route, shouldThink } from "./router.js";
+import { countQuestions, needsReasoning, route, shouldThink } from "./router.js";
 
 describe("router", () => {
   it("router: a plain message goes to Qwen", () => {
@@ -82,4 +82,48 @@ describe("router", () => {
     expect(countQuestions("Please, have a look at this, is it fine")).toBeLessThan(2);
     expect(shouldThink("Please, have a look at this, is it fine")).toBe(false);
   });
+
+  const reasoning = [
+    "What's 15% of 240?",
+    "what's 12 times 14",
+    "1200 + 340 + 95?",
+    "split 450 lira between 3 people",
+    "how many days until new year?",
+    "how long between 09:15 and 17:40",
+    "what day of the week is 3 March 2027?",
+    "I have meetings 09:00-10:30, 11:00-12:00 and 14:00-16:00. Where can I fit a 90 minute focus block between 9 and 18?",
+    "when am I free tomorrow for an hour?",
+    "find a time for a 2 hour meeting with Kemal this week",
+    "yılbaşına kaç gün kaldı",
+    "1200 TL'nin %18'i ne kadar",
+    "yarın ne zaman boşum",
+    "كم يوم بقي على رأس السنة",
+    "think hard about how to word this to Kemal",
+  ];
+  for (const message of reasoning) {
+    it(`reasoning: "${message}" needs the thinking model`, () => {
+      expect(needsReasoning(message)).toBe(true);
+    });
+  }
+
+  const quick = [
+    "what's on Thursday?",
+    "did Kemal write?",
+    "perşembe ne var ve Kemal yazdı mı",
+    "Draft a WhatsApp reply to Kemal saying I'll be 10 minutes late to our 3pm meeting.",
+    "move my 3pm to 4pm",
+    "what's on 2026-12-10?",
+    "what did I do on 10/12?",
+    "what's on 09:00-10:30 tomorrow",
+    "what day is it?",
+    "hi how are you",
+    "what did I write about the SmartFil budget?",
+    "summarise https://example.com/a+b?x=1%20y",
+    "I think Kemal is late, check WhatsApp",
+  ];
+  for (const message of quick) {
+    it(`reasoning: "${message}" stays on the fast model`, () => {
+      expect(needsReasoning(message)).toBe(false);
+    });
+  }
 });

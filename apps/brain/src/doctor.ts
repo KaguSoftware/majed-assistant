@@ -9,6 +9,7 @@ import { KAGUOS_REFRESH_TOKEN, type Secrets } from "./host.js";
 import type { OllamaClient } from "./ollama.js";
 import { createMemoryProbe, judgeMemory, modelMemoryGb, parseKeepAlive, type MemoryProbe } from "./model-memory.js";
 import { OllamaError } from "./ollama.js";
+import { hasNoThinking } from "./qwen-loop.js";
 
 const exec = promisify(execFile);
 
@@ -132,6 +133,22 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
             error instanceof OllamaError ? error.message : "could not read Ollama's model list",
             "install Ollama from ollama.com and start it",
           );
+        }
+      },
+    },
+    {
+      name: "qwen thinking model",
+      async run() {
+        const thinking = config.qwenThinkingModel;
+        if (!thinking) return skip("off: every question stays on QWEN_MODEL");
+        if (!hasNoThinking(config.qwenModel)) return skip(`not used: ${config.qwenModel} can think on its own`);
+        try {
+          const models = await deps.ollama.listModels();
+          return models.some((m) => m === thinking || m === `${thinking}:latest`)
+            ? ok(`${thinking} is pulled; it answers sums, date math and free-slot questions`)
+            : fail(`${thinking} is not pulled, so sums, date math and free-slot questions would fail`, `run: ollama pull ${thinking}, or set QWEN_THINKING_MODEL=off`);
+        } catch {
+          return skip("Ollama's model list could not be read; see the ollama line");
         }
       },
     },

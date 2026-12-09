@@ -12,7 +12,7 @@ import { parseSavedRun, type SavedRun } from "./saved-run.ts";
 function load(name: string): SavedRun {
   const file = join(EVALS_DIR, "local", "runs", `${name}.json`);
   if (!existsSync(file)) {
-    console.error(`No saved run called ${name}. Run it first (pnpm --filter evals eval:8b, eval:30b or eval:30b-instruct).`);
+    console.error(`No saved run called ${name}. Run it first (pnpm --filter evals eval:8b, eval:30b, eval:30b-instruct or eval:default).`);
     process.exit(1);
   }
   return parseSavedRun(readFileSync(file, "utf8"), file);

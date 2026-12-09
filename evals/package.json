@@ -7,10 +7,11 @@
     "typecheck": "tsc --noEmit",
     "template": "node src/make-template.ts",
     "ground-truth": "node src/check-ground-truth.ts",
-    "eval:8b": "EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:8b tsx src/run/cli.ts --model qwen --name qwen3-8b",
-    "eval:30b": "EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b tsx src/run/cli.ts --model qwen --name qwen3-30b-a3b",
-    "eval:30b-instruct": "EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M tsx src/run/cli.ts --model qwen --name qwen3-30b-instruct",
-    "eval:compare": "node src/run/compare.ts qwen3-8b qwen3-30b-a3b qwen3-30b-instruct"
+    "eval:8b": "EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:8b QWEN_THINKING_MODEL=off tsx src/run/cli.ts --model qwen --name qwen3-8b",
+    "eval:30b": "EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b QWEN_THINKING_MODEL=off tsx src/run/cli.ts --model qwen --name qwen3-30b-a3b",
+    "eval:30b-instruct": "EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M QWEN_THINKING_MODEL=off tsx src/run/cli.ts --model qwen --name qwen3-30b-instruct",
+    "eval:default": "EVAL_JUDGE_MODEL=qwen3:8b QWEN_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M QWEN_THINKING_MODEL=qwen3:30b-a3b tsx src/run/cli.ts --model qwen --name qwen3-30b-instruct-auto-think",
+    "eval:compare": "node src/run/compare.ts qwen3-8b qwen3-30b-a3b qwen3-30b-instruct qwen3-30b-instruct-auto-think"
   },
   "dependencies": {
     "zod": "^4.0.0"

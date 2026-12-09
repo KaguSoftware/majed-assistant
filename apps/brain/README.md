@@ -1,6 +1,6 @@
 # Brain
 
-The agent loop on Qwen3 30B-A3B through Ollama (Qwen3 8B as the backup: `QWEN_MODEL=qwen3:8b`), the "ask Claude" router, the headless Claude Code adapter, approvals and logs. Runs as a launchd service on Majed's Mac.
+The agent loop on Qwen3 30B-A3B Instruct through Ollama, with the thinking 30B swapped in for sums, date math and free-slot questions (`QWEN_THINKING_MODEL`; Qwen3 8B as the backup: `QWEN_MODEL=qwen3:8b`), the "ask Claude" router, the headless Claude Code adapter, approvals and logs. Runs as a launchd service on Majed's Mac.
 
 **Wave:** 0 · **Status:** API locked at version 1 on 2026-12-05.
 

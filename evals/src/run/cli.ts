@@ -102,6 +102,7 @@ async function main() {
       claude: noClaude,
       systemPrompt: prompt,
       qwenModel: config.qwenModel,
+      ...(config.qwenThinkingModel ? { qwenThinkingModel: config.qwenThinkingModel } : {}),
       qwenNumCtx: config.qwenNumCtx,
       mcpUrl: "http://127.0.0.1:1/mcp",
       limits: { maxRuns: 0, maxUsd: 0 },

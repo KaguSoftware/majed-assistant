@@ -44,7 +44,7 @@ async function check(overrides: Partial<DoctorDeps> = {}, env: Record<string, st
   const results = await runDoctor(
     coreChecks({
       config: config(env),
-      ollama: fakeOllama([], ["qwen3:30b-a3b", "qwen3:8b", "bge-m3:latest"]),
+      ollama: fakeOllama([], ["qwen3:30b-a3b-instruct-2507-q4_K_M", "qwen3:30b-a3b", "qwen3:8b", "bge-m3:latest"]),
       secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
       memory: fixedMemory(memoryInputs({ availableGb: 30, gpuGb: 28.1 })),
       run: async (_bin, args) => (args[0] === "--version" ? "2.1.328 (Claude Code)\n" : JSON.stringify({ loggedIn: true })),
@@ -68,13 +68,15 @@ describe("doctor", () => {
       ["local data", "ok"],
       ["system prompt", "ok"],
       ["ollama", "ok"],
+      ["qwen thinking model", "ok"],
       ["qwen memory", "ok"],
       ["qwen keep-alive", "ok"],
       ["claude code", "ok"],
       ["supabase", "skip"],
       ["kagu os session", "skip"],
     ]);
-    expect(r["ollama"]?.detail).toBe("running, qwen3:30b-a3b is pulled");
+    expect(r["ollama"]?.detail).toBe("running, qwen3:30b-a3b-instruct-2507-q4_K_M is pulled");
+    expect(r["qwen thinking model"]?.detail).toBe("qwen3:30b-a3b is pulled; it answers sums, date math and free-slot questions");
     expect(r["claude code"]?.detail).toBe("2.1.328 (Claude Code), signed in");
   });
 
@@ -170,7 +172,17 @@ describe("doctor", () => {
 
   it("doctor: Ollama running without the Qwen model says which model to pull", async () => {
     const r = await check({ ollama: fakeOllama([], ["llama3.1:8b"]) });
-    expect(r["ollama"]).toMatchObject({ status: "fail", detail: "running, but qwen3:30b-a3b is not pulled", fix: "run: ollama pull qwen3:30b-a3b" });
+    expect(r["ollama"]).toMatchObject({ status: "fail", detail: "running, but qwen3:30b-a3b-instruct-2507-q4_K_M is not pulled", fix: "run: ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M" });
+  });
+
+  it("doctor: the thinking model not pulled fails with the pull command or the way to turn it off", async () => {
+    const r = await check({ ollama: fakeOllama([], ["qwen3:30b-a3b-instruct-2507-q4_K_M"]) });
+    expect(r["qwen thinking model"]).toMatchObject({ status: "fail", fix: "run: ollama pull qwen3:30b-a3b, or set QWEN_THINKING_MODEL=off" });
+  });
+
+  it("doctor: the thinking model line is skipped when it is off or when QWEN_MODEL thinks on its own", async () => {
+    expect((await check({}, { QWEN_THINKING_MODEL: "off" }))["qwen thinking model"]).toMatchObject({ status: "skip", detail: "off: every question stays on QWEN_MODEL" });
+    expect((await check({}, { QWEN_MODEL: "qwen3:8b" }))["qwen thinking model"]).toMatchObject({ status: "skip", detail: "not used: qwen3:8b can think on its own" });
   });
 
   it("doctor: Claude Code signed out is a failure", async () => {
@@ -275,7 +287,8 @@ describe("config", () => {
       port: 8787,
       mcpPort: 8788,
       ollamaHost: "http://127.0.0.1:11434",
-      qwenModel: "qwen3:30b-a3b",
+      qwenModel: "qwen3:30b-a3b-instruct-2507-q4_K_M",
+      qwenThinkingModel: "qwen3:30b-a3b",
       enableDummyTools: false,
       localToken: undefined,
       supabase: undefined,
@@ -283,6 +296,12 @@ describe("config", () => {
     });
     expect(c.dataDir.endsWith("/data")).toBe(true);
     expect(c.systemPromptPath.endsWith("/prompts/system.md")).toBe(true);
+  });
+
+  it("config: QWEN_THINKING_MODEL=off or empty turns the thinking model off", () => {
+    expect(loadConfig({ QWEN_THINKING_MODEL: "off" }).qwenThinkingModel).toBeUndefined();
+    expect(loadConfig({ QWEN_THINKING_MODEL: "" }).qwenThinkingModel).toBeUndefined();
+    expect(loadConfig({ QWEN_THINKING_MODEL: "qwen3:30b-a3b-thinking-2507-q4_K_M" }).qwenThinkingModel).toBe("qwen3:30b-a3b-thinking-2507-q4_K_M");
   });
 
   it("config: empty values in .env count as not set", () => {
