@@ -70,7 +70,7 @@ export function createMemoryPackage(host: HostServices, deps: MemoryDeps = {}) {
     }),
     output: z.object({ results: z.array(ResultSchema), message: z.string().optional() }),
     async run(input) {
-      if (!store) throw new Error("Notes search is not set up: Kagu OS settings are missing. Run pnpm doctor.");
+      if (!store) throw new Error("Notes search is not set up: Kagu OS settings are missing. Run pnpm run doctor.");
       const [embedding] = await embedder.embed([input.query]);
       const hits = await store.search({
         query: input.query,

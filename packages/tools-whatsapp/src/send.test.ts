@@ -265,7 +265,7 @@ describe("whatsapp send doctor", () => {
     expect(w.steps.listening).toBe(true);
   });
 
-  it("send doctor: in pnpm doctor, the port line only reports who holds the port and never takes it", async () => {
+  it("send doctor: in pnpm run doctor, the port line only reports who holds the port and never takes it", async () => {
     const w = make({ role: "doctor", portOwner: async () => ({ pid: 777, brain: true }) });
     expect(await line(w, "whatsapp send port")).toMatchObject({ status: "ok", detail: expect.stringMatching(/the brain \(pid 777\)/) });
     expect(w.steps.listening).toBe(false);
@@ -277,7 +277,7 @@ describe("whatsapp send doctor", () => {
     expect(result?.detail).toMatch(/^WARNING: .*held by another program \(pid 4242\)/);
   });
 
-  it("send doctor: the port line is ok when the brain under launchd holds it (pnpm doctor while the brain runs)", async () => {
+  it("send doctor: the port line is ok when the brain under launchd holds it (pnpm run doctor while the brain runs)", async () => {
     const w = make({ role: "doctor", portOwner: async () => ({ pid: 777, brain: true }) });
     expect(await line(w, "whatsapp send port")).toMatchObject({ status: "ok", detail: expect.stringMatching(/the brain \(pid 777\)/) });
   });

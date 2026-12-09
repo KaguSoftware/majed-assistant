@@ -50,7 +50,7 @@ The repo list, at `<dataDir>/code-tasks/repos.json` (or `CODE_TASKS_REPOS_FILE`)
 }
 ```
 
-`gh` must be signed in (`gh auth login`). `pnpm doctor` checks Claude Code, `gh` and the repo list.
+`gh` must be signed in (`gh auth login`). `pnpm run doctor` checks Claude Code, `gh` and the repo list.
 
 | Env var | Default |
 | --- | --- |

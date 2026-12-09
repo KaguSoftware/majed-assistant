@@ -35,7 +35,7 @@ async function main(): Promise<void> {
 
   // Same Keychain service the brain reads from: "majed-assistant".
   await run("/usr/bin/security", ["add-generic-password", "-U", "-s", "majed-assistant", "-a", refreshTokenSecret(account.data), "-w", refreshToken]);
-  console.log(`Saved the ${account.data} sign-in (${email}) in the Keychain. Run pnpm doctor to check it.`);
+  console.log(`Saved the ${account.data} sign-in (${email}) in the Keychain. Run pnpm run doctor to check it.`);
 }
 
 main().catch((error: unknown) => {

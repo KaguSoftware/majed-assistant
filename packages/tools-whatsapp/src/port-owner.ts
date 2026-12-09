@@ -1,5 +1,5 @@
 /**
- * For `pnpm doctor`: who holds the send helper's port when this process does
+ * For `pnpm run doctor`: who holds the send helper's port when this process does
  * not, and whether that is the brain launchd started. The helper makes the same
  * decision for itself, in Swift, before it acts (helpers/whatsapp-send).
  * System tools are run by their absolute paths only.

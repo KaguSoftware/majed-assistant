@@ -37,7 +37,7 @@ export interface SendWorldOptions {
   holdExecute?: boolean;
   /** Who holds the helper's port when this package does not, for the doctor's port line. */
   portOwner?: () => Promise<PortOwner | undefined>;
-  /** "doctor": a copy that may never take the helper's port, as in `pnpm doctor`. Default "brain". */
+  /** "doctor": a copy that may never take the helper's port, as in `pnpm run doctor`. Default "brain". */
   role?: "brain" | "doctor";
 }
 

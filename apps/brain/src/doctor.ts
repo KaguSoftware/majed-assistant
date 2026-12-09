@@ -1,4 +1,4 @@
-/** `pnpm doctor`: each live dependency, one line each. */
+/** `pnpm run doctor`: each live dependency, one line each. */
 import { execFile } from "node:child_process";
 import { access, constants, mkdir } from "node:fs/promises";
 import { promisify } from "node:util";

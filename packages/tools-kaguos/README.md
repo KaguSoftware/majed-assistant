@@ -41,7 +41,7 @@ Off limits to every tool: `project_secrets`, `contracts`, `transactions`, `profi
 
 ## Config
 
-`KAGUOS_SUPABASE_URL` and `KAGUOS_SUPABASE_ANON_KEY` in `.env.local`, and a session from `pnpm run login`. `pnpm doctor` shows `kaguos: session`.
+`KAGUOS_SUPABASE_URL` and `KAGUOS_SUPABASE_ANON_KEY` in `.env.local`, and a session from `pnpm run login`. `pnpm run doctor` shows `kaguos: session`.
 
 ## Tests
 

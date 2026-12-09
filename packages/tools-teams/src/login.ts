@@ -150,6 +150,6 @@ export async function runLogin(deps: LoginDeps): Promise<CapabilityReport> {
     if (!result) continue;
     deps.print(`  ${CAPABILITY_LABEL[capability].padEnd(24)} ${result.status === "works" ? "works" : `blocked${result.code ? ` (${result.code})` : ""}`}`);
   }
-  deps.print("\nSaved the sign-in in the Keychain. Run pnpm doctor to check it.");
+  deps.print("\nSaved the sign-in in the Keychain. Run pnpm run doctor to check it.");
   return report;
 }

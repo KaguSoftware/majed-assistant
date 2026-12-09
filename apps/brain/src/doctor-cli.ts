@@ -1,4 +1,4 @@
-/** `pnpm doctor`: prints one line per dependency and exits 1 if any fails. */
+/** `pnpm run doctor`: prints one line per dependency and exits 1 if any fails. */
 import { composeDoctor } from "./compose.js";
 import { loadConfig } from "./config.js";
 import { formatDoctor } from "./doctor.js";

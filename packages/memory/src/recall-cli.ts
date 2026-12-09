@@ -17,7 +17,7 @@ const config = loadConfig();
 const host = createHost({ env: process.env, dataDir: config.dataDir, supabase: config.supabase });
 const store = storeFromHost(host);
 if (!store) {
-  console.error("Kagu OS settings are missing; see pnpm doctor.");
+  console.error("Kagu OS settings are missing; see pnpm run doctor.");
   process.exit(1);
 }
 const gtFile = join(REPO_ROOT, "evals", "ground-truth.local.json");

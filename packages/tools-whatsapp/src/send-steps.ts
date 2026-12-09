@@ -59,10 +59,10 @@ export interface SendSession {
 }
 
 export interface SendSteps {
-  /** Starts serving on 127.0.0.1. False when the port is taken, or when this copy may not listen (pnpm doctor). */
+  /** Starts serving on 127.0.0.1. False when the port is taken, or when this copy may not listen (pnpm run doctor). */
   listen(): Promise<boolean>;
   readonly listening: boolean;
-  /** Only the brain's own copy may take the port; any other copy (pnpm doctor) only reports who holds it. */
+  /** Only the brain's own copy may take the port; any other copy (pnpm run doctor) only reports who holds it. */
   readonly mayListen: boolean;
   readonly port: number | undefined;
   open(draftId: string, inputs: SendInputs): SendSession;
@@ -197,7 +197,7 @@ export function createSendSteps(options: { port?: number; now: () => Date; log: 
           server = s;
           const address = s.address();
           boundPort = typeof address === "object" && address ? address.port : undefined;
-          // Never keeps a process (pnpm doctor, a test) alive on its own.
+          // Never keeps a process (pnpm run doctor, a test) alive on its own.
           s.unref();
           resolve(true);
         });

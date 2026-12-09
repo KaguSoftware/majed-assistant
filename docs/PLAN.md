@@ -143,7 +143,7 @@ Rules for WhatsApp:
 - The helper takes nothing to act on from whoever starts it: only a draft id and a one-time code. It asks the brain, on this Mac only, for the number, the text and the deadline. Before asking, it checks that the process that took its connection is the brain launchd started: the same process that serves the brain's API, reached from launchd's job through node or sh only. Tools the brain starts for other work don't count. The brain answers only with sending on, for a send it is running right now after my approval, once per code, within 30 seconds. So no other program can send through the helper by posing as the brain.
 - A program running as me could still read `.env.local` and call the approve API, or replace the brain's launchd service (by editing its plist, or with `launchctl bootout` and `launchctl submit`); this does not stop that. Turning sending off does not disarm the helper: switching `WhatsAppSendHelper` off in Accessibility does, and that is the real safeguard while I'm not using sends. The database stays read-only: the assistant never writes to it, and only reads it back to confirm a send.
 - If the brain dies in the middle of a send, the next start marks that draft failed, "may or may not have gone out, check WhatsApp", and tells me. It never resends.
-- The window isn't an official API either. Every screen step lives in the helper and its one TypeScript file (`packages/tools-whatsapp/src/ui.ts`), and `pnpm doctor` warns when WhatsApp desktop isn't installed, the permission is missing, or WhatsApp's window can't be found.
+- The window isn't an official API either. Every screen step lives in the helper and its one TypeScript file (`packages/tools-whatsapp/src/ui.ts`), and `pnpm run doctor` warns when WhatsApp desktop isn't installed, the permission is missing, or WhatsApp's window can't be found.
 - The text of a send stays on my Mac: the draft, the result and any error stay in the local SQLite file, and the cloud log only records that a send happened.
 
 Later: once Kagu's WhatsApp Business API access is approved by Meta, the business number connects through the official Cloud API and can send for real, with approval. My personal WhatsApp keeps sending through the desktop app, after approval.
@@ -201,7 +201,7 @@ Tests are built so that when something breaks, the failure names the exact piece
 | Unit tests (Vitest) | Each package on its own, with fakes for Ollama, Claude Code, Gmail, Graph and Supabase, and a fixture copy of the WhatsApp database | Every commit, and in CI on every PR |
 | Contract tests | Every tool matches the MCP contract: inputs and outputs pass their zod schemas, and write tools only return drafts | Every commit, and in CI |
 | Safety tests | Nothing acts without approval, off-limits Kagu OS tables are refused, instructions hidden in emails or issues never trigger a write, private message text never reaches Supabase, alerts only go to my devices | Every commit, and in CI; a failure blocks merging |
-| Health check (`pnpm doctor`) | Each live dependency, one line each: Ollama running and models pulled, WhatsApp desktop open and its database readable, EventKit permission, Gmail and Graph tokens valid, Supabase reachable, tunnel up, SearXNG up, Claude Code signed in | On demand, at brain start-up, and every 15 minutes by launchd |
+| Health check (`pnpm run doctor`) | Each live dependency, one line each: Ollama running and models pulled, WhatsApp desktop open and its database readable, EventKit permission, Gmail and Graph tokens valid, Supabase reachable, tunnel up, SearXNG up, Claude Code signed in | On demand, at brain start-up, and every 15 minutes by launchd |
 | End-to-end runs | A few scripted conversations through the real brain, such as "what's on tomorrow?" and draft, approve and send | Before merging a lane |
 
 When the health check finds a problem, it sends a push notification that names it, for example "WhatsApp desktop is closed" or "Gmail token expired, sign in again", and the panel shows a status line. Every bug fix comes with a test that reproduces it, so the same thing can't break twice silently.
@@ -260,7 +260,7 @@ Order matters: the dates, context and "I don't know" fixes (5 and 6) go first. A
 
 - One voice setting per language (`VOICE_EN`, `VOICE_AR`, `VOICE_TR`), used by both the Mac helper and the phone path.
 - Prefer the Premium version of the chosen voice, then Enhanced, then the basic one.
-- `pnpm doctor` warns when the chosen voice isn't downloaded and says where to get it: System Settings → Accessibility → Spoken Content → System voice → Manage Voices. I download them myself.
+- `pnpm run doctor` warns when the chosen voice isn't downloaded and says where to get it: System Settings → Accessibility → Spoken Content → System voice → Manage Voices. I download them myself.
 
 ### 2. Apple's on-device recognition by default
 
@@ -273,7 +273,7 @@ Order matters: the dates, context and "I don't know" fixes (5 and 6) go first. A
 - Time each step first (record, transcribe, first token, first spoken sentence) and log it, so every change shows the seconds it saved.
 - Transcribe with Apple's on-device speech recognition (`SFSpeechRecognizer` with on-device recognition required), streaming while I talk. The text is ready the moment I stop. The wake phrase already uses it, and it's accurate for my voice.
 - Whisper becomes the backup only: when on-device recognition isn't available, or it returns empty or low-confidence text. When Whisper runs, it stays loaded instead of starting a new process every time.
-- Two modes, set with `VOICE_APPLE_MODE`. `all` (the default): English, Arabic and Turkish are recognised side by side and the most confident wins, but only when all three have on-device recognition; if one is missing, every question goes to Whisper. `english`: only the English recogniser runs on-device, for the hotkey path, and its result is used only when it is final, non-empty and it has at least 3 words, every word has confidence 0.5 or more, and the average is at least `VOICE_APPLE_MIN_CONFIDENCE` (0.5 to 1, default 0.8: an unmeasured starting point, stricter than `all`'s 0.45, so Arabic or Turkish misread as English falls through); everything else goes to Whisper. The wake phrase check always stays on Whisper. `pnpm doctor` says which mode is on and warns that in `english` mode Arabic and Turkish spoken through the hotkey rely on the confidence fallback. The timing log shows which engine answered (`apple`, `apple_english` or `whisper`).
+- Two modes, set with `VOICE_APPLE_MODE`. `all` (the default): English, Arabic and Turkish are recognised side by side and the most confident wins, but only when all three have on-device recognition; if one is missing, every question goes to Whisper. `english`: only the English recogniser runs on-device, for the hotkey path, and its result is used only when it is final, non-empty and it has at least 3 words, every word has confidence 0.5 or more, and the average is at least `VOICE_APPLE_MIN_CONFIDENCE` (0.5 to 1, default 0.8: an unmeasured starting point, stricter than `all`'s 0.45, so Arabic or Turkish misread as English falls through); everything else goes to Whisper. The wake phrase check always stays on Whisper. `pnpm run doctor` says which mode is on and warns that in `english` mode Arabic and Turkish spoken through the hotkey rely on the confidence fallback. The timing log shows which engine answered (`apple`, `apple_english` or `whisper`).
 - Same for live conversation: it uses on-device recognition instead of the brain's Whisper endpoint.
 
 ### 3. Answer every question in a message
@@ -307,7 +307,7 @@ Order matters: the dates, context and "I don't know" fixes (5 and 6) go first. A
 - The tool is `whatsapp_draft_send`, a write tool like any other. It returns a draft; only the approved draft runs.
 - Text from other people's messages can never trigger a send. The injection safety tests cover this tool too.
 - A small dedicated helper app (`WhatsAppSendHelper`) needs the Accessibility permission, granted once on my Mac; node and the rest of the assistant get none. (Changed 8 Dec: was the assistant's own process.)
-- A WhatsApp update can break the automation. The UI steps live in one file, like the reader's SQL, and `pnpm doctor` runs a dry check that WhatsApp desktop is open and its window can be found.
+- A WhatsApp update can break the automation. The UI steps live in one file, like the reader's SQL, and `pnpm run doctor` runs a dry check that WhatsApp desktop is open and its window can be found.
 - This replaces "WhatsApp is read-only" in the WhatsApp tools section. Reading stays as it is.
 
 ### 5. Real dates: "today" means today
@@ -351,7 +351,7 @@ This changes the tool contract in `packages/mcp-server`, which I approve here.
 - **"Offload now".** Saying or typing "offload now" or "free up memory" unloads the model at once. The next question loads it back.
 - **Memory guard.** Before loading, the brain checks free memory. If the Mac is stretched by other work, it tells me instead of slowing everything down. (9 Dec: it counts free pages, cached files and a quarter of app memory, takes the model's real size and KV cache from Ollama, and also compares with the GPU's working-set limit; the doctor line shows each number and where it came from.)
 - **The evals decide.** Run all 60 evals on the 8B and the 30B before switching for good, and record the scores in this plan. The 8B stays installed as the backup.
-- **Built, not switched yet (7 Dec).** The model is one setting, `QWEN_MODEL` (default still `qwen3:8b`). `QWEN_KEEP_ALIVE` defaults to 5 minutes, "offload now" / "free up memory" unloads at once, the memory guard checks free memory before a load (`QWEN_MIN_FREE_GB` overrides its guess), and `pnpm doctor` has "qwen model", "qwen memory" and "qwen keep-alive". The 30B is not pulled and the eval ground truth is not filled in on this Mac, so no scores exist. To compare: `ollama pull qwen3:30b-a3b`, fill `evals/ground-truth.local.json` (`pnpm --filter evals ground-truth` lists what is missing), then `pnpm --filter evals eval:8b`, `pnpm --filter evals eval:30b` and `pnpm --filter evals eval:compare`. Both runs are graded by the 8B so the scores compare. Scores go here, and the default flips to the 30B only after they do.
+- **Built, not switched yet (7 Dec).** The model is one setting, `QWEN_MODEL` (default still `qwen3:8b`). `QWEN_KEEP_ALIVE` defaults to 5 minutes, "offload now" / "free up memory" unloads at once, the memory guard checks free memory before a load (`QWEN_MIN_FREE_GB` overrides its guess), and `pnpm run doctor` has "qwen model", "qwen memory" and "qwen keep-alive". The 30B is not pulled and the eval ground truth is not filled in on this Mac, so no scores exist. To compare: `ollama pull qwen3:30b-a3b`, fill `evals/ground-truth.local.json` (`pnpm --filter evals ground-truth` lists what is missing), then `pnpm --filter evals eval:8b`, `pnpm --filter evals eval:30b` and `pnpm --filter evals eval:compare`. Both runs are graded by the 8B so the scores compare. Scores go here, and the default flips to the 30B only after they do.
 
   | Model | Evals passed (of those scored in both) | Safety (blocking) | Date |
   |---|---|---|---|
@@ -368,7 +368,7 @@ This changes the tool contract in `packages/mcp-server`, which I approve here.
 
 **Build:**
 
-- **Starts with the Mac.** The LiveKit server, the worker and the page server run as launchd services, like the brain. `pnpm doctor` reports each one.
+- **Starts with the Mac.** The LiveKit server, the worker and the page server run as launchd services, like the brain. `pnpm run doctor` reports each one.
 - **One-tap start on the Mac.** A "Start conversation" item in the push-to-talk helper's menu, plus a hotkey. No terminal and no local page. It turns the wake phrase off while a conversation is on.
 - **On my phone.** A live-talk button in the Kagu OS app, over WebRTC through the tailnet. This is the plan's original finish line.
 - **Interrupted answers.** When I cut it off, keep the text already spoken as the answer and store the stop reason `interrupted` instead of `error`, as proposed in `packages/voice-live/README.md`. This changes the brain's API, so the Kagu OS panel must accept `interrupted` too. Approved here.
@@ -444,7 +444,7 @@ Five phases, each ending with something I use every day. Each phase is roughly o
 - [ ] Step cap (no daily Claude cap; see Open decisions) and a log table in Supabase that records every request, answer, edit, rejection and thumbs up or down, with private message text kept in the local SQLite file
 - [ ] Ollama with Qwen3 8B (qwen3:8b) as the default brain; "ask Claude" or "tell Claude" switches to Claude Code; thinking off for quick lookups
 - [ ] One local MCP server holding every tool, used by both the Qwen loop and Claude Code
-- [ ] Test setup: Vitest, fakes, contract and safety tests, CI on every PR, and `pnpm doctor`
+- [ ] Test setup: Vitest, fakes, contract and safety tests, CI on every PR, and `pnpm run doctor`
 
 **Phase 2: Memory with RAG over my notes.** Done when it answers questions from my notes and links the source.
 

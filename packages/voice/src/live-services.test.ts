@@ -44,7 +44,7 @@ async function results(states: Record<string, string | "missing">, fetchImpl: ty
   return { out, calls };
 }
 
-describe("live conversation services in pnpm doctor", () => {
+describe("live conversation services in pnpm run doctor", () => {
   it("launchctl parsing: reads the top-level state and pid, not a nested block's state", () => {
     expect(parseLaunchctlPrint(RUNNING)).toEqual({ loaded: true, running: true, pid: 4242 });
     expect(parseLaunchctlPrint(STOPPED)).toEqual({ loaded: true, running: false, lastExitCode: "1" });

@@ -27,7 +27,7 @@ export async function loadSystemPrompt(path: string): Promise<{ prompt: string; 
   try {
     base = (await readFile(path, "utf8")).trim();
   } catch {
-    // No prompt file yet: fall back to the built-in one. `pnpm doctor` reports it.
+    // No prompt file yet: fall back to the built-in one. `pnpm run doctor` reports it.
   }
   return { prompt: `${base || FALLBACK_PROMPT}\n\n${OPERATING_RULES}`, fromFile: base.length > 0 };
 }

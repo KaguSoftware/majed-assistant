@@ -54,7 +54,7 @@ Each lane works only inside its own package plus the shared contract in
 - Safety tests are mandatory and block merging: no action without approval, off-limits Kagu OS tables refused, injected instructions never trigger a write, private message text never reaches Supabase, alerts only go to my devices.
 - Test names say exactly what broke, for example "whatsapp reader: returns unread chats from fixture db".
 - Every bug fix starts with a failing test that reproduces it.
-- A lane is not done until its tests pass and `pnpm doctor` shows its dependency as OK.
+- A lane is not done until its tests pass and `pnpm run doctor` shows its dependency as OK.
 - Run `pnpm test` before every commit; CI runs it on every pull request.
 
 ## Process

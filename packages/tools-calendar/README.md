@@ -16,7 +16,7 @@ Read Majed's Apple Calendar (every iCloud calendar) and draft new events, throug
 
 ## Setup
 
-Build the helper and allow calendar access once (see `helpers/eventkit/README.md`), then check `pnpm doctor` for the `calendar: eventkit` line.
+Build the helper and allow calendar access once (see `helpers/eventkit/README.md`), then check `pnpm run doctor` for the `calendar: eventkit` line.
 
 The time zone is the Mac's. Set `ASSISTANT_TIMEZONE` (an IANA name such as `Asia/Beirut`) to override it. `EVENTKIT_HELPER_PATH` points at a different helper app or binary.
 

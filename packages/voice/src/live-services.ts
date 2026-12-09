@@ -4,13 +4,13 @@ import type { Run } from "./run.js";
 /**
  * The three launchd services live conversation needs, started at login like the
  * brain. The plist files and the install script live in packages/voice-live;
- * the names and ports are here so `pnpm doctor` (which loads this package) can
+ * the names and ports are here so `pnpm run doctor` (which loads this package) can
  * check them without loading LiveKit into the brain.
  */
 export interface LiveService {
   /** The launchd label, also the plist's file name without ".plist". */
   readonly label: string;
-  /** How `pnpm doctor` names it. */
+  /** How `pnpm run doctor` names it. */
   readonly name: string;
   /** What it does, for the doctor line. */
   readonly role: string;

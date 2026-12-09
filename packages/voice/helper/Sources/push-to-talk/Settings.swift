@@ -768,7 +768,7 @@ func runSelfTest() -> Bool {
     check("live start: a running wake phrase is stopped", neverConnected.start(now: t0, wakeRunning: true) == [.stopWake])
     check("live timeout: no state from the page for 20 seconds ends it", neverConnected.tick(now: t0.addingTimeInterval(19)) == [] && neverConnected.tick(now: t0.addingTimeInterval(20)) == [.stopConversation])
     let timedOut = neverConnected.ended(problem: nil)
-    check("live timeout: shown as a problem that says to run pnpm doctor, and the wake phrase comes back", timedOut?.problem == true && timedOut?.message?.contains("pnpm doctor") == true && timedOut?.restartWake == true)
+    check("live timeout: shown as a problem that says to run pnpm run doctor, and the wake phrase comes back", timedOut?.problem == true && timedOut?.message?.contains("pnpm run doctor") == true && timedOut?.restartWake == true)
     var idle = liveStarted()
     idle.state(.thinking, now: t0.addingTimeInterval(60))
     idle.state(.speaking, now: t0.addingTimeInterval(70))

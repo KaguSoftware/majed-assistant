@@ -245,7 +245,7 @@ export async function installServices(options: InstallOptions): Promise<{ writte
     log("an install would then run:");
     for (const args of commands) log(`  ${args.join(" ")}`);
   } else {
-    log(`installed ${LIVE_SERVICES.length} services in ${agentsDir}; check them with: pnpm doctor`);
+    log(`installed ${LIVE_SERVICES.length} services in ${agentsDir}; check them with: pnpm run doctor`);
   }
   return { written, commands };
 }

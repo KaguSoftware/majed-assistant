@@ -99,13 +99,13 @@ async function temp() {
 }
 
 describe("launchd services", () => {
-  it("plists: there is one template for each service pnpm doctor checks, named after its label", async () => {
+  it("plists: there is one template for each service pnpm run doctor checks, named after its label", async () => {
     const files = (await readdir(TEMPLATE_DIR)).filter((f) => f.endsWith(".plist")).sort();
     expect(files).toEqual(LIVE_SERVICES.map((s) => `${s.label}.plist`).sort());
     expect([...INSTALL_ORDER].sort()).toEqual(LIVE_SERVICES.map((s) => s.label).sort());
   });
 
-  it("plists: each fills in to a valid plist that starts at login, restarts, and logs where pnpm doctor says", async () => {
+  it("plists: each fills in to a valid plist that starts at login, restarts, and logs where pnpm run doctor says", async () => {
     for (const service of LIVE_SERVICES) {
       const plist = await plistJson(renderPlist(await template(service.label), VALUES));
       expect(plist.Label).toBe(service.label);
@@ -278,7 +278,7 @@ describe("launchd services", () => {
     for (const file of await readdir(agents)) expect(await readFile(join(agents, file), "utf8")).not.toMatch(new RegExp(`${secret}|APIreal`));
   });
 
-  it("worker: one warm process, no CPU load limit, health check on 127.0.0.1 where pnpm doctor looks", () => {
+  it("worker: one warm process, no CPU load limit, health check on 127.0.0.1 where pnpm run doctor looks", () => {
     expect(SERVER_SETTINGS).toEqual({ host: "127.0.0.1", port: WORKER_HEALTH_PORT, numIdleProcesses: 1, loadThreshold: Number.POSITIVE_INFINITY });
     expect(LIVE_SERVICES.find((s) => s.label.endsWith("worker"))?.probe).toBe(`http://127.0.0.1:${WORKER_HEALTH_PORT}/`);
   });

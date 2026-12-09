@@ -22,7 +22,7 @@ export type Person = z.infer<typeof PersonSchema>;
 
 export interface PeopleSource {
   list(): Promise<Person[]>;
-  /** One line for `pnpm doctor`. */
+  /** One line for `pnpm run doctor`. */
   check(): Promise<DoctorResult>;
 }
 
@@ -109,7 +109,7 @@ export function parsePeople(rows: unknown): Person[] {
   });
 }
 
-/** The `pnpm doctor` line. Skipped when Kagu OS is not configured, since the directory lives there. */
+/** The `pnpm run doctor` line. Skipped when Kagu OS is not configured, since the directory lives there. */
 export function peopleCheck(source: PeopleSource | undefined): DoctorCheck {
   return {
     name: "people directory",

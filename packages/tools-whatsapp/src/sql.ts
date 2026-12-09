@@ -1,7 +1,7 @@
 /**
  * Every SQL statement this package runs against WhatsApp's database lives in
  * this file. The layout is not an official API: if a WhatsApp update changes
- * it, `pnpm doctor` fails on "whatsapp database" and the fix is here only.
+ * it, `pnpm run doctor` fails on "whatsapp database" and the fix is here only.
  *
  * Dates are Core Data seconds (since 2001-01-01). Nothing here writes.
  */

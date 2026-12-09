@@ -35,7 +35,7 @@ export const createToolPackage: ToolPackageFactory = (host) => {
   };
 };
 
-/** `pnpm doctor`: Majed's session works and reads a project, as himself. */
+/** `pnpm run doctor`: Majed's session works and reads a project, as himself. */
 async function checkSession(host: HostServices) {
   if (!host.env("KAGUOS_SUPABASE_URL") || !host.env("KAGUOS_SUPABASE_ANON_KEY")) {
     return { status: "fail" as const, detail: "Kagu OS is not configured", fix: "set KAGUOS_SUPABASE_URL and KAGUOS_SUPABASE_ANON_KEY" };

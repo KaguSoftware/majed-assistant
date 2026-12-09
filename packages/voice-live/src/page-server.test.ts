@@ -102,11 +102,11 @@ function runPage(options: { embedded?: boolean; agentJoins?: boolean; tokenStatu
 }
 
 describe("page server", () => {
-  it("page server: listens on the port the helper and pnpm doctor use", () => {
+  it("page server: listens on the port the helper and pnpm run doctor use", () => {
     expect(PAGE_HOST).toBe(`127.0.0.1:${PAGE_SERVER_PORT}`);
   });
 
-  it("page server: /health answers ok for pnpm doctor", async () => {
+  it("page server: /health answers ok for pnpm run doctor", async () => {
     expect(await get("/health")).toMatchObject({ status: 200, body: "ok" });
   });
 
@@ -145,7 +145,7 @@ describe("page server", () => {
     await page.settle();
     page.fireTimers();
     await page.settle();
-    expect(page.messages).toEqual([{ state: "connecting" }, { state: "listening" }, { state: "problem", detail: "The live voice worker did not join. Run pnpm doctor." }]);
+    expect(page.messages).toEqual([{ state: "connecting" }, { state: "listening" }, { state: "problem", detail: "The live voice worker did not join. Run pnpm run doctor." }]);
     expect(page.events).toEqual(["post:connecting", "post:listening", "post:problem", "disconnect"]);
   });
 
@@ -154,7 +154,7 @@ describe("page server", () => {
     await page.settle();
     page.room!.agentLeaves();
     await page.settle();
-    expect(page.messages.at(-1)).toEqual({ state: "problem", detail: "The assistant left the conversation. Run pnpm doctor if it keeps happening." });
+    expect(page.messages.at(-1)).toEqual({ state: "problem", detail: "The assistant left the conversation. Run pnpm run doctor if it keeps happening." });
     expect(page.events.at(-1)).toBe("disconnect");
   });
 
@@ -167,7 +167,7 @@ describe("page server", () => {
   it("page: if livekit-client.js did not load, it says so instead of hanging", async () => {
     const page = runPage({ clientLoaded: false });
     await page.settle();
-    expect(page.messages).toEqual([{ state: "problem", detail: "The live voice page could not load livekit-client.js. Run pnpm doctor." }]);
+    expect(page.messages).toEqual([{ state: "problem", detail: "The live voice page could not load livekit-client.js. Run pnpm run doctor." }]);
   });
 
   it("page: the helper's stopLive leaves the room, says ended, and leaves the button off so the panel cannot start another", async () => {

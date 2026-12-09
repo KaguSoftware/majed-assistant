@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { LIVEKIT_PORT, keychainSecret, liveKeyProblem, liveNetworkSettings, resolveLiveKeys, systemRun } from "@assistant/voice";
 
 export const LIVEKIT_UDP_PORT = 7882;
-/** The exit code for a refused start (EX_CONFIG). launchd retries every 10 s; the log and `pnpm doctor` say why. */
+/** The exit code for a refused start (EX_CONFIG). launchd retries every 10 s; the log and `pnpm run doctor` say why. */
 export const REFUSED_EXIT = 78;
 
 type Interfaces = NodeJS.Dict<Array<Pick<NetworkInterfaceInfo, "address" | "family">>>;

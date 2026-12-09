@@ -442,7 +442,7 @@ function sendDoctor(
       run: async () => {
         if (!ui) return noUi;
         if (!steps) return { status: "skip", detail: "No send-step endpoint in this copy of the assistant" };
-        // The brain takes the port again if it does not hold it (a failed start-up listen). pnpm doctor never does.
+        // The brain takes the port again if it does not hold it (a failed start-up listen). pnpm run doctor never does.
         if (!steps.listening && steps.mayListen) await steps.listen();
         if (steps.listening) return { status: "ok", detail: `This brain holds the send helper's port (127.0.0.1:${SEND_STEP_PORT})` };
         const owner = await portOwner().catch(() => undefined);
@@ -508,7 +508,7 @@ function sendDoctor(
 /** The brain's package: the only one with the real screen steps, so an approved send can go out. */
 export const createToolPackage: ToolPackageFactory = (host) => {
   const app = host.env("WHATSAPP_SEND_HELPER_PATH");
-  // Only the brain service itself sets this (apps/brain main.ts). pnpm doctor and anything else never take the port.
+  // Only the brain service itself sets this (apps/brain main.ts). pnpm run doctor and anything else never take the port.
   const isBrain = host.env(BRAIN_PROCESS_ENV) === "brain";
   const steps = createSendSteps({
     port: SEND_STEP_PORT,

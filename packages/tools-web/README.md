@@ -8,7 +8,7 @@
 
 ## Setup
 
-SearXNG on `SEARXNG_URL` (default `http://127.0.0.1:8888`), with `json` listed under `search.formats` in its `settings.yml`. `pnpm doctor` ("web: SearXNG") says which of the two is wrong.
+SearXNG on `SEARXNG_URL` (default `http://127.0.0.1:8888`), with `json` listed under `search.formats` in its `settings.yml`. `pnpm run doctor` ("web: SearXNG") says which of the two is wrong.
 
 ## web_fetch limits
 

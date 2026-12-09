@@ -1,6 +1,6 @@
 /**
  * Where live voice's LiveKit server can be reached, its key pair, and room
- * tokens. Shared by the brain's phone token route, `pnpm doctor`, and the
+ * tokens. Shared by the brain's phone token route, `pnpm run doctor`, and the
  * voice-live processes (the LiveKit launcher, the worker and the page server),
  * so every one of them applies the same rules.
  */

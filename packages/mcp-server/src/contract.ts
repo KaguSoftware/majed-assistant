@@ -298,7 +298,7 @@ export const DoctorResultSchema = z.object({
 });
 export type DoctorResult = z.infer<typeof DoctorResultSchema>;
 
-/** One line of `pnpm doctor`. */
+/** One line of `pnpm run doctor`. */
 export interface DoctorCheck {
   readonly name: string;
   run(): Promise<DoctorResult>;

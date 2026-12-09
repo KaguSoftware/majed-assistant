@@ -19,7 +19,7 @@ Ingest Apple Notes, course files and repo READMEs into overlapping chunks, embed
 2. `ollama pull bge-m3`
 3. In `.env.local`, optionally: `MEMORY_COURSE_DIRS` and `MEMORY_REPO_ROOTS` (colon-separated folders), `OLLAMA_HOST`.
 4. Install the nightly job: see `launchd/com.majed.assistant.memory-reindex.plist` (03:00 daily). Run it by hand with `pnpm --filter @assistant/memory run reindex`.
-5. `pnpm doctor` shows three lines for this package: bge-m3, the notes table, Apple Notes access.
+5. `pnpm run doctor` shows three lines for this package: bge-m3, the notes table, Apple Notes access.
 
 ## How it works
 

@@ -1,4 +1,4 @@
-/** Builds the brain from its config. Shared by the service and `pnpm doctor`. */
+/** Builds the brain from its config. Shared by the service and `pnpm run doctor`. */
 import path from "node:path";
 import { InMemoryDraftStore, ToolGateway, type HostServices, type ToolPackage } from "@assistant/mcp-server";
 import { anyOf, localTokenAuthenticator, supabaseAuthenticator, type Authenticator } from "./auth.js";

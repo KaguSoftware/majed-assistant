@@ -773,7 +773,7 @@ func value(after flag: String) -> String? {
 if arguments.contains("--self-test") { exit(runSelfTest() ? 0 : 1) }
 if arguments.contains("--demo") { runDemo() }
 if arguments.contains("--recognisers") {
-    // For `pnpm doctor`: one line per language, "ok" or "missing", on-device only. Needs no permission and no microphone.
+    // For `pnpm run doctor`: one line per language, "ok" or "missing", on-device only. Needs no permission and no microphone.
     let missing = missingOnDeviceLocales()
     for locale in dictationLocales { print("\(locale) \(missing.contains(locale) ? "missing" : "ok")") }
     let loaded = Settings.load()

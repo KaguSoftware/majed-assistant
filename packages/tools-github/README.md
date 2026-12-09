@@ -22,4 +22,4 @@
 
 In this order: the Keychain entry `github_token` (service `majed-assistant`), then `GITHUB_TOKEN`, then `gh auth token`. Best is a fine-grained, read-only token for KaguSoftware and my repos (Issues, Pull requests, Contents, Metadata: read). The `gh` token works too, but it can write; the tools still only send GET.
 
-`pnpm doctor` shows `github: token`.
+`pnpm run doctor` shows `github: token`.

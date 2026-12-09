@@ -64,7 +64,7 @@ export function createLiveTokenRoute(deps: LiveTokenDeps): PackageRoute {
           .fetch(service.probe, { signal: AbortSignal.timeout(2_000) })
           .then((r) => r.status === 200)
           .catch(() => false);
-        if (!ok) return error(503, "live_unavailable", `${service.role[0]!.toUpperCase()}${service.role.slice(1)} is not running on the Mac. Run pnpm doctor there.`);
+        if (!ok) return error(503, "live_unavailable", `${service.role[0]!.toUpperCase()}${service.role.slice(1)} is not running on the Mac. Run pnpm run doctor there.`);
       }
       const room = newRoomName();
       const minted = mintRoomToken(keys, room, deps.now());
@@ -74,7 +74,7 @@ export function createLiveTokenRoute(deps: LiveTokenDeps): PackageRoute {
   };
 }
 
-/** `pnpm doctor`'s "live: network" line: where LiveKit can be reached from, and whether that is set up safely. */
+/** `pnpm run doctor`'s "live: network" line: where LiveKit can be reached from, and whether that is set up safely. */
 export function createLiveNetworkCheck(deps: {
   env: (name: string) => string | undefined;
   secret: (name: string) => Promise<string | undefined>;

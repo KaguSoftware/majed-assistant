@@ -77,7 +77,7 @@ export class GithubClient {
     if (response.status === 404 && options.optional) return undefined;
     if (!response.ok) {
       const reason = GithubErrorBody.safeParse(body);
-      if (response.status === 401) throw new GithubError("GitHub refused the token. Check it with: pnpm doctor");
+      if (response.status === 401) throw new GithubError("GitHub refused the token. Check it with: pnpm run doctor");
       if (response.status === 403 || response.status === 429) {
         throw new GithubError(`GitHub said no (${response.status}): ${reason.success ? reason.data.message.slice(0, 200) : "rate limited"}.`);
       }

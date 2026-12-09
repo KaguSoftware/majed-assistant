@@ -180,7 +180,7 @@ describe("safety: the send helper's steps come only from the brain's in-progress
     expect(w.ask({ draftId: "draft-1", code, step: "open-chat", phase: "begin" })).toEqual(REFUSED);
   });
 
-  it("steps: a copy that may not listen (pnpm doctor) never binds the port, and says so", async () => {
+  it("steps: a copy that may not listen (pnpm run doctor) never binds the port, and says so", async () => {
     steps = createSendSteps({ port: 0, now: () => new Date(START), log: recordingLog(), mayListen: false });
     expect(await steps.listen()).toBe(false);
     expect(steps.listening).toBe(false);

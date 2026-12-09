@@ -37,7 +37,7 @@ Each data source sits behind a small interface in `src/sources.ts` and is chosen
    pnpm --filter @assistant/tools-teams run login
    ```
    Add `--channel-posts` to also ask for `ChannelMessage.Read.All` (the admin-approval outcome is recorded separately, then it signs in again without it). Add `--send` to allow approved drafts to post.
-4. `pnpm doctor` shows the app registration, the sign-in, and what the last sign-in found.
+4. `pnpm run doctor` shows the app registration, the sign-in, and what the last sign-in found.
 
 ## Course files in notes
 

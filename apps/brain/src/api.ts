@@ -166,7 +166,7 @@ export const StatusResponseSchema = z.object({
     costUsd: z.number(),
     maxUsd: z.number(),
   }),
-  /** The latest `pnpm doctor` run, for the panel's status line. Null before the first run. */
+  /** The latest `pnpm run doctor` run, for the panel's status line. Null before the first run. */
   health: z
     .object({
       checkedAt: z.iso.datetime(),

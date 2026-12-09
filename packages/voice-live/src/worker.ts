@@ -34,7 +34,7 @@ export const SESSION_OPTIONS = {
  * processes and refuse rooms when the Mac's CPU is over 70% busy, which it often
  * is while Claude Code runs; one person needs one warm process and no load limit.
  * The health check (200 while registered with the LiveKit server) is what
- * `pnpm doctor` reads, on 127.0.0.1 only.
+ * `pnpm run doctor` reads, on 127.0.0.1 only.
  */
 export const SERVER_SETTINGS = {
   host: "127.0.0.1",

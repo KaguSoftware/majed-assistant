@@ -71,7 +71,7 @@ export const PAGE = `<!doctype html>
   }
   async function startLive() {
     if (room) return;
-    if (typeof LivekitClient === "undefined") { await stopLive("The live voice page could not load livekit-client.js. Run pnpm doctor."); return; }
+    if (typeof LivekitClient === "undefined") { await stopLive("The live voice page could not load livekit-client.js. Run pnpm run doctor."); return; }
     const { Room, RoomEvent, Track } = LivekitClient;
     go.disabled = true; show("Connecting", "connecting");
     try {
@@ -83,7 +83,7 @@ export const PAGE = `<!doctype html>
       r.on(RoomEvent.TrackSubscribed, (track) => { if (track.kind === Track.Kind.Audio) document.body.appendChild(track.attach()); });
       r.on(RoomEvent.ParticipantConnected, () => clearTimeout(joinTimer));
       // The agent is the only other participant: if it leaves (the worker stopped), the conversation is over.
-      r.on(RoomEvent.ParticipantDisconnected, () => { if (room === r) stopLive("The assistant left the conversation. Run pnpm doctor if it keeps happening."); });
+      r.on(RoomEvent.ParticipantDisconnected, () => { if (room === r) stopLive("The assistant left the conversation. Run pnpm run doctor if it keeps happening."); });
       r.on(RoomEvent.ParticipantAttributesChanged, (changed, participant) => {
         const s = participant.attributes["lk.agent.state"];
         if (s) { clearTimeout(joinTimer); show(s[0].toUpperCase() + s.slice(1), s); }
@@ -96,7 +96,7 @@ export const PAGE = `<!doctype html>
       go.textContent = "Stop"; go.disabled = false; show("Listening", "listening");
       if (r.remoteParticipants.size === 0) {
         joinTimer = setTimeout(() => {
-          if (room === r && r.remoteParticipants.size === 0) stopLive("The live voice worker did not join. Run pnpm doctor.");
+          if (room === r && r.remoteParticipants.size === 0) stopLive("The live voice worker did not join. Run pnpm run doctor.");
         }, ${AGENT_JOIN_TIMEOUT_S} * 1000);
       }
     } catch (e) {

@@ -258,7 +258,7 @@ export function createCodeTasks(host: HostServices, deps: CodeTasksDeps = {}): {
 
 export const createToolPackage: ToolPackageFactory = (host) => createCodeTasksPackage(host);
 
-// ── pnpm doctor ─────────────────────────────────────────────────────────────
+// ── pnpm run doctor ─────────────────────────────────────────────────────────────
 
 function doctorChecks(settings: Settings, exec: Exec, baseEnv: NodeJS.ProcessEnv): DoctorCheck[] {
   const env = runnerEnv(baseEnv);

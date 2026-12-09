@@ -33,7 +33,7 @@ All three are owner-only and `private`. The two read tools are `untrusted` (the 
    pnpm --filter @assistant/tools-gmail run login kagu
    ```
 
-   Refresh tokens go in the macOS Keychain (service `majed-assistant`, entries `gmail_refresh_token_<account>`). `pnpm doctor` shows one `gmail: token (<account>)` line each and names the command to run when one fails.
+   Refresh tokens go in the macOS Keychain (service `majed-assistant`, entries `gmail_refresh_token_<account>`). `pnpm run doctor` shows one `gmail: token (<account>)` line each and names the command to run when one fails.
 
 Things that can bite:
 

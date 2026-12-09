@@ -38,7 +38,7 @@ Tools the brain starts for other work (Claude Code runs, test runs) are descenda
 
 Other users' processes can't be read by anyone but root, and are skipped. An unreadable process can never be the positive match the check needs.
 
-The brain holds port 8790 from every start, with sending on or off. It takes the port again at each of its periodic doctor runs, and whenever a send starts, if it ever lost it; until it holds it, sends stop. `pnpm doctor` never takes the port; it only reports who holds it.
+The brain holds port 8790 from every start, with sending on or off. It takes the port again at each of its periodic doctor runs, and whenever a send starts, if it ever lost it; until it holds it, sends stop. `pnpm run doctor` never takes the port; it only reports who holds it.
 
 The brain answers only:
 

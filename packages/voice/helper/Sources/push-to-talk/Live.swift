@@ -135,7 +135,7 @@ struct LiveController {
     mutating func tick(now: Date) -> [LiveAction] {
         guard active, !ending else { return [] }
         if !connected && now.timeIntervalSince(startedAt) >= connectTimeout {
-            return requestEnd(reason: "The live conversation did not start within \(Int(connectTimeout)) seconds. Run pnpm doctor.")
+            return requestEnd(reason: "The live conversation did not start within \(Int(connectTimeout)) seconds. Run pnpm run doctor.")
         }
         if connected && !busy && now.timeIntervalSince(lastActivity) >= idleLimit {
             let minutes = Int((idleLimit / 60).rounded())
@@ -271,7 +271,7 @@ final class LiveConversation: NSObject, WKScriptMessageHandler, WKUIDelegate, WK
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if let http = navigationResponse.response as? HTTPURLResponse, http.statusCode != 200 {
             decisionHandler(.cancel)
-            finish("The live voice page server answered \(http.statusCode). Run pnpm doctor.")
+            finish("The live voice page server answered \(http.statusCode). Run pnpm run doctor.")
             return
         }
         decisionHandler(.allow)
@@ -279,12 +279,12 @@ final class LiveConversation: NSObject, WKScriptMessageHandler, WKUIDelegate, WK
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard !stopping else { return }
-        finish("The live voice page server is not running on port \(livePagePort). Run pnpm doctor.")
+        finish("The live voice page server is not running on port \(livePagePort). Run pnpm run doctor.")
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard !stopping else { return }
-        finish("The live voice page did not load. Run pnpm doctor.")
+        finish("The live voice page did not load. Run pnpm run doctor.")
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
