@@ -179,14 +179,21 @@ export class ChatActivity implements ActivitySource {
     const me = await ctx.me();
     const chats = await this.graph.list("/me/chats", ChatSchema, { query: { $expand: "members", $top: 50 }, maxPages: 2 });
     const recent = chats.filter((c) => c.lastMessagePreview && new Date(c.lastMessagePreview.createdDateTime) >= since).slice(0, 15);
+    const problems: Problem[] = [];
+    // One unreadable chat must not hide the others.
     const lists = await Promise.all(
-      recent.map(async (chat) => {
+      recent.map(async (chat): Promise<ActivityItem[]> => {
         const where = chatLabel(chat, me.id);
-        const messages = await this.graph.list(`/chats/${encodeURIComponent(chat.id)}/messages`, MessageSchema, { query: { $top: 30 }, maxPages: 1 });
-        return messages.flatMap((m) => toItem("chat", where, m, ctx, since, me.id) ?? []);
+        try {
+          const messages = await this.graph.list(`/chats/${encodeURIComponent(chat.id)}/messages`, MessageSchema, { query: { $top: 30 }, maxPages: 1 });
+          return messages.flatMap((m) => toItem("chat", where, m, ctx, since, me.id) ?? []);
+        } catch (error) {
+          problems.push({ part: `chat: ${where}`, message: describe(error) });
+          return [];
+        }
       }),
     );
-    return { items: lists.flat(), problems: [] };
+    return { items: lists.flat(), problems };
   }
 }
 

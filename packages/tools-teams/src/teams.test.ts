@@ -175,6 +175,14 @@ describe("teams_activity", () => {
     expect(out.items.some((i) => i.source === "chat")).toBe(true);
   });
 
+  it("activity: one unreadable chat keeps the other chats and is reported as a problem", async () => {
+    const { read } = setup({ forbid: ["/chats/19:smartfil@thread.v2/messages"] });
+    const out = await read<Activity>("teams_activity", { days: 3 });
+    expect(out.problems.map((p) => p.part)).toEqual(["chat: SmartFil"]);
+    expect(out.items.filter((i) => i.source === "chat").map((i) => i.text)).toEqual(["See you at the lab on Monday."]);
+    expect(out.coverage.notes.join(" ")).toMatch(/Some chats could not be read/);
+  });
+
   it("activity: only the current term's teams are read", async () => {
     const { read, fake } = setup({ scopes: WITH_CHANNELS });
     await read("teams_activity");

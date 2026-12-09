@@ -158,6 +158,9 @@ export function createTeamsPackage(host: HostServices, options: TeamsOptions = {
               channels = "partial";
               notes.push("Some channels could not be read, so channel posts are incomplete: see problems.");
             }
+            if (found.problems.length && source.name === "chats") {
+              notes.push("Some chats could not be read, so chats are incomplete: see problems.");
+            }
             return found.items;
           } catch (error) {
             // One part failing must not hide the others.
