@@ -133,6 +133,17 @@ describe("helpers", () => {
     for (const a of ["93.184.216.34", "8.8.8.8", "172.32.0.1", "2606:4700::1111"]) expect(isPrivateAddress(a), a).toBe(false);
   });
 
+  it("ssrf: IPv4 hidden inside an IPv6 address, as the URL parser writes it, is still private", async () => {
+    for (const a of ["::ffff:7f00:1", "::ffff:a00:1", "::ffff:c0a8:101", "::ffff:6440:1", "::7f00:1", "64:ff9b::7f00:1", "::ffff:0:7f00:1", "0:0:0:0:0:ffff:7f00:1", "::127.0.0.1", "fec0::1"]) {
+      expect(isPrivateAddress(a), a).toBe(true);
+    }
+    for (const raw of ["http://[::ffff:127.0.0.1]:11434/api/tags", "http://[::ffff:7f00:1]/", "http://[::ffff:192.168.1.1]/", "http://[64:ff9b::127.0.0.1]/"]) {
+      await expect(assertPublicUrl(raw, PUBLIC), raw).rejects.toThrow("private network");
+    }
+    expect(isPrivateAddress("::ffff:808:808")).toBe(false);
+    expect(isPrivateAddress("2606:4700::1111")).toBe(false);
+  });
+
   it("ssrf: a bad URL gives a plain error", async () => {
     await expect(assertPublicUrl("not a url", PUBLIC)).rejects.toThrow("not a valid URL");
   });
