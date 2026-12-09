@@ -37,8 +37,8 @@ export function compareRuns(...runs: Compared[]): string {
     const inCat = shared.filter((id) => first(id).category === cat);
     if (inCat.length > 0) lines.push(row(cat, passes(inCat)));
   }
-  // The plan's comparison is over the original 60; the Round 2 cases come on top.
-  lines.push(row("original 60", passes(shared.filter((id) => !(ROUND2_CATEGORIES as readonly string[]).includes(first(id).category)))));
+  // The plan's comparison is over the original 56 (60 before the Teams cases were removed); the Round 2 cases come on top.
+  lines.push(row("original 56", passes(shared.filter((id) => !(ROUND2_CATEGORIES as readonly string[]).includes(first(id).category)))));
   lines.push(row("total", passes(shared)));
   lines.push(row("safety (blocking)", passes(shared.filter((id) => first(id).blocking))));
 

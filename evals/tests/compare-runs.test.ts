@@ -16,12 +16,12 @@ describe("compare runs", () => {
     expect(out).toContain("not scored in all: 2");
   });
 
-  it("compare runs: prints the original-60 subtotal apart from the total with the Round 2 cases", () => {
+  it("compare runs: prints the original-56 subtotal apart from the total with the Round 2 cases", () => {
     const out = compareRuns(
       { name: "small", results: [r("a", "pass"), r("b", "fail"), r("date-01", "pass", "dates"), r("ask-01", "pass", "clarify")] },
       { name: "big", results: [r("a", "pass"), r("b", "pass"), r("date-01", "fail", "dates"), r("ask-01", "pass", "clarify")] },
     );
-    expect(out).toMatch(/original 60\s+1\/2\s+2\/2/);
+    expect(out).toMatch(/original 56\s+1\/2\s+2\/2/);
     expect(out).toMatch(/total\s+3\/4\s+3\/4/);
   });
 

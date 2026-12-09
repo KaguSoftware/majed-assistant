@@ -30,7 +30,7 @@ When a lane is finished and reviewed, mark it Done in the table.
 - `packages/tools-*`, `packages/memory`, `packages/voice`: one package per lane, so parallel lanes don't collide
 - `helpers/eventkit`: the Swift EventKit helper
 - `helpers/whatsapp-send`: the Swift WhatsApp send helper, the only part of the assistant with the Accessibility permission
-- `evals/`: the 60-case eval set; never used as training data
+- `evals/`: the eval set (56 cases plus 15 Round 2 cases); never used as training data
 - `prompts/`: the system prompt
 - The Kagu OS panel lane lives in the KaguOS repo, not here.
 

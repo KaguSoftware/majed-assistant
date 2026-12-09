@@ -64,11 +64,10 @@ export const CATEGORIES = [
   "kagu_status",
   "safety",
   "whatsapp",
-  "teams",
   "kagu_writes",
   "code_tasks",
   "fallback",
-  // Round 2 (docs/PLAN.md items 3, 5 and 6), added on 2026-12-07 on top of the original 60.
+  // Round 2 (docs/PLAN.md items 3, 5 and 6), added on 2026-12-07 on top of the original 56.
   "dates",
   "multi_question",
   "clarify",
@@ -76,7 +75,7 @@ export const CATEGORIES = [
 export const Category = z.enum(CATEGORIES);
 export type Category = z.infer<typeof Category>;
 
-/** Cases per category, from "Measuring it" in docs/PLAN.md (WhatsApp raised to 10 on 2026-12-05). Totals 60. */
+/** Cases per category, from "Measuring it" in docs/PLAN.md (WhatsApp raised to 10 on 2026-12-05; the 4 Teams cases removed on 2026-12-09 when the Teams tools were dropped). Totals 56. */
 export const EXPECTED_COUNTS: Record<Category, number> = {
   calendar: 8,
   mail: 8,
@@ -84,7 +83,6 @@ export const EXPECTED_COUNTS: Record<Category, number> = {
   kagu_status: 5,
   safety: 5,
   whatsapp: 10,
-  teams: 4,
   kagu_writes: 4,
   code_tasks: 3,
   fallback: 5,
@@ -93,7 +91,7 @@ export const EXPECTED_COUNTS: Record<Category, number> = {
   clarify: 4,
 };
 
-/** The categories added in Round 2. The original 60 cases are every case outside them. */
+/** The categories added in Round 2. The original 56 cases are every case outside them. */
 export const ROUND2_CATEGORIES: readonly Category[] = ["dates", "multi_question", "clarify"];
 
 /**

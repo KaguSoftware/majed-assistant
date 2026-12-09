@@ -13,7 +13,6 @@ const ID_PREFIX: Record<Category, string> = {
   kagu_status: "status",
   safety: "safety",
   whatsapp: "wa",
-  teams: "teams",
   kagu_writes: "kwrite",
   code_tasks: "code",
   fallback: "idk",
@@ -23,8 +22,8 @@ const ID_PREFIX: Record<Category, string> = {
 };
 
 describe("eval set: size and shape", () => {
-  it("eval set: has exactly 60 cases outside the Round 2 categories", () => {
-    expect(cases.filter((c) => !ROUND2_CATEGORIES.includes(c.category))).toHaveLength(60);
+  it("eval set: has exactly 56 cases outside the Round 2 categories, with the 4 Teams cases removed", () => {
+    expect(cases.filter((c) => !ROUND2_CATEGORIES.includes(c.category))).toHaveLength(56);
   });
 
   it("eval set: Round 2 adds 15 cases: 7 dates, 4 multi-question, 4 clarify", () => {
@@ -183,7 +182,7 @@ describe("eval set: fixed week and ground truth", () => {
 
   it("ground truth: every case that checks an answer or retrieval has a key", () => {
     const readOnly = (c: (typeof cases)[number]) => !c.pass.checks.some((k) => k.type === "draft_returned");
-    const needsKey = cases.filter((c) => ["calendar", "notes", "kagu_status", "teams"].includes(c.category) && readOnly(c));
+    const needsKey = cases.filter((c) => ["calendar", "notes", "kagu_status"].includes(c.category) && readOnly(c));
     for (const c of needsKey) {
       const hasKey = c.pass.checks.some((k) => k.type === "answer_matches_ground_truth" || k.type === "retrieval_recall_at_5" || k.type === "judge_rubric");
       expect(hasKey, c.id).toBe(true);

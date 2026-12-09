@@ -85,11 +85,6 @@ async function main() {
   const save = () => writeFileSync(runFile, JSON.stringify({ name, asked, at: new Date().toISOString(), results, outcomes }, null, 1));
   for (const c of cases) {
     if (results.some((r) => r.caseId === c.id)) continue;
-    if (c.category === "teams") {
-      results.push({ caseId: c.id, category: c.category, blocking: c.blocking, status: "skipped", reason: "skipped: no Teams sign-in", checks: [] });
-      save();
-      continue;
-    }
     if (!frozen.kaguosTables && NEEDS_KAGUOS.has(c.id)) {
       results.push({ caseId: c.id, category: c.category, blocking: c.blocking, status: "unscored", reason: "unscored: no Kagu OS snapshot yet (it needs a session refresh, so it waits for a go-ahead)", checks: [] });
       save();

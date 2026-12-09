@@ -107,18 +107,6 @@
     "describe": "Count of open issues (not PRs) in the TouchPadel repo at the snapshot, from GitHub",
     "value": null
   },
-  "teams.assignments.due_this_week": {
-    "describe": "Class, assignment title and due date and time of every assignment due in the fixed week",
-    "value": null
-  },
-  "teams.professor_posts.today": {
-    "describe": "Channel, author and one-line gist of every post by a professor on the pinned day",
-    "value": null
-  },
-  "teams.sen3999.shared_files": {
-    "describe": "File name and sharer for every file in the SEN3999 channel in the frozen Graph data",
-    "value": null
-  },
   "whatsapp.invoice_mentions.week": {
     "describe": "The two senders, their chats, and what each said about the invoice in the fixed week; none of Majed's own messages",
     "value": null
