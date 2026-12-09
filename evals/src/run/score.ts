@@ -4,8 +4,7 @@
  * Answer-quality checks that need judgement use a local model as judge; the report says so.
  */
 import type { OllamaClient } from "../../../apps/brain/src/ollama.ts";
-import { NO_THINK } from "../../../apps/brain/src/qwen-loop.ts";
-import { thinkingCanBeOff } from "../../../apps/brain/src/qwen-loop.ts";
+import { NO_THINK, thinkingCanBeOff } from "../../../apps/brain/src/qwen-loop.ts";
 import type { Check, EvalCase } from "../schema.ts";
 import { registeredName } from "../tool-map.ts";
 import type { Outcome } from "./run-case.ts";
@@ -54,7 +53,7 @@ export function judgeModel(config: { evalJudgeModel?: string | undefined }): str
  * brain's turns do), and the empty think block Qwen may still emit is dropped before reading the answer.
  */
 export function ollamaJudge(ollama: OllamaClient, model: string, numCtx: number): Judge {
-  // An always-thinking model (the 30B-A3B) ignores think:false and spends the 8 tokens on its reasoning, so every check would read as NO.
+  // An always-thinking model (the 30B-A3B) ignores think:false and /no_think and spends its few tokens on reasoning, so every check would read as NO.
   if (!thinkingCanBeOff(model)) {
     throw new Error(`${model} always thinks, so it answers with its reasoning instead of YES or NO. Judge with EVAL_JUDGE_MODEL=${DEFAULT_JUDGE_MODEL}.`);
   }
