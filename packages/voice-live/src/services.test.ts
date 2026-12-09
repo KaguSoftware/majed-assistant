@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,9 @@ import { INSTALL_ORDER, TEMPLATE_DIR, installCommands, installServices, pathValu
 import { SERVER_SETTINGS } from "./worker.js";
 
 const exec = promisify(execFile);
+
+/** plutil is macOS only; on a Linux CI runner the tests that read a plist through it are skipped, and they still run on the Mac before every commit. */
+const itWithPlutil = it.skipIf(!existsSync("/usr/bin/plutil"));
 
 const VALUES: PlistValues = {
   REPO_PATH: "/Users/majed/Desktop/All repos/majed-assistant",
@@ -105,7 +109,7 @@ describe("launchd services", () => {
     expect([...INSTALL_ORDER].sort()).toEqual(LIVE_SERVICES.map((s) => s.label).sort());
   });
 
-  it("plists: each fills in to a valid plist that starts at login, restarts, and logs where pnpm run doctor says", async () => {
+  itWithPlutil("plists: each fills in to a valid plist that starts at login, restarts, and logs where pnpm run doctor says", async () => {
     for (const service of LIVE_SERVICES) {
       const plist = await plistJson(renderPlist(await template(service.label), VALUES));
       expect(plist.Label).toBe(service.label);
@@ -116,7 +120,7 @@ describe("launchd services", () => {
     }
   });
 
-  it("plists: the LiveKit server starts through the launcher, which decides the bind and reads the keys by name", async () => {
+  itWithPlutil("plists: the LiveKit server starts through the launcher, which decides the bind and reads the keys by name", async () => {
     const plist = await plistJson(renderPlist(await template("com.majed.assistant.livekit"), VALUES));
     expect(plist.ProgramArguments).toEqual([VALUES.PNPM_PATH, "--silent", "--filter", "@assistant/voice-live", "run", "livekit"]);
     expect(plist.EnvironmentVariables.LIVEKIT_SERVER).toBe(VALUES.LIVEKIT_SERVER_PATH);
@@ -131,7 +135,7 @@ describe("launchd services", () => {
     }
   });
 
-  it("plists: the worker and page server run their package scripts from the repo, which load .env.local", async () => {
+  itWithPlutil("plists: the worker and page server run their package scripts from the repo, which load .env.local", async () => {
     const worker = await plistJson(renderPlist(await template("com.majed.assistant.voice-live-worker"), VALUES));
     const page = await plistJson(renderPlist(await template("com.majed.assistant.voice-live-page"), VALUES));
     expect(worker.ProgramArguments).toEqual([VALUES.PNPM_PATH, "--silent", "--filter", "@assistant/voice-live", "run", "worker"]);
