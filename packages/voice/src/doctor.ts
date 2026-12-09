@@ -136,7 +136,7 @@ export function createDoctorChecks(config: VoiceConfig, run: Run, helperBinary: 
         const { states, mode, minConfidence } = parsed;
         if (mode === "english") {
           if (states["en-US"] === "missing") {
-            return warn("English-only mode is on, but English has no on-device recognition, so no voice question on the Mac can be recognised", "System Settings > Keyboard > Dictation > Languages: add English and let it download");
+            return fail("English-only mode is on, but English has no on-device recognition, so no voice question on the Mac can be recognised", "System Settings > Keyboard > Dictation > Languages: add English and let it download");
           }
           return warn(
             `English-only mode is on (minimum confidence ${minConfidence ?? "default"}): English is recognised on this Mac, and Arabic and Turkish spoken through the hotkey rely on the confidence check: a low-confidence result is not used and you are asked to say it again`,
@@ -145,7 +145,7 @@ export function createDoctorChecks(config: VoiceConfig, run: Run, helperBinary: 
         }
         const missing = RECOGNISER_LANGUAGES.filter((language) => states[language] === "missing");
         if (missing.length === 0) return ok("all-languages mode: English, Arabic and Turkish are recognised on this Mac");
-        return warn(
+        return fail(
           `no on-device recognition for ${missing.join(", ")}; no voice question on the Mac is recognised until all three languages are there (or VOICE_APPLE_MODE=english is set)`,
           "System Settings > Keyboard > Dictation > Languages: add the missing languages and let them download",
         );
