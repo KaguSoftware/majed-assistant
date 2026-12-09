@@ -302,6 +302,22 @@ describe("whisper backup stays loaded", () => {
     });
     await expect(server.infer("/a.wav", "en")).rejects.toThrow();
   });
+  it("whisper server: an inference that hangs past the timeout throws so whisper-cli takes over, and the stuck server is stopped", async () => {
+    let killed = 0;
+    const server = createWhisperServer("whisper-server", "/m.bin", {
+      spawn: () => Object.assign(new EventEmitter(), { kill: () => { killed += 1; return true; } }) as never,
+      pickPort: async () => 9999,
+      readFile: async () => new Uint8Array([1]),
+      // Like the real fetch: a request without a signal never settles; an aborted one rejects.
+      fetch: (async (url: string, init?: RequestInit) => {
+        if (!url.endsWith("/inference")) return new Response("ok");
+        return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+      }) as typeof fetch,
+      inferenceMs: 50,
+    });
+    await expect(server.infer("/a.wav", "en")).rejects.toThrow();
+    expect(killed).toBe(1);
+  }, 2_000);
   it("whisper server: a missing binary makes infer throw so the caller can fall back", async () => {
     const server = createWhisperServer("whisper-server", "/m.bin", {
       spawn: () => { const child = fakeChild() as unknown as EventEmitter; queueMicrotask(() => child.emit("error", new Error("ENOENT"))); return child as never; },
