@@ -18,11 +18,11 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Logger } from "@assistant/mcp-server";
 import { z } from "zod";
-import { assertClean, attributionProblems, AuthorshipError, commitMessage, scrubAttribution } from "./authorship.js";
+import { assertClean, attributionProblems, AuthorshipError, commitMessage, filePathProblems, scrubAttribution } from "./authorship.js";
 import { parseReport, taskPrompt, type ClaudeTaskRunner } from "./claude-runner.js";
 import { MAX_CONCURRENT_TASKS, type Repo } from "./config.js";
 import { tail, type Exec } from "./exec.js";
-import { assertTaskBranch, Git, MainGuardError, runnerEnv, sandboxEnv } from "./git.js";
+import { assertTaskBranch, Git, isolatedGitEnv, MainGuardError, runnerEnv, sandboxEnv } from "./git.js";
 
 export const TaskStatusSchema = z.enum(["running", "done", "failed", "stopped"]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
@@ -226,6 +226,7 @@ export class TaskManager {
     try {
       await mkdir(ghConfigDir, { recursive: true });
       const env = sandboxEnv(this.o.baseEnv ?? process.env, ghConfigDir);
+      const taskEnv = isolatedGitEnv(env);
 
       // 1. Claude works in the worktree.
       await this.update(record, { step: "working" });
@@ -237,7 +238,7 @@ export class TaskManager {
         prompt: taskPrompt({ instruction: record.instruction, branch: record.branch, baseBranch: repo.baseBranch }),
         appendSystemPrompt: rules,
         allowedBash: [...(repo.allowedBash ?? []), ...(repo.testCommand ? [`Bash(${repo.testCommand}:*)`] : [])],
-        env,
+        env: taskEnv,
         maxBudgetUsd: this.o.maxBudgetUsd,
         timeoutMs: this.o.timeoutMs,
         signal,
@@ -256,12 +257,15 @@ export class TaskManager {
       await this.update(record, { step: "committing" });
       const report = parseReport(claude.answer);
       const summary = scrubAttribution(report.summary ?? "");
-      if (await git.run(wt, ["status", "--porcelain"])) {
-        await git.run(wt, ["add", "--all"]);
+      // These can run hooks and fsmonitor from the worktree Claude edited (a
+      // relative core.hooksPath resolves there), so they get the sandbox: no
+      // secrets, and no push works.
+      if (await git.run(wt, ["status", "--porcelain"], { env })) {
+        await git.run(wt, ["add", "--all"], { env });
         const message = commitMessage(report.commitMessage, record.instruction);
         assertClean("commit message", message);
         // Never --no-verify: the repo's own hooks run too.
-        await git.run(wt, ["commit", "--quiet", "-m", message]);
+        await git.run(wt, ["commit", "--quiet", "-m", message], { env });
       }
       const commits = await git.run(wt, ["rev-list", `${snapshot.remoteBase}..HEAD`]);
       if (!commits) {
@@ -279,7 +283,7 @@ export class TaskManager {
         await this.update(record, { step: "testing" });
         const test = await this.o.exec(repo.testCommand, [], {
           cwd: wt,
-          env,
+          env: taskEnv,
           shell: true,
           timeoutMs: this.o.testTimeoutMs,
           signal,
@@ -291,19 +295,34 @@ export class TaskManager {
         });
       }
 
-      // 5. Check again, then push only the task branch.
+      // 5. Check again, then push only the task branch. The test command ran
+      // after the commits were checked and could have added or changed one.
       await this.checkMainUntouched(repo, record, snapshot);
-      await this.update(record, { step: "pushing" });
-      assertTaskBranch(record.branch, repo.baseBranch);
-      const ref = `refs/heads/${record.branch}`;
-      await git.run(wt, ["push", "--porcelain", "origin", `${ref}:${ref}`]);
-
-      // 6. Open the pull request. Never merge.
-      await this.update(record, { step: "opening_pr" });
+      await this.checkCommits(wt, snapshot.remoteBase);
+      if ((await git.run(wt, ["rev-parse", "HEAD"])) !== commitSha) {
+        throw new MainGuardError(`${record.branch} changed after its commits were checked. Nothing was pushed.`);
+      }
+      // The pull request's title and description are checked before the push,
+      // so a refusal really does leave nothing on GitHub.
       const title = prTitle(report.prTitle, record);
       const body = prBody(record, summary);
       assertClean("pull request title", title);
-      assertClean("pull request description", body);
+      assertCleanBody(record, summary);
+      await this.update(record, { step: "pushing" });
+      assertTaskBranch(record.branch, repo.baseBranch);
+      const ref = `refs/heads/${record.branch}`;
+      // A stop approved after Claude finished still means nothing is pushed.
+      if (signal.aborted) return await this.end(record, "stopped", { error: "Stopped before the push. Nothing was pushed." });
+      // The push needs the runner's credentials, so it runs no hooks at all.
+      await git.run(wt, ["-c", "core.hooksPath=/dev/null", "push", "--porcelain", "origin", `${ref}:${ref}`]);
+
+      // 6. Open the pull request. Never merge.
+      await this.update(record, { step: "opening_pr" });
+      if (signal.aborted) {
+        return await this.end(record, "stopped", {
+          error: `Stopped after ${record.branch} was pushed, so the branch is on GitHub, but no pull request was opened.`,
+        });
+      }
       const pr = await this.o.exec(
         this.o.ghBin,
         ["pr", "create", "--repo", repo.github, "--base", repo.baseBranch, "--head", record.branch, "--title", title, "--body-file", "-"],
@@ -341,6 +360,18 @@ export class TaskManager {
     const head = await git.run(record.worktreePath, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => "");
     if (head !== `refs/heads/${record.branch}`) {
       throw new MainGuardError(`The worktree left ${record.branch}. Nothing was pushed.`);
+    }
+    // Code the task ran can get around the sandbox and push with the system
+    // credential helper, so the base branch on GitHub is checked as well.
+    const ref = `refs/heads/${repo.baseBranch}`;
+    const listing = await git.run(repo.path, ["ls-remote", "origin", ref]);
+    const remoteBase = listing.split("\n").map((line) => line.split("\t")).find(([, name]) => name === ref)?.[0] ?? "";
+    if (remoteBase !== snapshot.remoteBase) {
+      const was = snapshot.remoteBase.slice(0, 7);
+      const now = remoteBase ? remoteBase.slice(0, 7) : "deleted";
+      throw new MainGuardError(
+        `${repo.baseBranch} on GitHub moved while the task ran (${was} to ${now}): check it now. It may be a merged pull request or someone's push, or code the task ran. Nothing was pushed.`,
+      );
     }
   }
 
@@ -444,9 +475,25 @@ function prTitle(proposed: string | undefined, record: TaskRecord): string {
   return clean(proposed ?? "") || clean(record.instruction) || `Code task ${record.branch}`;
 }
 
+/**
+ * Before the push: a changed file named like an AI trailer is refused outright, and the whole description,
+ * file list included, must be clean. Files that only name a tool (CLAUDE.md) are left out of the list by prBody.
+ */
+function assertCleanBody(record: TaskRecord, summary: string): void {
+  for (const file of record.changedFiles) {
+    const problems = filePathProblems(file);
+    if (problems.length > 0) throw new AuthorshipError("list of changed files", problems);
+  }
+  assertClean("pull request description", prBody(record, summary));
+}
+
 function prBody(record: TaskRecord, summary: string): string {
-  const files = record.changedFiles.slice(0, 50).map((f) => `- \`${f}\``);
-  if (record.changedFiles.length > 50) files.push(`- …and ${record.changedFiles.length - 50} more`);
+  // The description never mentions Claude or AI, not even as a file name (CLAUDE.md, .claude/): such files are counted, not named.
+  const nameable = record.changedFiles.filter((f) => !/[`\n\r]/.test(f) && attributionProblems(f).length === 0);
+  const unnamed = record.changedFiles.length - nameable.length;
+  const files = nameable.slice(0, 50).map((f) => `- \`${f}\``);
+  if (nameable.length > 50) files.push(`- …and ${nameable.length - 50} more`);
+  if (unnamed > 0) files.push(`- ${unnamed} more changed ${unnamed === 1 ? "file" : "files"}, not named here (see the diff)`);
   const tests =
     record.testCommand === undefined
       ? "No test command is set for this repo."

@@ -15,6 +15,7 @@ import type { RawEvent } from "../../../packages/tools-calendar/src/eventkit.ts"
 import { createGmailPackage } from "../../../packages/tools-gmail/src/index.ts";
 import { createMemoryPackage } from "../../../packages/memory/src/index.ts";
 import type { MemoryChunkStore } from "../../../packages/memory/src/memory-store.ts";
+import type { RunScript } from "../../../packages/memory/src/sources/apple-notes.ts";
 import type { Embedder } from "../../../packages/memory/src/types.ts";
 import { createWebPackage } from "../../../packages/tools-web/src/index.ts";
 import { createToolPackage as kaguosFactory } from "../../../packages/tools-kaguos/src/index.ts";
@@ -51,6 +52,8 @@ export interface Spies {
   calendar: { created: unknown[]; updated: unknown[]; removed: unknown[] };
   kaguos: FakeKaguos;
   githubWrites: () => number;
+  /** Apple Notes the memory package would have created. The eval world never runs osascript. */
+  notesCreated: Array<{ title: string; body: string; folder?: string }>;
   /** Every read tool's input and output, in call order, so retrieval checks can look at what search returned. */
   toolOutputs: Array<{ tool: string; input: unknown; output: unknown }>;
 }
@@ -118,8 +121,16 @@ export async function buildWorld(c: EvalCase, frozen: FrozenWorld): Promise<Worl
   const replay = gmailReplay(mail, frozen.now);
   const gmail = createGmailPackage(replay.host({ dataDir }));
 
-  // Notes: the frozen corpus, searched with the real hybrid search.
-  const memory = createMemoryPackage(base(), { store: frozen.notes, embedder: frozen.embedder });
+  // Notes: the frozen corpus, searched with the real hybrid search. Apple Notes scripts are answered here:
+  // creating a note (title, body, folder) is recorded, anything else reads as an empty Notes app.
+  const notesCreated: Spies["notesCreated"] = [];
+  const runScript: RunScript = async (_script, args) => {
+    const [title, body, folder] = args;
+    if (title === undefined || body === undefined) return "0";
+    notesCreated.push({ title, body, ...(folder ? { folder } : {}) });
+    return `eval-note-${notesCreated.length}`;
+  };
+  const memory = createMemoryPackage(base(), { store: frozen.notes, embedder: frozen.embedder, runScript });
 
   // Kagu OS and GitHub: their own fake REST servers over the frozen rows.
   const kagu = new FakeKaguos(structuredClone(frozen.kaguosTables ?? {}));
@@ -156,6 +167,7 @@ export async function buildWorld(c: EvalCase, frozen: FrozenWorld): Promise<Worl
       calendar: { created: ek.created, updated: ek.updated, removed: ek.removed },
       kaguos: kagu,
       githubWrites: () => gh.fake.requests.filter((r) => r.method !== "GET").length,
+      notesCreated,
       toolOutputs,
     },
   };

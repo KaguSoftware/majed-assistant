@@ -5,6 +5,8 @@ import { keepAliveValue, type ModelFacts } from "./model-memory.js";
 export interface OllamaToolCall {
   name: string;
   arguments: Record<string, unknown>;
+  /** The raw arguments when the model sent text that is not a JSON object. The call must not run. */
+  unparsed?: string;
 }
 
 export interface OllamaMessage {
@@ -209,7 +211,7 @@ export function createOllamaClient(options: { host: string; fetch?: typeof fetch
           req.onDelta?.(message.content);
         }
         for (const call of message?.tool_calls ?? []) {
-          result.toolCalls.push({ name: call.function.name, arguments: toArguments(call.function.arguments) });
+          result.toolCalls.push({ name: call.function.name, ...toArguments(call.function.arguments) });
         }
         if (chunk.data.done) {
           result.promptTokens = chunk.data.prompt_eval_count;
@@ -221,12 +223,12 @@ export function createOllamaClient(options: { host: string; fetch?: typeof fetch
   };
 }
 
-function toArguments(raw: Record<string, unknown> | string | undefined): Record<string, unknown> {
-  if (raw === undefined) return {};
-  if (typeof raw !== "string") return raw;
+function toArguments(raw: Record<string, unknown> | string | undefined): Pick<OllamaToolCall, "arguments" | "unparsed"> {
+  if (raw === undefined) return { arguments: {} };
+  if (typeof raw !== "string") return { arguments: raw };
   const parsed = z.record(z.string(), z.unknown()).safeParse(safeJson(raw));
-  // Left for the tool's own schema to reject with a clear message.
-  return parsed.success ? parsed.data : { _unparsed: raw };
+  // Tool schemas drop unknown keys, so broken arguments must never reach a tool: it would run with its defaults.
+  return parsed.success ? { arguments: parsed.data } : { arguments: {}, unparsed: raw };
 }
 
 function safeJson(text: string): unknown {

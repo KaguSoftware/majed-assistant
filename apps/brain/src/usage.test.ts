@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { LocalStore } from "./local-store.js";
-import { ClaudeBudget } from "./usage.js";
+import { ClaudeBudget, localDay } from "./usage.js";
 
 const now = () => new Date(2026, 11, 5, 12, 0);
+
+describe("claude budget day", () => {
+  it("claude budget: the day resets at midnight in Istanbul, even when the Mac's clock is set to another time zone", () => {
+    const saved = process.env["TZ"];
+    process.env["TZ"] = "UTC";
+    try {
+      expect(localDay(new Date("2026-12-09T22:30:00.000Z"))).toBe("2026-12-10");
+      expect(localDay(new Date("2026-12-09T20:30:00.000Z"))).toBe("2026-12-09");
+    } finally {
+      if (saved === undefined) delete process.env["TZ"];
+      else process.env["TZ"] = saved;
+    }
+  });
+});
 
 describe("claude budget", () => {
   it("claude budget: a run counts as soon as it starts, so two at once cannot pass the run limit", () => {

@@ -71,6 +71,30 @@ describe("time words: resolved by the brain in Europe/Istanbul", () => {
     expect(windows).toEqual([{ phrase: "since yesterday", since: "2026-12-05T21:00:00.000Z", until: NOW.toISOString() }]);
   });
 
+  it("time words: 'since this morning' runs from midnight until now, not until noon", () => {
+    const afternoon = new Date("2026-12-09T12:00:00.000Z"); // Wednesday 15:00 in Istanbul
+    expect(one("any WhatsApp messages since this morning?", afternoon)).toEqual({ since: "2026-12-08T21:00:00.000Z", until: afternoon.toISOString() });
+  });
+
+  it("time words: 'since last week' and 'since last month' run until now, so this week is not left out", () => {
+    const wednesday = new Date("2026-12-09T12:00:00.000Z");
+    expect(one("anything from clients since last week?", wednesday)).toEqual({ since: "2026-11-29T21:00:00.000Z", until: wednesday.toISOString() });
+    expect(one("since last month", wednesday)).toEqual({ since: "2026-10-31T21:00:00.000Z", until: wednesday.toISOString() });
+  });
+
+  it("time words: 'in the last week' and 'the past week' count back seven days from now", () => {
+    const wednesday = new Date("2026-12-09T12:00:00.000Z");
+    expect(one("what did I miss in the last week?", wednesday)).toEqual({ since: "2026-12-02T12:00:00.000Z", until: wednesday.toISOString() });
+    expect(one("mail from the past week", wednesday)).toEqual({ since: "2026-12-02T12:00:00.000Z", until: wednesday.toISOString() });
+    expect(one("anything over the past day", wednesday)).toEqual({ since: "2026-12-08T12:00:00.000Z", until: wednesday.toISOString() });
+  });
+
+  it("time words: Turkish bugünkü, dünkü and yarınki are today, yesterday and tomorrow", () => {
+    expect(one("bugünkü mesajlar")).toEqual({ since: "2026-12-06T21:00:00.000Z", until: "2026-12-07T21:00:00.000Z" });
+    expect(one("dünkü toplantı")).toEqual({ since: "2026-12-05T21:00:00.000Z", until: "2026-12-06T21:00:00.000Z" });
+    expect(one("yarınki toplantılar")).toEqual({ since: "2026-12-07T21:00:00.000Z", until: "2026-12-08T21:00:00.000Z" });
+  });
+
   it("time words: a word that only contains a time word is not one", () => {
     expect(resolveTimeWords("todays-list and yesterdays", NOW).windows).toEqual([]);
   });

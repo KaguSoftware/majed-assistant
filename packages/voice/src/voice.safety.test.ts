@@ -16,6 +16,7 @@ import type { ToolPackage, ToolPackageFactory } from "@assistant/mcp-server";
 import { fakeHost } from "@assistant/mcp-server/testing";
 import type { VoiceConfig } from "./config.js";
 import { createToolPackage } from "./index.js";
+import { createLiveTokenRoute } from "./live-token-route.js";
 import { createVoiceRoutes } from "./routes.js";
 import type { Run } from "./run.js";
 import { createTranscriber, MAX_AUDIO_BYTES } from "./transcribe.js";
@@ -33,19 +34,20 @@ function routesOf(pkg: ToolPackage) {
 }
 
 describe("voice access", () => {
-  it("voice access: with no VOICE_ACCESS set, a Kagu OS admin who is not Majed is refused on both endpoints", async () => {
+  it("voice access: with no VOICE_ACCESS set, a Kagu OS admin who is not Majed is refused on the transcribe, speak and timings endpoints", async () => {
     const routes = routesOf(await createToolPackage(fakeHost()));
     const audio = new Request("http://x/v1/voice/transcribe", { method: "POST", headers: { "content-type": "audio/m4a" }, body: new Uint8Array([1]) });
     const speak = new Request("http://x/v1/voice/speak", { method: "POST", body: JSON.stringify({ text: "hi" }) });
+    const timings = new Request("http://x/v1/voice/timings", { method: "POST", body: JSON.stringify({ source: "mac", steps: { whisper: 10 } }) });
     expect((await routes["/v1/voice/transcribe"]!.handle(audio, OTHER_ADMIN)).status).toBe(403);
     expect((await routes["/v1/voice/speak"]!.handle(speak, OTHER_ADMIN)).status).toBe(403);
+    expect((await routes["/v1/voice/timings"]!.handle(timings, OTHER_ADMIN)).status).toBe(403);
   });
 });
 
 describe("upload size", () => {
-  /** A body with no Content-Length, sent in 1 MB pieces, that counts how much was pulled from it. */
-  function streamedUpload(totalBytes: number) {
-    const piece = 1024 * 1024;
+  /** A body with no Content-Length, sent in 1 MB pieces (or `piece`), that counts how much was pulled from it. */
+  function streamedUpload(totalBytes: number, { path = "/v1/voice/transcribe", type = "audio/wav", piece = 1024 * 1024 } = {}) {
     let pulled = 0;
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -55,9 +57,9 @@ describe("upload size", () => {
         controller.enqueue(new Uint8Array(size));
       },
     });
-    const request = new Request("http://x/v1/voice/transcribe", {
+    const request = new Request(`http://x${path}`, {
       method: "POST",
-      headers: { "content-type": "audio/wav" },
+      headers: { "content-type": type },
       body,
       duplex: "half",
     } as RequestInit);
@@ -76,6 +78,40 @@ describe("upload size", () => {
   it("transcribe route: an upload with no Content-Length under 10 MB still goes through", async () => {
     const transcribe = createVoiceRoutes({ access: "owner" }, engines).find((r) => r.path === "/v1/voice/transcribe")!;
     expect((await transcribe.handle(streamedUpload(3 * 1024 * 1024).request, OWNER)).status).toBe(200);
+  });
+
+  const KB = 1024;
+  const jsonBody = { type: "application/json", piece: 4 * KB };
+
+  it("speak route: a body with no Content-Length is stopped with 413 once it passes 64 KB, before the rest is read", async () => {
+    const speak = createVoiceRoutes({ access: "owner" }, engines).find((r) => r.path === "/v1/voice/speak")!;
+    const upload = streamedUpload(10 * 1024 * KB, { path: "/v1/voice/speak", ...jsonBody });
+    const res = await speak.handle(upload.request, OWNER);
+    expect(res.status).toBe(413);
+    expect(upload.pulled()).toBeLessThanOrEqual(64 * KB + 4 * KB);
+  });
+
+  it("timings route: a body with no Content-Length is stopped with 413 once it passes 16 KB, before the rest is read", async () => {
+    const timings = createVoiceRoutes({ access: "owner" }, engines).find((r) => r.path === "/v1/voice/timings")!;
+    const upload = streamedUpload(10 * 1024 * KB, { path: "/v1/voice/timings", ...jsonBody });
+    const res = await timings.handle(upload.request, OWNER);
+    expect(res.status).toBe(413);
+    expect(upload.pulled()).toBeLessThanOrEqual(16 * KB + 4 * KB);
+  });
+
+  it("live token route: a body with no Content-Length is stopped with 413 once it passes 2 KB, before the rest is read", async () => {
+    const route = createLiveTokenRoute({ env: () => undefined, secret: async () => undefined, fetch: async () => new Response(null, { status: 200 }), now: () => new Date(0) });
+    const upload = streamedUpload(10 * 1024 * KB, { path: "/v1/voice/live/token", type: "application/json", piece: KB });
+    const res = await route.handle(upload.request, OWNER);
+    expect(res.status).toBe(413);
+    expect(upload.pulled()).toBeLessThanOrEqual(2 * KB + KB);
+  });
+
+  it("speak route: the longest allowed reply, all Arabic and escaped, still fits under the body limit", async () => {
+    const speak = createVoiceRoutes({ access: "owner" }, engines).find((r) => r.path === "/v1/voice/speak")!;
+    const text = "\\u0645".repeat(2000);
+    const request = new Request("http://x/v1/voice/speak", { method: "POST", body: `{"text":"${text}"}` });
+    expect((await speak.handle(request, OWNER)).status).toBe(200);
   });
 });
 

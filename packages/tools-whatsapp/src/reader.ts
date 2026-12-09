@@ -100,7 +100,8 @@ export interface WhatsAppReader {
    */
   unreadChats(limit: number, window?: TimeWindow): Chat[];
   /** Chats whose JID is `term` or whose name contains it. At most 6. */
-  findChats(term: string): Chat[];
+  /** Chats matching `term`, newest first. 6 by default, enough to list candidates to choose from. */
+  findChats(term: string, limit?: number): Chat[];
   /** The chat with exactly this JID, if WhatsApp has it. */
   chatByJid(chatJid: string): Chat | undefined;
   /** My own messages in one chat with an id above `afterId`, oldest first. */
@@ -175,9 +176,9 @@ export function openWhatsAppReader(dbPath: string = DEFAULT_DB_PATH): WhatsAppRe
       });
       return found.filter((c) => c.unreadCount > 0).slice(0, limit);
     },
-    findChats(term) {
+    findChats(term, limit = 6) {
       const like = likePattern(term);
-      return rows(ChatRow, SQL.findChats, term, like, term).map(chat);
+      return rows(ChatRow, SQL.findChats, term, like, term, limit).map(chat);
     },
     chatByJid(chatJid) {
       const found = rows(ChatRow, SQL.chatByJid, chatJid)[0];

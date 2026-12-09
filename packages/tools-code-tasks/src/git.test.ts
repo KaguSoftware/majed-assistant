@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { branchFor, BRANCH_PATTERN, sandboxEnv } from "./git.js";
+import { branchFor, BRANCH_PATTERN, isolatedGitEnv, sandboxEnv } from "./git.js";
 import { ISOLATED_GIT, makeRepoFixture } from "./testing/fixture.js";
 
 let cleanup: (() => void) | undefined;
@@ -39,6 +39,14 @@ describe("git", () => {
       expect(env[name], name).toBeUndefined();
     }
     expect(env.GH_CONFIG_DIR).toBe("/tmp/empty-gh");
+  });
+
+  it("sandbox env: code the task runs reads no system or global git config, so no credential helper from them", () => {
+    const env = isolatedGitEnv(sandboxEnv({ PATH: "/usr/bin", HOME: "/Users/x" }, "/tmp/empty-gh"));
+    expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
+    expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+    expect(env.GIT_CONFIG_KEY_0).toBeDefined();
+    expect(env.PATH).toBe("/usr/bin");
   });
 
   it("sandbox env: every git push from inside a task fails and origin does not change", () => {

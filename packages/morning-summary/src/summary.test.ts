@@ -103,7 +103,7 @@ describe("morning summary: what it asks and what leaves the Mac", () => {
   it("morning summary: the push goes to Majed's own devices through his Kagu OS session and sends nothing else", async () => {
     const calls: Array<{ url: string; body?: string | undefined; auth?: string | undefined }> = [];
     const host = fakeHost({
-      envVars: { KAGUOS_SUPABASE_URL: "https://k.example.supabase.co", KAGUOS_SUPABASE_ANON_KEY: "anon" },
+      envVars: { KAGUOS_SUPABASE_URL: "https://k.example.supabase.co", KAGUOS_SUPABASE_ANON_KEY: "anon", ASSISTANT_OWNER_USER_ID: "u1" },
       kaguos: { accessToken: async () => "majed-token" },
       fetch: async (input, init) => {
         const url = String(input);
@@ -116,6 +116,24 @@ describe("morning summary: what it asks and what leaves the Mac", () => {
     expect(calls[0]!.auth).toBe("Bearer majed-token");
     expect(calls[1]!.url).toContain("exp.host");
     expect(calls[1]!.body).not.toMatch(/service_role/);
+  });
+});
+
+describe("morning summary: push recipient", () => {
+  it("morning summary: the push never goes to another admin's device when Majed has none registered", async () => {
+    const urls: string[] = [];
+    const host = fakeHost({
+      envVars: { KAGUOS_SUPABASE_URL: "https://k.example.supabase.co", KAGUOS_SUPABASE_ANON_KEY: "anon", ASSISTANT_OWNER_USER_ID: "u1" },
+      kaguos: { accessToken: async () => "majed-token" },
+      fetch: async (input) => {
+        urls.push(String(input));
+        if (String(input).includes("push_tokens")) return Response.json([{ token: "ExponentPushToken[parsaPhone]", user_id: "parsa" }]);
+        return Response.json({ data: [{ status: "ok" }] });
+      },
+    });
+    await expect(kaguosNotifier(host)!.notify("Good morning", "ready")).rejects.toThrow();
+    expect(urls[0]).toContain("user_id=eq.u1");
+    expect(urls.some((u) => u.includes("exp.host"))).toBe(false);
   });
 });
 
@@ -142,6 +160,12 @@ describe("morning summary: the route and the setting", () => {
     const pkg = await createToolPackage(fakeHost({ envVars: { BRAIN_LOCAL_TOKEN: "t".repeat(32) } }));
     expect(pkg.tools).toHaveLength(0);
     expect(pkg.routes?.[0]?.path).toBe("/v1/morning-summary/run");
+  });
+  it("morning summary: the brain's own 'couldn't put an answer together' fallback is not a summary, so the day is not marked sent", async () => {
+    const stream =
+      `event: turn.finished\ndata: {"type":"turn.finished","answer":"I couldn't put an answer together. Try again, or start your message with \\"ask Claude\\".","stopReason":"answered"}\n\n`;
+    const ask = askBrain({ url: "http://127.0.0.1:8787", token: "tok", fetch: async () => new Response(stream) });
+    expect((await ask("prompt")).ok).toBe(false);
   });
   it("morning summary: asking the brain reads the streamed answer and sends the local token with thinking off", async () => {
     let seen: { auth?: string | undefined; body?: string | undefined } = {};

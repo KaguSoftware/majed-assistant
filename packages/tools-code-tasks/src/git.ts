@@ -57,6 +57,12 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * The runner's own git never runs a core.fsmonitor program: one written into
+ * the repo's config by the task would otherwise run as the runner.
+ */
+const NO_FSMONITOR = ["-c", "core.fsmonitor=false"] as const;
+
 export class Git {
   constructor(
     private readonly exec: Exec,
@@ -64,15 +70,16 @@ export class Git {
     private readonly env: NodeJS.ProcessEnv = runnerEnv(),
   ) {}
 
-  async run(cwd: string, args: readonly string[]): Promise<string> {
-    const result = await this.exec(this.bin, ["-C", cwd, ...args], { env: this.env, timeoutMs: 120_000 });
+  /** `env` replaces the runner's environment for this one command, e.g. the sandbox for commands that run hooks. */
+  async run(cwd: string, args: readonly string[], options: { env?: NodeJS.ProcessEnv } = {}): Promise<string> {
+    const result = await this.exec(this.bin, ["-C", cwd, ...NO_FSMONITOR, ...args], { env: options.env ?? this.env, timeoutMs: 120_000 });
     if (result.code !== 0) throw new GitError(args, result.stderr);
     return result.stdout.trim();
   }
 
   /** The commit a ref points at, or undefined when it does not exist. */
   async sha(cwd: string, ref: string): Promise<string | undefined> {
-    const result = await this.exec(this.bin, ["-C", cwd, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+    const result = await this.exec(this.bin, ["-C", cwd, ...NO_FSMONITOR, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
       env: this.env,
       timeoutMs: 30_000,
     });
@@ -116,4 +123,15 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, ghConfigDir: string): NodeJS
     env[`GIT_CONFIG_VALUE_${i}`] = value;
   });
   return env;
+}
+
+/**
+ * For code the task runs (Claude and the test command): no system or global
+ * git config, so no credential helper or other settings from them. This only
+ * stops code that keeps the environment it was given; code that unsets these
+ * or reads absolute paths gets around it. Real prevention needs an OS sandbox.
+ * The runner's own commit keeps the global config, where Majed's identity is.
+ */
+export function isolatedGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 }

@@ -37,7 +37,14 @@ export async function ingest(
       continue;
     }
     const pieces = chunkText(doc.text, deps.chunk);
-    if (pieces.length === 0) continue;
+    if (pieces.length === 0) {
+      // Edited down to nothing: its old chunks must not stay searchable.
+      if (before !== undefined) {
+        await deps.store.deleteDocument(kind, doc.sourceId);
+        report.removed++;
+      }
+      continue;
+    }
     // Each chunk is embedded with its title so a bare paragraph still carries its context.
     const embeddings = await deps.embedder.embed(pieces.map((p) => `${doc.title}\n\n${p}`));
     const rows: ChunkRow[] = pieces.map((content, index) => ({

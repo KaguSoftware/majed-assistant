@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { VOICES, detectReplyLanguage, type Run } from "@assistant/voice";
+import { detectReplyLanguage, loadVoiceNames, pickVoices, readInstalledVoices, type Language, type Run } from "@assistant/voice";
 import {
   AudioByteStream,
   DEFAULT_API_CONNECT_OPTIONS,
@@ -189,22 +189,36 @@ export function createSpokenReporter(model: BrainLLM, brain: BrainClient, log: (
 
 const SAY_RATE = 24_000;
 
+/** The `say -v` name for each language. Undefined means `say` uses the system voice. */
+export type LiveVoices = Record<Language, string | undefined>;
+
 /**
- * Text to speech with the built-in macOS voices. Not streaming: the session
+ * The voices the live conversation speaks with: VOICE_EN, VOICE_AR and VOICE_TR
+ * (or their defaults), each at its best installed quality, exactly as the Mac
+ * and phone voice picks them. Read once when the worker starts.
+ */
+export async function loadLiveVoices(env: Record<string, string | undefined>, run: Run): Promise<LiveVoices> {
+  return pickVoices(await readInstalledVoices(run), loadVoiceNames((name) => env[name]));
+}
+
+/**
+ * Text to speech with the macOS voices. Not streaming: the session
  * splits the answer into sentences and asks for one at a time. The audio is
  * published into the room, so the browser's echo cancellation hears it.
  */
 export class SayTTS extends tts.TTS {
   label = "macos-say";
   readonly #exec: Run;
+  readonly #voices: LiveVoices;
 
-  constructor(exec: Run) {
+  constructor(exec: Run, voices: LiveVoices) {
     super(SAY_RATE, 1, { streaming: false });
     this.#exec = exec;
+    this.#voices = voices;
   }
 
   synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): tts.ChunkedStream {
-    return new SayStream(text, this, this.#exec, connOptions, abortSignal);
+    return new SayStream(text, this, this.#exec, this.#voices, connOptions, abortSignal);
   }
 
   stream(): tts.SynthesizeStream {
@@ -213,17 +227,20 @@ export class SayTTS extends tts.TTS {
 }
 
 /** The `say` arguments for one sentence. The text goes in on stdin, never as an argument. */
-export function sayArgs(text: string, outFile: string): string[] {
-  return ["-v", VOICES[detectReplyLanguage(text)], "--file-format=WAVE", `--data-format=LEI16@${SAY_RATE}`, "-o", outFile, "-f", "-"];
+export function sayArgs(text: string, outFile: string, voices: LiveVoices): string[] {
+  const voice = voices[detectReplyLanguage(text)];
+  return [...(voice ? ["-v", voice] : []), "--file-format=WAVE", `--data-format=LEI16@${SAY_RATE}`, "-o", outFile, "-f", "-"];
 }
 
 class SayStream extends tts.ChunkedStream {
   label = "macos-say";
   readonly #exec: Run;
+  readonly #voices: LiveVoices;
 
-  constructor(text: string, owner: SayTTS, exec: Run, connOptions?: APIConnectOptions, abortSignal?: AbortSignal) {
+  constructor(text: string, owner: SayTTS, exec: Run, voices: LiveVoices, connOptions?: APIConnectOptions, abortSignal?: AbortSignal) {
     super(text, owner, connOptions, abortSignal);
     this.#exec = exec;
+    this.#voices = voices;
   }
 
   protected async run(): Promise<void> {
@@ -232,7 +249,7 @@ class SayStream extends tts.ChunkedStream {
     const dir = await mkdtemp(join(tmpdir(), "voice-live-"));
     try {
       const file = join(dir, "sentence.wav");
-      await this.#exec("say", sayArgs(text, file), { stdin: text, timeoutMs: 30_000 });
+      await this.#exec("say", sayArgs(text, file, this.#voices), { stdin: text, timeoutMs: 30_000 });
       if (this.abortSignal.aborted) return;
       const pcm = wavPcm(new Uint8Array(await readFile(file)));
       const bytes = new AudioByteStream(SAY_RATE, 1, SAY_RATE / 10);

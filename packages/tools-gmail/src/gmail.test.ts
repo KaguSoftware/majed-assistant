@@ -141,6 +141,28 @@ describe("gmail: draft_reply", () => {
     expect(d.payload).toMatchObject({ to: [ADDRESSES.personal], cc: [], subject: "Re: Status watcher armed" });
   });
 
+  it("gmail: a reply on a thread with 70 references still drafts, keeping the first id and the most recent ones", async () => {
+    const ids = Array.from({ length: 70 }, (_, i) => `<reference-${String(i).padStart(3, "0")}.abcdefghijklmnopqrstuvwxyz@mail.example.com>`);
+    const last: FakeMessage = {
+      id: "r1",
+      from: "Parsa <parsa@example.com>",
+      to: ADDRESSES.personal,
+      subject: "Long thread",
+      body: "Again?",
+      messageId: "<latest@mail.example.com>",
+      references: ids.join(" "),
+      at: 9,
+    };
+    const { gateway } = setup({ personal: { aa11: [last] } });
+    const d = await draft(gateway, { threadId: "aa11" });
+    const references = (d.payload as { references: string }).references;
+    expect(references.length).toBeLessThanOrEqual(4_000);
+    const kept = references.split(" ");
+    expect(kept[0]).toBe(ids[0]);
+    expect(kept.slice(-3)).toEqual([ids[68], ids[69], "<latest@mail.example.com>"]);
+    expect(kept.length).toBeLessThan(71);
+  });
+
   it("draft_reply: an account that is not signed in gives a message that says to sign in", async () => {
     const { gateway } = setup({ personal: INBOX }, { signedIn: [] });
     const result = await gateway.call("gmail_draft_reply", { account: "personal", threadId: "1a2b3c", body: "x" }, fakeContext());

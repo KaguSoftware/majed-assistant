@@ -165,12 +165,22 @@ describe("teams_activity", () => {
     expect(out.coverage.notes.join(" ")).toMatch(/not available/);
   });
 
-  it("activity: a Graph 403 on channel posts is reported as a problem and chats still come back", async () => {
+  it("activity: one unreadable channel keeps the other channels' posts, names that channel and marks coverage partial", async () => {
     const { read } = setup({ scopes: WITH_CHANNELS, forbid: ["/channels/c-sen-gen/messages"] });
     const out = await read<Activity>("teams_activity");
-    expect(out.problems.map((p) => p.part)).toContain("channel posts");
-    expect(out.coverage.channels).toBe("none");
+    expect(out.problems.map((p) => p.part)).toEqual(["(BAU) SEN3999 (1) Mini Project 26/27 (1) › General"]);
+    expect(out.coverage.channels).toBe("partial");
+    expect(out.coverage.notes.join(" ")).toMatch(/could not be read/);
+    expect(out.items.some((i) => i.source === "channel" && i.text === "Anyone have the lab 4 schema?")).toBe(true);
     expect(out.items.some((i) => i.source === "chat")).toBe(true);
+  });
+
+  it("activity: one unreadable chat keeps the other chats and is reported as a problem", async () => {
+    const { read } = setup({ forbid: ["/chats/19:smartfil@thread.v2/messages"] });
+    const out = await read<Activity>("teams_activity", { days: 3 });
+    expect(out.problems.map((p) => p.part)).toEqual(["chat: SmartFil"]);
+    expect(out.items.filter((i) => i.source === "chat").map((i) => i.text)).toEqual(["See you at the lab on Monday."]);
+    expect(out.coverage.notes.join(" ")).toMatch(/Some chats could not be read/);
   });
 
   it("activity: only the current term's teams are read", async () => {

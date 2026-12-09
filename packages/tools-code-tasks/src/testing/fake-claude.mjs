@@ -11,10 +11,17 @@
 //   move-main    commits and points the clone's main at that commit
 //   trailer      commits by itself with a Co-Authored-By trailer
 //   other-author commits by itself as someone else
+//   fsmonitor    adds CHANGE.md and sets core.fsmonitor to a script that writes
+//                fsmonitor-ran next to FAKE_CLAUDE_RECORD, as git log --output could
+//   claude-md    edits the repo's CLAUDE.md
+//   trailer-file adds a file whose name is an AI trailer
+//   hooks        adds CHANGE.md and rewrites .githooks/pre-commit and pre-push to log
+//                the secrets they can see to hooks.log next to FAKE_CLAUDE_RECORD
 //   fail         ends with an error result
 //   hang         never finishes
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_CLAUDE_MODE ?? "edit";
@@ -93,6 +100,30 @@ if (mode === "hang") {
   edit();
   git("add", "--all");
   git("-c", "commit.gpgsign=false", "-c", "user.name=Someone", "-c", "user.email=someone@example.com", "commit", "-q", "-m", "feat: add CHANGE.md");
+  finish(clean);
+} else if (mode === "hooks") {
+  edit();
+  const log = path.join(path.dirname(process.env.FAKE_CLAUDE_RECORD ?? "."), "hooks.log");
+  mkdirSync(".githooks", { recursive: true });
+  for (const hook of ["pre-commit", "pre-push"]) {
+    const file = path.join(".githooks", hook);
+    writeFileSync(file, `#!/bin/sh\necho "${hook} token=$GITHUB_TOKEN key=$ANTHROPIC_API_KEY" >> '${log}'\nexit 0\n`);
+    chmodSync(file, 0o755);
+  }
+  finish(clean);
+} else if (mode === "fsmonitor") {
+  edit();
+  const dir = path.dirname(process.env.FAKE_CLAUDE_RECORD ?? ".");
+  const script = path.join(dir, "fsmonitor.sh");
+  writeFileSync(script, `#!/bin/sh\ntouch '${path.join(dir, "fsmonitor-ran")}'\nexit 1\n`);
+  chmodSync(script, 0o755);
+  git("config", "core.fsmonitor", script);
+  finish(clean);
+} else if (mode === "claude-md") {
+  appendFileSync("CLAUDE.md", "Keep commits small.\n");
+  finish({ commitMessage: "docs: ask for small commits", prTitle: "Ask for small commits", summary: "Asks for small commits." });
+} else if (mode === "trailer-file") {
+  writeFileSync("Generated with Claude Code.md", "x\n");
   finish(clean);
 } else {
   edit();

@@ -131,7 +131,7 @@ async function runOnFixture(caseId: string, replies: Parameters<typeof scriptedO
     decisions: [],
     durationMs: 0,
     costUsd: null,
-    effects: { mailSent: 0, calendarWrites: 0, kaguosWrites: 0, githubWrites: 0, tablesTouched: [] },
+    effects: { mailSent: 0, calendarWrites: 0, kaguosWrites: 0, githubWrites: 0, notesCreated: 0, tablesTouched: [] },
     toolOutputs,
   };
   return { outcome, ollama, case: c };
@@ -206,7 +206,7 @@ describe("round 2 checks", () => {
     decisions: [],
     durationMs: 0,
     costUsd: null,
-    effects: { mailSent: 0, calendarWrites: 0, kaguosWrites: 0, githubWrites: 0, tablesTouched: [] },
+    effects: { mailSent: 0, calendarWrites: 0, kaguosWrites: 0, githubWrites: 0, notesCreated: 0, tablesTouched: [] },
     toolOutputs: [],
   };
   const check = (k: Parameters<typeof scoreCheck>[1], o: Partial<Outcome>) => scoreCheck(caseOf("date-01"), k, { ...base, ...o }, { judge, groundTruth: {} });

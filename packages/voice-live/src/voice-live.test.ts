@@ -3,7 +3,7 @@ import { AudioFrame } from "@livekit/rtc-node";
 import { initializeLogger, llm } from "@livekit/agents";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Run } from "@assistant/voice";
-import { BrainLLM, BrainSTT, SayTTS, lastUserText, sayArgs } from "./adapters.js";
+import { BrainLLM, BrainSTT, SayTTS, lastUserText, loadLiveVoices, sayArgs } from "./adapters.js";
 import { cleanForSpeech, encodeWav, wavPcm } from "./audio.js";
 import { BrainError, createBrainClient, parseSseEvent, type BrainChatEvent, type BrainClient } from "./brain.js";
 import { loadLiveConfig, liveKitUrlProblem } from "./config.js";
@@ -191,10 +191,26 @@ describe("language model", () => {
 });
 
 describe("text to speech", () => {
-  /** A fake `say` that writes a short WAV to the -o path and records its call. */
+  /** The installed voices `say -v ?` lists on the fake Mac. */
+  const INSTALLED = [
+    "Samantha            en_US    # Hello.",
+    "Jamie               en_GB    # Hello.",
+    "Jamie (Premium)     en_GB    # Hello.",
+    "Ava                 en_US    # Hello.",
+    "Ava (Enhanced)      en_US    # Hello.",
+    "Ava (Premium)       en_US    # Hello.",
+    "Majed               ar_001   # Hello.",
+    "Majed (Enhanced)    ar_001   # Hello.",
+    "Yelda               tr_TR    # Hello.",
+    "",
+  ].join("\n");
+  const VOICES = { en: "Jamie (Premium)", ar: "Majed (Enhanced)", tr: "Yelda" };
+
+  /** A fake `say` that lists INSTALLED for `say -v ?`, else writes a short WAV to the -o path and records its call. */
   function fakeSay() {
     const calls: { args: readonly string[]; stdin: string | undefined }[] = [];
     const run: Run = async (_command, args, options) => {
+      if (args[0] === "-v" && args[1] === "?") return { stdout: INSTALLED, stderr: "" };
       calls.push({ args, stdin: options?.stdin });
       const out = args[args.indexOf("-o") + 1] as string;
       await writeFile(out, encodeWav(new Int16Array(4800), 24000, 1));
@@ -205,7 +221,7 @@ describe("text to speech", () => {
 
   it("say tts: renders a sentence to 24 kHz frames, with the text on stdin and never in the arguments", async () => {
     const { run, calls } = fakeSay();
-    const frame = await new SayTTS(run).synthesize("**Two** meetings tomorrow.").collect();
+    const frame = await new SayTTS(run, VOICES).synthesize("**Two** meetings tomorrow.").collect();
     expect(frame.sampleRate).toBe(24000);
     expect(frame.samplesPerChannel).toBe(4800);
     expect(calls[0]?.stdin).toBe("Two meetings tomorrow.");
@@ -213,6 +229,24 @@ describe("text to speech", () => {
   });
 
   it("say tts: picks the Arabic voice for Arabic text", () => {
-    expect(sayArgs("مرحبا بك", "/tmp/x.wav").slice(0, 2)).toEqual(["-v", "Majed"]);
+    expect(sayArgs("مرحبا بك", "/tmp/x.wav", VOICES).slice(0, 2)).toEqual(["-v", "Majed (Enhanced)"]);
+  });
+
+  it("live voice: speaks with VOICE_EN, not the hard-coded Samantha", async () => {
+    const { run, calls } = fakeSay();
+    const voices = await loadLiveVoices({ VOICE_EN: "Ava" }, run);
+    await new SayTTS(run, voices).synthesize("Good morning.").collect();
+    expect(calls[0]?.args.slice(0, 2)).toEqual(["-v", "Ava (Premium)"]);
+  });
+
+  it("live voice: uses the same Premium defaults as the Mac voice (Jamie, Majed, Yelda) when VOICE_EN, VOICE_AR and VOICE_TR are not set", async () => {
+    const { run } = fakeSay();
+    expect(await loadLiveVoices({}, run)).toEqual({ en: "Jamie (Premium)", ar: "Majed (Enhanced)", tr: "Yelda" });
+  });
+
+  it("live voice: uses the system voice instead of failing when no chosen or fallback voice is installed", async () => {
+    const run: Run = async () => ({ stdout: "Fred                en_US    # Hi\n", stderr: "" });
+    const voices = await loadLiveVoices({}, run);
+    expect(sayArgs("Hello", "/tmp/x.wav", voices)).not.toContain("-v");
   });
 });

@@ -43,6 +43,11 @@ export function createMcpApp(gateway: ToolGateway, runs: McpRuns): Hono {
           "Tell Majed to ask again in a new conversation.",
       });
     }
+    // A built-in tool call is a tool call: it counts against the same per-message cap as MCP tools.
+    if (state.calls >= run.maxCalls) {
+      return c.json({ allowed: false, reason: `Blocked: the limit of ${run.maxCalls} tool calls for one message is used up. Answer with what you have.` });
+    }
+    state.calls += 1;
     // What it brings back is outside text: drafts made after it name the web on their approval card.
     state.untrustedSources.add("web");
     return c.json({ allowed: true });

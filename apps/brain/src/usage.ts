@@ -1,5 +1,6 @@
 /** The daily limit on how much of the Claude subscription the assistant may use. */
 import type { LocalStore } from "./local-store.js";
+import { TIME_ZONE } from "./time-words.js";
 
 export interface ClaudeBudgetStatus {
   allowed: boolean;
@@ -29,10 +30,9 @@ export type ClaudeRunTicket =
       finish(costUsd: number): void;
     };
 
-/** The local calendar day, e.g. "2026-12-05". The limit resets at local midnight. */
+/** The calendar day in Majed's time zone, e.g. "2026-12-05". The limit resets at midnight there, whatever the Mac's zone. */
 export function localDay(date: Date): string {
-  const pad = (n: number): string => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
 
 /** Under this, a run is not worth starting. */

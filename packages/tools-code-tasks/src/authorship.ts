@@ -5,22 +5,33 @@
  * before anything is committed or pushed.
  */
 
-const FORBIDDEN: ReadonlyArray<{ pattern: RegExp; label: string }> = [
+/** `mention` marks a bare name: refused in text, but not in a file path (see filePathProblems). */
+const FORBIDDEN: ReadonlyArray<{ pattern: RegExp; label: string; mention?: true }> = [
   { pattern: /co-authored-by/i, label: "a Co-Authored-By line" },
   { pattern: /claude-session/i, label: "a Claude-Session line" },
   { pattern: /generated[ -](with|by)/i, label: "a 'Generated with' line" },
   { pattern: /assisted-by/i, label: "an Assisted-by line" },
   { pattern: /noreply@anthropic\.com/i, label: "an Anthropic address" },
-  { pattern: /claude/i, label: "a mention of Claude" },
-  { pattern: /anthropic/i, label: "a mention of Anthropic" },
-  { pattern: /\bA\.?I\.?\b/, label: "a mention of AI" },
-  { pattern: /\bLLM\b/i, label: "a mention of an LLM" },
+  { pattern: /claude/i, label: "a mention of Claude", mention: true },
+  { pattern: /anthropic/i, label: "a mention of Anthropic", mention: true },
+  { pattern: /\bA\.?I\.?\b/, label: "a mention of AI", mention: true },
+  { pattern: /\bLLM\b/i, label: "a mention of an LLM", mention: true },
   { pattern: /🤖/u, label: "a robot emoji" },
 ];
 
 /** What is wrong with this text, if anything. Empty means it may go in a commit or PR. */
 export function attributionProblems(text: string): string[] {
   return FORBIDDEN.filter(({ pattern }) => pattern.test(text)).map(({ label }) => label);
+}
+
+/**
+ * What is wrong with a changed file's path in the PR's file list. A path that
+ * only names a tool (CLAUDE.md, .claude/settings.json, src/claude-code.ts) is
+ * the repo's own file, not an attribution, so only trailers, the Anthropic
+ * address and the robot emoji are refused here.
+ */
+export function filePathProblems(filePath: string): string[] {
+  return FORBIDDEN.filter(({ pattern, mention }) => !mention && pattern.test(filePath)).map(({ label }) => label);
 }
 
 /** Drops every line that breaks the rule. */

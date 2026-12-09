@@ -76,6 +76,24 @@ export interface OutgoingReply {
   references?: string | undefined;
 }
 
+/**
+ * A header folded at spaces so lines stay within 78 characters where possible
+ * (RFC 5322 2.1.1); a single word longer than that keeps a line of its own.
+ */
+export function foldHeader(name: string, value: string): string {
+  const lines: string[] = [];
+  let current = `${name}:`;
+  for (const word of value.split(/\s+/).filter(Boolean)) {
+    if (current.length + 1 + word.length > 78 && current.trim() !== `${name}:`) {
+      lines.push(current);
+      current = "";
+    }
+    current += ` ${word}`;
+  }
+  lines.push(current);
+  return lines.join("\r\n");
+}
+
 /** The raw message, base64url, as users.messages.send wants it. */
 export function buildReply(reply: OutgoingReply): string {
   const lines = [
@@ -84,7 +102,7 @@ export function buildReply(reply: OutgoingReply): string {
     ...(reply.cc.length ? [`Cc: ${reply.cc.map(oneLine).join(", ")}`] : []),
     `Subject: ${encodeSubject(reply.subject)}`,
     ...(reply.inReplyTo ? [`In-Reply-To: ${oneLine(reply.inReplyTo)}`] : []),
-    ...(reply.references ? [`References: ${oneLine(reply.references)}`] : []),
+    ...(reply.references ? [foldHeader("References", oneLine(reply.references))] : []),
     "MIME-Version: 1.0",
     "Content-Type: text/plain; charset=UTF-8",
     "Content-Transfer-Encoding: base64",

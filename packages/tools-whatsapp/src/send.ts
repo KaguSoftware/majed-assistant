@@ -109,6 +109,8 @@ const LedgerEntrySchema = z.object({
   draftId: z.string(),
   payloadHash: z.string(),
   claimedAt: z.string(),
+  /** The brain process that claimed it, so a restart can tell a dead send from one still running. */
+  pid: z.number().int().positive().optional(),
   /** "interrupted": the brain stopped mid-send; found and reported at the next start. */
   outcome: z.enum(["claimed", "sent", "stopped", "unconfirmed", "interrupted"]).default("claimed"),
   finishedAt: z.string().optional(),
@@ -148,6 +150,16 @@ export function readLedger(dataDir: string, draftId: string): LedgerEntry | unde
 /** A claim younger than this may belong to a send still running in another brain process. */
 export const RECENT_CLAIM_MS = 2 * 60_000;
 
+/** True while a process with this id exists. */
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export const INTERRUPTED_MESSAGE =
   "The brain stopped in the middle of this send. It may or may not have gone out: check the chat in WhatsApp before asking again. It was not retried.";
 
@@ -173,8 +185,10 @@ export function reportInterrupted(dataDir: string, now: () => Date): Array<{ dra
       continue;
     }
     if (entry.outcome !== "claimed" || ledgerFile(dataDir, entry.draftId) !== path) continue;
-    // Claimed in the last 2 minutes: another brain (the launchd one) may be sending it right now. Next start.
-    if (!(now().getTime() - Date.parse(entry.claimedAt) >= RECENT_CLAIM_MS)) continue;
+    // A claim whose brain process is gone was interrupted, however young. Otherwise, claimed in the last
+    // 2 minutes: another brain (the launchd one) may be sending it right now, so it waits for a later start.
+    const claimantGone = entry.pid !== undefined && entry.pid !== process.pid && !processAlive(entry.pid);
+    if (!claimantGone && !(now().getTime() - Date.parse(entry.claimedAt) >= RECENT_CLAIM_MS)) continue;
     writeFileSync(path, JSON.stringify({ ...entry, outcome: "interrupted", finishedAt: now().toISOString() }), { mode: 0o600 });
     found.push({ draftId: entry.draftId, error: INTERRUPTED_MESSAGE });
   }
@@ -225,7 +239,7 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
   }
 
   // 2. One send per draft, ever: claimed on disk before anything touches WhatsApp.
-  const claimed = claimDraft(deps.dataDir, { draftId: grant.draftId, payloadHash: grant.payloadHash, claimedAt: deps.now().toISOString() });
+  const claimed = claimDraft(deps.dataDir, { draftId: grant.draftId, payloadHash: grant.payloadHash, claimedAt: deps.now().toISOString(), pid: process.pid });
   if (!claimed) throw new SendError(`Refused: this draft was already used for a send. Nothing was sent again.`);
 
   const phoneDigits = PERSON_JID.exec(payload.chatJid)?.[1] ?? "";

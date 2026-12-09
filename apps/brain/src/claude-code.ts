@@ -53,6 +53,8 @@ export interface ClaudeCodeOptions {
   /** Built-in Claude Code tools to allow. Empty means MCP tools only. */
   builtinTools: string[];
   timeoutMs: number;
+  /** How long a stopped run gets after SIGTERM before it is killed. Default 5 s. */
+  killGraceMs?: number;
 }
 
 // Claude Code's stream-json output is validated like any other outside input.
@@ -160,16 +162,32 @@ function runProcess(
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
+      // Its own process group, so stopping it also stops anything it started that still holds its output.
+      detached: true,
     });
 
     let result: z.infer<typeof ResultLine> | undefined;
     let stderr = "";
     let timedOut = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    const signalGroup = (signal: NodeJS.Signals): void => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, signal);
+      } catch {
+        child.kill(signal);
+      }
+    };
+    // SIGTERM first; a run that ignores it is killed, so a hung run can never hang the turn.
+    const stop = (): void => {
+      if (killTimer) return;
+      signalGroup("SIGTERM");
+      killTimer = setTimeout(() => signalGroup("SIGKILL"), options.killGraceMs ?? 5_000);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
+      stop();
     }, options.timeoutMs);
-    const onAbort = (): void => void child.kill("SIGTERM");
+    const onAbort = (): void => stop();
     input.signal.addEventListener("abort", onAbort, { once: true });
 
     createInterface({ input: child.stdout }).on("line", (line) => {
@@ -197,12 +215,14 @@ function runProcess(
 
     child.on("error", (error) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       input.signal.removeEventListener("abort", onAbort);
       reject(new Error(`Could not start Claude Code (${options.bin}): ${error.message}`));
     });
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       input.signal.removeEventListener("abort", onAbort);
       if (result) {
         const ok = !result.is_error && result.subtype === "success" && typeof result.result === "string";

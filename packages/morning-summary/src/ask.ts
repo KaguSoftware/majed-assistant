@@ -1,5 +1,8 @@
 import type { Ask } from "./run.js";
 
+/** What the brain says when the model gave it nothing to show (qwen-loop.ts); that is not a summary. */
+const NO_ANSWER = /^I couldn't put an answer together\./;
+
 /** Asks the running brain as Majed (its local token), the way the app does, and reads the streamed answer. */
 export function askBrain(options: { url: string; token: string; fetch: typeof fetch; timeoutMs?: number }): Ask {
   return async (prompt) => {
@@ -17,7 +20,11 @@ export function askBrain(options: { url: string; token: string; fetch: typeof fe
       if (!data) continue;
       try {
         const event = JSON.parse(data) as { type?: string; answer?: string; stopReason?: string };
-        if (event.type === "turn.finished") return { ok: event.stopReason === "answered" || event.stopReason === "step_cap", answer: event.answer ?? "" };
+        if (event.type === "turn.finished") {
+          const answer = event.answer ?? "";
+          const finished = event.stopReason === "answered" || event.stopReason === "step_cap";
+          return { ok: finished && !NO_ANSWER.test(answer.trim()), answer };
+        }
       } catch {
         // not JSON: ignore the block
       }

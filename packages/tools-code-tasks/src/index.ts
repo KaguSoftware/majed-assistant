@@ -238,7 +238,7 @@ export function createCodeTasks(host: HostServices, deps: CodeTasksDeps = {}): {
     },
     preview: (p) => ({
       title: `Stop the code task in ${p.repo}`,
-      body: `Stops the run on ${p.branch}. Nothing is pushed and no pull request is opened; the worktree is kept.`,
+      body: `Stops the run on ${p.branch}. Nothing more is pushed and no pull request is opened; if the branch was already pushed, it stays on GitHub. The worktree is kept.`,
     }),
     execute: async (p) => {
       const task = await manager.stop(p.taskId);

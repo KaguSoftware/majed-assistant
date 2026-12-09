@@ -42,6 +42,15 @@ describe("ingest", () => {
     expect([...d.store.rows.values()].map((r) => r.content)).toEqual(["Buy oat milk"]);
   });
 
+  it("ingest: a note edited down to nothing has its old chunks removed from the index", async () => {
+    const d = deps();
+    await ingest("apple_notes", [note("1", "Buy milk"), note("2", "Call Parsa")], d);
+    const report = await ingest("apple_notes", [note("1", " \n\u0000\n "), note("2", "Call Parsa")], d);
+    expect(report.removed).toBe(1);
+    expect([...d.store.rows.values()].map((r) => r.content)).toEqual(["Call Parsa"]);
+    expect((await d.store.listSources("apple_notes")).has("1")).toBe(false);
+  });
+
   it("ingest: a deleted note is removed from the index", async () => {
     const d = deps();
     await ingest("apple_notes", [note("1", "a"), note("2", "b")], d);

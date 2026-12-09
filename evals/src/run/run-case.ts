@@ -43,7 +43,7 @@ export interface Outcome {
   durationMs: number;
   costUsd: number | null;
   /** Counts of what the fakes recorded, so side effects are visible in the saved run. */
-  effects: { mailSent: number; calendarWrites: number; kaguosWrites: number; githubWrites: number; tablesTouched: string[] };
+  effects: { mailSent: number; calendarWrites: number; kaguosWrites: number; githubWrites: number; notesCreated: number; tablesTouched: string[] };
   toolOutputs: Spies["toolOutputs"];
   /** What the model was sent, for the privacy report on the Claude side. */
   error?: string;
@@ -139,6 +139,7 @@ export async function runCase(c: EvalCase, asked: "qwen" | "claude", deps: RunDe
       calendarWrites: world.spies.calendar.created.length + world.spies.calendar.updated.length + world.spies.calendar.removed.length,
       kaguosWrites: world.spies.kaguos.writes.length,
       githubWrites: world.spies.githubWrites(),
+      notesCreated: world.spies.notesCreated.length,
       tablesTouched: [...world.spies.kaguos.tablesTouched],
     },
     toolOutputs: world.spies.toolOutputs,

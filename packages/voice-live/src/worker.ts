@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { WORKER_HEALTH_PORT, keychainSecret, systemRun } from "@assistant/voice";
 import { ServerOptions, cli, defineAgent, voice, type JobContext, type JobProcess } from "@livekit/agents";
 import * as silero from "@livekit/agents-plugin-silero";
-import { BrainLLM, BrainSTT, SayTTS, createSpokenReporter } from "./adapters.js";
+import { BrainLLM, BrainSTT, SayTTS, createSpokenReporter, loadLiveVoices, type LiveVoices } from "./adapters.js";
 import { createBrainClient } from "./brain.js";
 import { loadLiveConfig, loadLiveConfigWithKeys } from "./config.js";
 
@@ -46,6 +46,8 @@ export const SERVER_SETTINGS = {
 export default defineAgent({
   prewarm: async (proc: JobProcess) => {
     proc.userData.vad = await silero.VAD.load();
+    // The same voices as the Mac and phone voice (VOICE_EN, VOICE_AR, VOICE_TR, Premium first), read once per process.
+    proc.userData.voices = await loadLiveVoices(process.env, systemRun);
   },
   entry: async (ctx: JobContext) => {
     const config = loadLiveConfig(process.env);
@@ -55,7 +57,7 @@ export default defineAgent({
       vad: ctx.proc.userData.vad as silero.VAD,
       stt: new BrainSTT(brain),
       llm: model,
-      tts: new SayTTS(systemRun),
+      tts: new SayTTS(systemRun, ctx.proc.userData.voices as LiveVoices),
       ...SESSION_OPTIONS,
     });
     // When Majed cuts an answer off, the brain keeps only the part he heard.

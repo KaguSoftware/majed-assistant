@@ -6,7 +6,7 @@ import { detectReplyLanguage, type Language } from "./language.js";
 import type { Run } from "./run.js";
 import { StepTimer } from "./timing.js";
 import { VoiceError } from "./transcribe.js";
-import { FALLBACK_VOICES, parseSayVoices, resolveVoice, type InstalledVoice } from "./voices.js";
+import { pickVoice, readInstalledVoices, type InstalledVoice } from "./voices.js";
 
 export interface Speech {
   audio: Uint8Array;
@@ -22,12 +22,10 @@ export function createSynthesizer(config: VoiceConfig, run: Run, now: () => numb
   /** The voices installed right now, read again every minute so a voice downloaded later is picked up without a restart. */
   async function installed(): Promise<InstalledVoice[]> {
     if (cached && now() - cached.at < VOICE_LIST_TTL_MS) return cached.voices;
-    try {
-      cached = { voices: parseSayVoices((await run("say", ["-v", "?"], { timeoutMs: 10_000 })).stdout), at: now() };
-      return cached.voices;
-    } catch {
-      return [];
-    }
+    const voices = await readInstalledVoices(run);
+    // A failed read is not cached, so the next reply tries again.
+    if (voices.length > 0) cached = { voices, at: now() };
+    return voices;
   }
 
   return async (text, requested, timer = new StepTimer()) => {
@@ -39,7 +37,7 @@ export function createSynthesizer(config: VoiceConfig, run: Run, now: () => numb
       try {
         // Premium, then Enhanced, then the basic voice. If the chosen voice is not installed at all, say uses the system voice.
         const list = await installed();
-        const voice = resolveVoice(list, config.voices[language]) ?? resolveVoice(list, FALLBACK_VOICES[language]);
+        const voice = pickVoice(list, config.voices[language], language);
         await timer.time("say", () => run("say", [...(voice ? ["-v", voice.name] : []), "-o", aiff, "-f", "-"], { stdin: text }));
         await timer.time("encode", () => run(config.ffmpeg, ["-v", "error", "-y", "-i", aiff, "-c:a", "aac", "-b:a", "64k", m4a]));
       } catch {

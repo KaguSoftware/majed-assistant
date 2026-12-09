@@ -1,5 +1,6 @@
 import { InMemoryDraftStore, ToolGateway, type Draft, type GatewayEvent } from "@assistant/mcp-server";
 import { OWNER } from "@assistant/mcp-server/testing";
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,7 +11,7 @@ let world: ReturnType<typeof sendWorld> | undefined;
 afterEach(() => world?.close());
 
 /** A send the brain died in the middle of: the draft approved in the store, its id claimed, no outcome. */
-async function crashedSend(outcome?: "sent" | "stopped" | "unconfirmed", claimedAgoMs = 3 * 60_000) {
+async function crashedSend(outcome?: "sent" | "stopped" | "unconfirmed", claimedAgoMs = 3 * 60_000, pid?: number) {
   const w = (world = sendWorld());
   const events: GatewayEvent[] = [];
   const store = new InMemoryDraftStore();
@@ -18,7 +19,7 @@ async function crashedSend(outcome?: "sent" | "stopped" | "unconfirmed", claimed
   const made = await gateway.call("whatsapp_draft_send", { chat: "Parsa", text: "On my way" }, { caller: OWNER, conversationId: "c", turnId: "t", model: "qwen", signal: new AbortController().signal });
   if (!made.ok || made.kind !== "draft") throw new Error("expected a draft");
   const approved = (await store.transition(made.draft.id, { status: "pending" }, { status: "approved", decidedAt: START.toISOString(), decidedBy: OWNER.userId })) as Draft;
-  claimDraft(w.dataDir, { draftId: approved.id, payloadHash: approved.payloadHash, claimedAt: new Date(START.getTime() - claimedAgoMs).toISOString() });
+  claimDraft(w.dataDir, { draftId: approved.id, payloadHash: approved.payloadHash, claimedAt: new Date(START.getTime() - claimedAgoMs).toISOString(), ...(pid === undefined ? {} : { pid }) });
   if (outcome) {
     // An outcome was written before the crash: that record is finished and must stay as it is.
     const file = join(w.dataDir, LEDGER_DIR, `${approved.id}.json`);
@@ -77,6 +78,20 @@ describe("safety: a send the brain died in the middle of", () => {
     expect((await store.get(draft.id))?.status).toBe("approved");
     w.setClock(new Date(START.getTime() + 3 * 60_000));
     expect((await gateway.recoverInterrupted()).map((d) => d.id)).toEqual([draft.id]);
+  });
+
+  it("recovery: a send claimed seconds ago by a brain process that has since died is reported at once, not left for a later start", async () => {
+    const deadPid = spawnSync("true").pid;
+    const { w, gateway, store, draft } = await crashedSend(undefined, 10_000, deadPid);
+    expect((await gateway.recoverInterrupted()).map((d) => d.id)).toEqual([draft.id]);
+    expect(readLedger(w.dataDir, draft.id)?.outcome).toBe("interrupted");
+    expect((await store.get(draft.id))?.status).toBe("failed");
+  });
+
+  it("recovery: a send claimed seconds ago by a brain process that is still running is left alone", async () => {
+    const { w, gateway, draft } = await crashedSend(undefined, 10_000, process.ppid);
+    expect(await gateway.recoverInterrupted()).toEqual([]);
+    expect(readLedger(w.dataDir, draft.id)?.outcome).toBe("claimed");
   });
 
   it("recovery: the hook never reads the message text or the chat into its report", async () => {

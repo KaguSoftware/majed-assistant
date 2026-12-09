@@ -302,6 +302,22 @@ describe("whisper backup stays loaded", () => {
     });
     await expect(server.infer("/a.wav", "en")).rejects.toThrow();
   });
+  it("whisper server: an inference that hangs past the timeout throws so whisper-cli takes over, and the stuck server is stopped", async () => {
+    let killed = 0;
+    const server = createWhisperServer("whisper-server", "/m.bin", {
+      spawn: () => Object.assign(new EventEmitter(), { kill: () => { killed += 1; return true; } }) as never,
+      pickPort: async () => 9999,
+      readFile: async () => new Uint8Array([1]),
+      // Like the real fetch: a request without a signal never settles; an aborted one rejects.
+      fetch: (async (url: string, init?: RequestInit) => {
+        if (!url.endsWith("/inference")) return new Response("ok");
+        return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+      }) as typeof fetch,
+      inferenceMs: 50,
+    });
+    await expect(server.infer("/a.wav", "en")).rejects.toThrow();
+    expect(killed).toBe(1);
+  }, 2_000);
   it("whisper server: a missing binary makes infer throw so the caller can fall back", async () => {
     const server = createWhisperServer("whisper-server", "/m.bin", {
       spawn: () => { const child = fakeChild() as unknown as EventEmitter; queueMicrotask(() => child.emit("error", new Error("ENOENT"))); return child as never; },
@@ -318,16 +334,18 @@ describe("doctor: on-device recognition", () => {
     const run: Run = async () => { if (stdout instanceof Error) throw stdout; return { stdout, stderr: "" }; };
     return createDoctorChecks(config, run, "/built/push-to-talk").find((c) => c.name === "on-device recognition")!.run();
   };
-  it("doctor: warns which languages have no on-device recognition, and where to add them", async () => {
+  it("doctor: all-languages mode with a language missing fails, not warns, since no Mac question is recognised, and says where to add it", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR missing\n");
-    expect(result.status).toBe("skip");
-    expect(result.detail).toMatch(/^WARNING: no on-device recognition for ar-SA, tr-TR/);
+    expect(result.status).toBe("fail");
+    expect(result.detail).toMatch(/^no on-device recognition for ar-SA, tr-TR/);
+    expect(result.detail.length).toBeLessThanOrEqual(300);
     expect(result.fix).toContain("Keyboard > Dictation > Languages");
   });
   it("doctor: english mode with English available warns that Arabic and Turkish rely on the confidence fallback", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
     expect(result.status).toBe("skip");
     expect(result.detail).toMatch(/^WARNING: English-only mode is on.*Arabic and Turkish.*confidence check.*say it again/);
+    expect(result.detail.length).toBeLessThanOrEqual(300);
   });
   it("doctor: english mode shows the minimum confidence actually in use", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\nmin_confidence 0.85\n");
@@ -338,12 +356,14 @@ describe("doctor: on-device recognition", () => {
       expect((await check(`en-US ok\nar-SA ok\ntr-TR ok\nmode english\n${line}\n`)).detail, line).toMatch(/rebuilding/);
     }
   });
-  it("doctor: english mode with English unavailable says every question goes to Whisper", async () => {
+  it("doctor: english mode with English unavailable fails, not warns, since no Mac question can be recognised", async () => {
     const result = await check("en-US missing\nar-SA ok\ntr-TR ok\nmode english\n");
-    expect(result.detail).toMatch(/^WARNING: English-only mode is on, but English has no on-device recognition/);
+    expect(result.status).toBe("fail");
+    expect(result.detail).toMatch(/^English-only mode is on, but English has no on-device recognition/);
+    expect(result.detail.length).toBeLessThanOrEqual(300);
   });
   it("doctor: an explicit all mode behaves as before", async () => {
-    expect((await check("en-US ok\nar-SA missing\ntr-TR missing\nmode all\n")).detail).toMatch(/^WARNING: no on-device recognition for ar-SA, tr-TR/);
+    expect(await check("en-US ok\nar-SA missing\ntr-TR missing\nmode all\n")).toMatchObject({ status: "fail", detail: expect.stringMatching(/^no on-device recognition for ar-SA, tr-TR/) });
     expect((await check("en-US ok\nar-SA ok\ntr-TR ok\nmode all\n")).status).toBe("ok");
   });
   it("doctor: an unknown or repeated mode line is a rebuild warning", async () => {

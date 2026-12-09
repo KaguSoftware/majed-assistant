@@ -40,6 +40,8 @@ export interface WhisperServerDeps {
   startupMs?: number;
   /** Picks a free port for the server. The default asks the OS, so it never lands on a port another service (such as the brain's MCP server) holds. */
   pickPort?: () => Promise<number>;
+  /** How long one question may take on the server before whisper-cli takes over. The same 120 s the command line gets. */
+  inferenceMs?: number;
 }
 
 /**
@@ -52,6 +54,7 @@ export function createWhisperServer(command: string, model: string, deps: Whispe
   const read = deps.readFile ?? ((path: string) => readFile(path));
   const pickPort = deps.pickPort ?? freePort;
   const startupMs = deps.startupMs ?? 60_000;
+  const inferenceMs = deps.inferenceMs ?? 120_000;
   let base = "";
   let child: ChildProcess | undefined;
   let ready: Promise<void> | undefined;
@@ -111,9 +114,23 @@ export function createWhisperServer(command: string, model: string, deps: Whispe
       form.set("response_format", "verbose_json");
       form.set("language", language);
       form.set("temperature", "0.0");
-      const response = await doFetch(`${base}/inference`, { method: "POST", body: form });
-      if (!response.ok) throw new Error(`whisper-server answered ${response.status}`);
-      const parsed = VerboseJsonSchema.safeParse(await response.json());
+      const signal = AbortSignal.timeout(inferenceMs);
+      let body: unknown;
+      try {
+        const response = await doFetch(`${base}/inference`, { method: "POST", body: form, signal });
+        if (!response.ok) throw new Error(`whisper-server answered ${response.status}`);
+        body = await response.json();
+      } catch (error) {
+        if (signal.aborted) {
+          // A server that takes this long is stuck: stop it, and use the command line for a minute, as after a failed start.
+          child?.kill();
+          reset();
+          failedAt = Date.now();
+          throw new Error("whisper-server did not answer in time");
+        }
+        throw error;
+      }
+      const parsed = VerboseJsonSchema.safeParse(body);
       if (!parsed.success) throw new Error("whisper-server returned something unexpected");
       const name = (parsed.data.language ?? language).toLowerCase();
       const text = (parsed.data.text ?? parsed.data.segments?.map((s) => s.text).join(" ") ?? "").replace(/\s+/g, " ").trim();

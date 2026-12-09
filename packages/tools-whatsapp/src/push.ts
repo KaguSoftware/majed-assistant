@@ -27,19 +27,21 @@ const ExpoResponse = z.object({ data: z.array(z.object({ status: z.enum(["ok", "
 export function kaguosPushSender(host: HostServices): PushSender | undefined {
   const url = host.env("KAGUOS_SUPABASE_URL")?.replace(/\/+$/, "");
   const anonKey = host.env("KAGUOS_SUPABASE_ANON_KEY");
-  if (!url || !anonKey) return undefined;
+  // Majed's user id: tokens are asked for and checked against it, so a push never reaches another admin.
+  const owner = host.env("ASSISTANT_OWNER_USER_ID");
+  if (!url || !anonKey || !owner) return undefined;
 
   return {
     async send(message) {
       const accessToken = await host.kaguos.accessToken();
-      const response = await host.fetch(`${url}/rest/v1/push_tokens?select=token,user_id`, {
+      const response = await host.fetch(`${url}/rest/v1/push_tokens?select=token,user_id&user_id=eq.${encodeURIComponent(owner)}`, {
         headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` },
       });
       if (!response.ok) throw new Error(`Kagu OS refused the push token request (${response.status})`);
       const rows = TokenRows.parse(await response.json());
-      if (rows.length === 0) throw new Error("no device has registered for push in the Kagu OS app");
-      // Pushes go to one user only: the one signed in here.
-      if (new Set(rows.map((r) => r.user_id)).size !== 1) throw new Error("push tokens belong to more than one user");
+      if (rows.length === 0) throw new Error("no device of Majed's has registered for push in the Kagu OS app");
+      // Pushes go to Majed's devices only, whatever row-level security lets this session read.
+      if (rows.some((r) => r.user_id !== owner)) throw new Error("push tokens came back for someone other than Majed");
 
       const sent = await host.fetch(EXPO_PUSH_URL, {
         method: "POST",
