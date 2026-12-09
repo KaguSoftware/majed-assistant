@@ -28,5 +28,6 @@ Teams is parked. While there is no Teams sign-in, the summary does not mention T
 ## Install
 
 1. The brain must run as a launchd service (`apps/brain/launchd`), since the live brain writes the summary.
-2. The brain must load this package. That is one line in `apps/brain/src/tool-packages.ts` and one dependency in `apps/brain/package.json`, which needs Majed's OK.
-3. Copy `launchd/com.majed.assistant.morning-summary.plist` to `~/Library/LaunchAgents/` after replacing `REPO_PATH`, then `launchctl bootstrap` it (commands are in the file).
+2. The brain loads this package (`apps/brain/src/tool-packages.ts`). A brain restart after merging picks it up.
+3. Install the job: `pnpm --filter @assistant/morning-summary run job:install`. Add `--dry-run` to only fill in and check the plist (nothing is installed), or `--uninstall` to remove it.
+4. `pnpm run doctor` shows "morning-summary: morning summary job": a warning with the install command until the job is installed, a failure if its last run exited with an error.

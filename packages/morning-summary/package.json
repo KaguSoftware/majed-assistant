@@ -8,10 +8,13 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "job:install": "tsx src/job.ts",
+    "test:safety": "vitest run safety"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",
+    "@assistant/voice": "workspace:*",
     "zod": "^4.6.7"
   },
   "devDependencies": {

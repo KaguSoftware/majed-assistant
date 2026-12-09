@@ -9,13 +9,12 @@
   It needs the brain running as a service (see apps/brain/launchd), because the summary is written by the live brain.
 
   Install (replace REPO_PATH first):
-    cp packages/morning-summary/launchd/com.majed.assistant.morning-summary.plist ~/Library/LaunchAgents/
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.majed.assistant.morning-summary.plist
+    pnpm --filter @assistant/morning-summary run job:install            (add --dry-run to only fill in and check the plist)
   Send today's summary now, whatever the time:
     launchctl kickstart gui/$(id -u)/com.majed.assistant.morning-summary   (only inside the window)
     or: curl -X POST -H "Authorization: Bearer $BRAIN_LOCAL_TOKEN" -d '{"force":true}' http://127.0.0.1:8787/v1/morning-summary/run
   Stop and remove:
-    launchctl bootout gui/$(id -u)/com.majed.assistant.morning-summary
+    pnpm --filter @assistant/morning-summary run job:install --uninstall
 
   The log (data/morning-summary.log) holds only a status line per tick, never summary text.
 -->
@@ -27,7 +26,7 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>ENV=REPO_PATH/.env.local; TOKEN=$(grep '^BRAIN_LOCAL_TOKEN=' "$ENV" | cut -d= -f2-); PORT=$(grep '^BRAIN_PORT=' "$ENV" | cut -d= -f2-); /usr/bin/curl -s -m 900 -X POST "http://127.0.0.1:${PORT:-8787}/v1/morning-summary/run" -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" -d '{}'; echo</string>
+    <string>ENV="REPO_PATH/.env.local"; TOKEN=$(grep '^BRAIN_LOCAL_TOKEN=' "$ENV" | cut -d= -f2-); PORT=$(grep '^BRAIN_PORT=' "$ENV" | cut -d= -f2-); /usr/bin/curl -s -m 900 -X POST "http://127.0.0.1:${PORT:-8787}/v1/morning-summary/run" -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" -d '{}'; echo</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

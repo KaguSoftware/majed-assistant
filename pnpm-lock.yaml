@@ -29,6 +29,9 @@ importers:
       '@assistant/memory':
         specifier: workspace:*
         version: link:../../packages/memory
+      '@assistant/morning-summary':
+        specifier: workspace:*
+        version: link:../../packages/morning-summary
       '@assistant/tools-calendar':
         specifier: workspace:*
         version: link:../../packages/tools-calendar
@@ -129,6 +132,9 @@ importers:
       '@assistant/mcp-server':
         specifier: workspace:*
         version: link:../mcp-server
+      '@assistant/voice':
+        specifier: workspace:*
+        version: link:../voice
       zod:
         specifier: ^4.6.7
         version: 4.6.7

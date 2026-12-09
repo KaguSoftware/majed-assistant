@@ -4,6 +4,7 @@
  */
 import { createDummyPackage, type HostServices, type ToolPackage, type ToolPackageFactory } from "@assistant/mcp-server";
 import { createToolPackage as memory } from "@assistant/memory";
+import { createToolPackage as morningSummary } from "@assistant/morning-summary";
 import { createToolPackage as calendar } from "@assistant/tools-calendar";
 import { createToolPackage as codeTasks } from "@assistant/tools-code-tasks";
 import { createToolPackage as github } from "@assistant/tools-github";
@@ -25,6 +26,7 @@ const LANE_PACKAGES: readonly ToolPackageFactory[] = [
   codeTasks,
   teams,
   voice,
+  morningSummary,
 ];
 
 export async function loadToolPackages(host: HostServices, options: { dummy: boolean }): Promise<ToolPackage[]> {

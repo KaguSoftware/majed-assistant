@@ -3,6 +3,8 @@ import { join } from "node:path";
 import type { Caller, HostServices, ToolPackageFactory } from "@assistant/mcp-server";
 import { loadSummaryConfig } from "./config.js";
 import { askBrain } from "./ask.js";
+import { createJobCheck } from "./job.js";
+import { systemRun } from "@assistant/voice";
 import { kaguosNotifier } from "./push.js";
 import { runSummary, type RunDeps, type SummaryState } from "./run.js";
 
@@ -80,6 +82,7 @@ export const createToolPackage: ToolPackageFactory = (host: HostServices) => {
           return { status: "ok", detail: `arrives at ${config.time} (latest ${config.latest}); push ${deps.notifier ? "on" : "off: Kagu OS not configured"}` };
         },
       },
+      createJobCheck({ run: systemRun }),
     ],
     routes: [createSummaryRoute(deps)],
   };
