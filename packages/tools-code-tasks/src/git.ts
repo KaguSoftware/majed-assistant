@@ -124,3 +124,14 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, ghConfigDir: string): NodeJS
   });
   return env;
 }
+
+/**
+ * For code the task runs (Claude and the test command): no system or global
+ * git config, so no credential helper or other settings from them. This only
+ * stops code that keeps the environment it was given; code that unsets these
+ * or reads absolute paths gets around it. Real prevention needs an OS sandbox.
+ * The runner's own commit keeps the global config, where Majed's identity is.
+ */
+export function isolatedGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+}

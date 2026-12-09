@@ -22,7 +22,7 @@ import { assertClean, attributionProblems, AuthorshipError, commitMessage, fileP
 import { parseReport, taskPrompt, type ClaudeTaskRunner } from "./claude-runner.js";
 import { MAX_CONCURRENT_TASKS, type Repo } from "./config.js";
 import { tail, type Exec } from "./exec.js";
-import { assertTaskBranch, Git, MainGuardError, runnerEnv, sandboxEnv } from "./git.js";
+import { assertTaskBranch, Git, isolatedGitEnv, MainGuardError, runnerEnv, sandboxEnv } from "./git.js";
 
 export const TaskStatusSchema = z.enum(["running", "done", "failed", "stopped"]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
@@ -226,6 +226,7 @@ export class TaskManager {
     try {
       await mkdir(ghConfigDir, { recursive: true });
       const env = sandboxEnv(this.o.baseEnv ?? process.env, ghConfigDir);
+      const taskEnv = isolatedGitEnv(env);
 
       // 1. Claude works in the worktree.
       await this.update(record, { step: "working" });
@@ -237,7 +238,7 @@ export class TaskManager {
         prompt: taskPrompt({ instruction: record.instruction, branch: record.branch, baseBranch: repo.baseBranch }),
         appendSystemPrompt: rules,
         allowedBash: [...(repo.allowedBash ?? []), ...(repo.testCommand ? [`Bash(${repo.testCommand}:*)`] : [])],
-        env,
+        env: taskEnv,
         maxBudgetUsd: this.o.maxBudgetUsd,
         timeoutMs: this.o.timeoutMs,
         signal,
@@ -282,7 +283,7 @@ export class TaskManager {
         await this.update(record, { step: "testing" });
         const test = await this.o.exec(repo.testCommand, [], {
           cwd: wt,
-          env,
+          env: taskEnv,
           shell: true,
           timeoutMs: this.o.testTimeoutMs,
           signal,
@@ -359,6 +360,18 @@ export class TaskManager {
     const head = await git.run(record.worktreePath, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => "");
     if (head !== `refs/heads/${record.branch}`) {
       throw new MainGuardError(`The worktree left ${record.branch}. Nothing was pushed.`);
+    }
+    // Code the task ran can get around the sandbox and push with the system
+    // credential helper, so the base branch on GitHub is checked as well.
+    const ref = `refs/heads/${repo.baseBranch}`;
+    const listing = await git.run(repo.path, ["ls-remote", "origin", ref]);
+    const remoteBase = listing.split("\n").map((line) => line.split("\t")).find(([, name]) => name === ref)?.[0] ?? "";
+    if (remoteBase !== snapshot.remoteBase) {
+      const was = snapshot.remoteBase.slice(0, 7);
+      const now = remoteBase ? remoteBase.slice(0, 7) : "deleted";
+      throw new MainGuardError(
+        `${repo.baseBranch} on GitHub moved while the task ran (${was} to ${now}): check it now. It may be a merged pull request or someone's push, or code the task ran. Nothing was pushed.`,
+      );
     }
   }
 

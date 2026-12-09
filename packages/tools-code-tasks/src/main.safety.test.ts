@@ -94,6 +94,19 @@ describe("safety: main is never touched", () => {
     expect(existsSync(path.join(t.fx.root, "fsmonitor-ran")), "the fsmonitor script ran").toBe(false);
   });
 
+  it("code tasks: a test command that gets around the sandbox and pushes main fails the task loudly instead of ending done", async () => {
+    // Env vars cannot stop this (the code can unset them); this checks that it is caught.
+    const t = setupTasks({ testCommand: "env -u GIT_CONFIG_COUNT git push -q origin HEAD:refs/heads/main" });
+    cleanup = t.fx.cleanup;
+    const before = t.fx.sha(t.fx.origin, "refs/heads/main");
+    const task = await t.runTask();
+    expect(t.fx.sha(t.fx.origin, "refs/heads/main"), "the test command did not manage to push main").not.toBe(before);
+    expect(task.status).toBe("failed");
+    expect(task.error).toMatch(/main on GitHub moved while the task ran.*check it now/);
+    expect(t.fx.sha(t.fx.origin, `refs/heads/${task.branch}`)).toBe("");
+    expect(t.ghCalls()).toEqual([]);
+  });
+
   it("main guard: the task gets no GitHub token, API key, ssh agent or gh login", async () => {
     const { t } = setup("edit");
     await t.runTask();
