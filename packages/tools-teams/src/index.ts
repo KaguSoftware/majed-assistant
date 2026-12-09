@@ -147,10 +147,18 @@ export function createTeamsPackage(host: HostServices, options: TeamsOptions = {
       const plan = planActivity(graph, session.scopes);
       const ctx = createContext(host, graph);
       const problems: Problem[] = [];
+      const notes = [...plan.notes];
+      let channels = plan.channels;
       const results = await Promise.all(
         plan.sources.map(async (source): Promise<ActivityItem[]> => {
           try {
-            return await source.list(since, ctx);
+            const found = await source.list(since, ctx);
+            problems.push(...found.problems);
+            if (found.problems.length && source.name === "channel posts" && channels === "full") {
+              channels = "partial";
+              notes.push("Some channels could not be read, so channel posts are incomplete: see problems.");
+            }
+            return found.items;
           } catch (error) {
             // One part failing must not hide the others.
             problems.push({ part: source.name, message: describe(error) });
@@ -167,7 +175,7 @@ export function createTeamsPackage(host: HostServices, options: TeamsOptions = {
       const failedChannels = problems.some((p) => p.part === "channel posts" || p.part === "missed-activity mail");
       return {
         items,
-        coverage: { channels: failedChannels ? "none" : plan.channels, notes: plan.notes },
+        coverage: { channels: failedChannels ? "none" : channels, notes },
         problems,
       };
     },

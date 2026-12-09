@@ -61,7 +61,8 @@ export interface AssignmentsSource {
 
 export interface ActivitySource {
   readonly name: string;
-  list(since: Date, ctx: ActivityContext): Promise<ActivityItem[]>;
+  /** `problems` names the parts that could not be read while the rest still answered. */
+  list(since: Date, ctx: ActivityContext): Promise<{ items: ActivityItem[]; problems: Problem[] }>;
 }
 
 export interface ActivityContext {
@@ -174,7 +175,7 @@ export class ChatActivity implements ActivitySource {
   readonly name = "chats";
   constructor(private readonly graph: GraphClient) {}
 
-  async list(since: Date, ctx: ActivityContext): Promise<ActivityItem[]> {
+  async list(since: Date, ctx: ActivityContext): Promise<{ items: ActivityItem[]; problems: Problem[] }> {
     const me = await ctx.me();
     const chats = await this.graph.list("/me/chats", ChatSchema, { query: { $expand: "members", $top: 50 }, maxPages: 2 });
     const recent = chats.filter((c) => c.lastMessagePreview && new Date(c.lastMessagePreview.createdDateTime) >= since).slice(0, 15);
@@ -185,7 +186,7 @@ export class ChatActivity implements ActivitySource {
         return messages.flatMap((m) => toItem("chat", where, m, ctx, since, me.id) ?? []);
       }),
     );
-    return lists.flat();
+    return { items: lists.flat(), problems: [] };
   }
 }
 
@@ -202,27 +203,40 @@ export class ChannelActivity implements ActivitySource {
   readonly name = "channel posts";
   constructor(private readonly graph: GraphClient) {}
 
-  async list(since: Date, ctx: ActivityContext): Promise<ActivityItem[]> {
+  async list(since: Date, ctx: ActivityContext): Promise<{ items: ActivityItem[]; problems: Problem[] }> {
     const me = await ctx.me();
     const teams = await ctx.teams();
+    const problems: Problem[] = [];
+    // One unreadable team or channel must not hide the others.
     const lists = await Promise.all(
       teams.map(async (team) => {
-        const channels = await this.graph.list(`/teams/${encodeURIComponent(team.id)}/channels`, ChannelSchema, { maxPages: 1 });
+        let channels: Array<z.infer<typeof ChannelSchema>>;
+        try {
+          channels = await this.graph.list(`/teams/${encodeURIComponent(team.id)}/channels`, ChannelSchema, { maxPages: 1 });
+        } catch (error) {
+          problems.push({ part: team.displayName, message: describe(error) });
+          return [];
+        }
         const perChannel = await Promise.all(
-          channels.map(async (channel) => {
+          channels.map(async (channel): Promise<ActivityItem[]> => {
             const where = `${team.displayName} › ${channel.displayName}`;
-            const messages = await this.graph.list(
-              `/teams/${encodeURIComponent(team.id)}/channels/${encodeURIComponent(channel.id)}/messages`,
-              MessageSchema,
-              { query: { $top: 30 }, maxPages: 1 },
-            );
-            return messages.flatMap((m) => toItem("channel", where, m, ctx, since, me.id) ?? []);
+            try {
+              const messages = await this.graph.list(
+                `/teams/${encodeURIComponent(team.id)}/channels/${encodeURIComponent(channel.id)}/messages`,
+                MessageSchema,
+                { query: { $top: 30 }, maxPages: 1 },
+              );
+              return messages.flatMap((m) => toItem("channel", where, m, ctx, since, me.id) ?? []);
+            } catch (error) {
+              problems.push({ part: where, message: describe(error) });
+              return [];
+            }
           }),
         );
         return perChannel.flat();
       }),
     );
-    return lists.flat();
+    return { items: lists.flat(), problems };
   }
 }
 
@@ -245,7 +259,7 @@ export class MailActivity implements ActivitySource {
   readonly name = "missed-activity mail";
   constructor(private readonly graph: GraphClient) {}
 
-  async list(since: Date, ctx: ActivityContext): Promise<ActivityItem[]> {
+  async list(since: Date, ctx: ActivityContext): Promise<{ items: ActivityItem[]; problems: Problem[] }> {
     const mails = await this.graph.list("/me/messages", MailSchema, {
       query: {
         // Graph wants the $orderby property first in $filter.
@@ -256,7 +270,7 @@ export class MailActivity implements ActivitySource {
       },
       maxPages: 1,
     });
-    return mails.flatMap((mail): ActivityItem[] => {
+    const items = mails.flatMap((mail): ActivityItem[] => {
       if (!(new Date(mail.receivedDateTime) >= since)) return [];
       // Only Teams' own notification mail counts, whatever the sender filter returned.
       if (mail.internetMessageId && !mail.internetMessageId.includes("TeamsMissedActivityEmail")) return [];
@@ -276,6 +290,7 @@ export class MailActivity implements ActivitySource {
         },
       ];
     });
+    return { items, problems: [] };
   }
 }
 
