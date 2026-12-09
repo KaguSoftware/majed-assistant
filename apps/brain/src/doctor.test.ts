@@ -17,7 +17,7 @@ import {
 } from "./doctor.js";
 import { KAGUOS_REFRESH_TOKEN } from "./host.js";
 import { OllamaError } from "./ollama.js";
-import { fakeOllama } from "./testing/fakes.js";
+import { fakeOllama, fixedMemory, memoryInputs } from "./testing/fakes.js";
 
 let dataDir: string;
 beforeAll(async () => {
@@ -44,7 +44,7 @@ async function check(overrides: Partial<DoctorDeps> = {}, env: Record<string, st
       config: config(env),
       ollama: fakeOllama([], ["qwen3:8b", "bge-m3:latest"]),
       secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
-      memoryBytes: async () => 30 * 1024 ** 3,
+      memory: fixedMemory(memoryInputs({ availableGb: 30, gpuGb: 28.1 })),
       run: async (_bin, args) => (args[0] === "--version" ? "2.1.328 (Claude Code)\n" : JSON.stringify({ loggedIn: true })),
       fetch: async () => new Response("{}", { status: 200 }),
       promptFromFile: true,
@@ -82,21 +82,37 @@ describe("doctor", () => {
     expect(r["qwen model"]).toBeUndefined();
   });
 
-  it("doctor: qwen memory check only warns for the 30B when 10 GB is free and it is not loaded", async () => {
-    const r = await check({ memoryBytes: async () => 10 * 1024 ** 3, ollama: fakeOllama([], ["qwen3:30b-a3b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
-    expect(r["qwen memory"]).toMatchObject({ status: "skip", detail: "only 10 GB free, qwen3:30b-a3b needs about 20 GB" });
+  it("doctor: qwen memory check only warns for the 30B when 10 GB is available and it is not loaded", async () => {
+    const memory = fixedMemory(memoryInputs({ availableGb: 10, needGb: 18.6, gpuGb: 28.1 }));
+    const r = await check({ memory, ollama: fakeOllama([], ["qwen3:30b-a3b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
+    expect(r["qwen memory"]).toMatchObject({ status: "skip", fix: "close heavy apps before the next question" });
+    expect(r["qwen memory"]?.detail).toMatch(/^available 10.0 GB .*; needs 18.6 GB \(test\); GPU limit 28.1 GB \(test\); memory is the tighter limit$/);
+  });
+
+  it("doctor: qwen memory check fails when the model is bigger than the GPU limit, since closing apps cannot help", async () => {
+    const memory = fixedMemory(memoryInputs({ availableGb: 40, needGb: 30, gpuGb: 28.1 }));
+    const r = await check({ memory, ollama: fakeOllama([], ["qwen3:30b-a3b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
+    expect(r["qwen memory"]).toMatchObject({ status: "fail", fix: "use a smaller model or a lower QWEN_NUM_CTX in .env.local" });
+    expect(r["qwen memory"]?.detail).toMatch(/the GPU limit is the tighter limit$/);
+  });
+
+  it("doctor: qwen memory check shows available, needed and the GPU limit when it passes", async () => {
+    const r = await check({}, { QWEN_MODEL: "qwen3:30b-a3b" });
+    expect(r["qwen memory"]).toMatchObject({ status: "ok" });
+    expect(r["qwen memory"]?.detail).toMatch(/^available 30.0 GB \(free 30.0 .*from vm_stat\); needs 18.6 GB \(test\); GPU limit 28.1 GB \(test\); the GPU limit is the tighter limit$/);
   });
 
   it("doctor: qwen memory check is OK while the 30B is loaded, even with 10 GB free", async () => {
     const ollama = fakeOllama([], ["qwen3:30b-a3b"]);
     ollama.loaded.push("qwen3:30b-a3b");
-    const r = await check({ memoryBytes: async () => 10 * 1024 ** 3, ollama }, { QWEN_MODEL: "qwen3:30b-a3b" });
+    const r = await check({ memory: fixedMemory(memoryInputs({ availableGb: 10 })), ollama }, { QWEN_MODEL: "qwen3:30b-a3b" });
     expect(r["qwen memory"]).toMatchObject({ status: "ok", detail: "qwen3:30b-a3b is in memory now" });
   });
 
   it("doctor: qwen memory check skips when free memory cannot be read", async () => {
-    const r = await check({ memoryBytes: async () => undefined });
+    const r = await check({ memory: fixedMemory(memoryInputs({ gpuGb: 28.1 })) });
     expect(r["qwen memory"]?.status).toBe("skip");
+    expect(r["qwen memory"]?.detail).toMatch(/available memory could not be read.*the model loads without a memory check$/);
   });
 
   it("doctor: qwen keep-alive check fails when the 30B would stay loaded for 24 hours", async () => {

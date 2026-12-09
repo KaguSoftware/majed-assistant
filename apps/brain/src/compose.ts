@@ -10,7 +10,7 @@ import { contextCheck, coreChecks, packageChecks, runDoctor, type NamedResult } 
 import { createHost } from "./host.js";
 import { LocalStore } from "./local-store.js";
 import { McpRuns } from "./mcp-http.js";
-import { availableMemoryBytes, judgeMemory, modelMemoryGb } from "./model-memory.js";
+import { createMemoryProbe, judgeMemory, type MemoryProbe } from "./model-memory.js";
 import { createOllamaClient } from "./ollama.js";
 import { loadSystemPrompt } from "./prompt.js";
 import { ollamaTools } from "./qwen-loop.js";
@@ -26,6 +26,7 @@ export async function composeDoctor(
   packages: ToolPackage[];
   promptText: string;
   people: PeopleSource | undefined;
+  memory: MemoryProbe;
   check: () => Promise<NamedResult[]>;
 }> {
   const host = createHost({ env, dataDir: config.dataDir, supabase: config.supabase });
@@ -33,10 +34,20 @@ export async function composeDoctor(
   const people = config.supabase ? supabasePeople({ ...config.supabase, kaguos: host.kaguos, fetch: host.fetch }) : undefined;
   const packages = await loadToolPackages(host, { dummy: config.enableDummyTools });
   const prompt = await loadSystemPrompt(config.systemPromptPath);
+  const ollama = createOllamaClient({ host: config.ollamaHost, keepAlive: config.qwenKeepAlive });
+  // One probe for the doctor and the brain, so the Metal default is read once per process.
+  const memory = createMemoryProbe({
+    numCtx: config.qwenNumCtx,
+    ollamaHost: config.ollamaHost,
+    overrideGb: config.qwenMinFreeGb,
+    ollama,
+    env: (name) => env[name],
+  });
   const checks = [
     ...coreChecks({
       config,
-      ollama: createOllamaClient({ host: config.ollamaHost, keepAlive: config.qwenKeepAlive }),
+      ollama,
+      memory,
       secrets: host.secrets,
       promptFromFile: prompt.fromFile,
     }),
@@ -49,7 +60,7 @@ export async function composeDoctor(
     ...packageChecks(packages),
     peopleCheck(people),
   ];
-  return { host, packages, promptText: prompt.prompt, people, check: () => runDoctor(checks) };
+  return { host, packages, promptText: prompt.prompt, people, memory, check: () => runDoctor(checks) };
 }
 
 /** Fails closed: without a way to tell who is calling, the brain does not start. */
@@ -68,7 +79,7 @@ export function buildAuthenticator(config: Config): Authenticator {
 
 export async function composeBrain(config: Config, env: Record<string, string | undefined>) {
   const auth = buildAuthenticator(config);
-  const { host, packages, promptText, people, check } = await composeDoctor(config, env);
+  const { host, packages, promptText, people, memory, check } = await composeDoctor(config, env);
   const store = new LocalStore(path.join(config.dataDir, "assistant.sqlite"));
   const cloud = new CloudLog(
     store,
@@ -93,9 +104,11 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     qwenNumCtx: config.qwenNumCtx,
     ...(people ? { people } : {}),
     memoryCheck: async (model) => {
-      const free = await availableMemoryBytes();
-      if (free === undefined) host.log.warn("memory guard: could not read free memory, loading the model anyway");
-      return judgeMemory(model, free, config.qwenMinFreeGb ?? modelMemoryGb(model));
+      const inputs = await memory.inputs(model);
+      if (!inputs.available) host.log.warn("memory guard: could not read free memory, checking the GPU limit only");
+      const verdict = judgeMemory(model, inputs);
+      host.log.info(`memory guard: ${verdict.ok ? "loading" : "refused"} ${model}: ${verdict.summary}`);
+      return verdict;
     },
   });
   return { brain, auth, mcpRuns, cloud, store, host, check };

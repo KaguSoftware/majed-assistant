@@ -1,6 +1,6 @@
 /**
  * Keeping the local model's memory in check: the keep-alive setting, the
- * "offload now" command, and the free-memory check before a load.
+ * "offload now" command, and the memory check before a load.
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -37,63 +37,257 @@ export function shouldWarmUp(model: string): boolean {
   return modelMemoryGb(model) < 20;
 }
 
-/** Memory a model needs while loaded, in GB, guessed from its name. The 30B is about 18 GB, plus its context. */
+/**
+ * Memory a model needs while loaded, in GB, guessed from its name. The 30B is about 18 GB, plus its context.
+ * Only for warm-up and keep-alive advice, and for the memory check when Ollama does not give the real size.
+ */
 export function modelMemoryGb(model: string): number {
   const size = /(\d+(?:\.\d+)?)b\b/i.exec(model);
   const params = size ? Number(size[1]) : 8;
   return params >= 20 ? 20 : params >= 12 ? 12 : 7;
 }
 
-/**
- * Memory the Mac could give to a new process, in bytes: free, inactive and speculative pages from vm_stat
- * (os.freemem leaves out the file cache and reads far too low, so it is not a fallback). Undefined when it
- * cannot be read; the caller then lets the load go ahead.
- */
-export async function availableMemoryBytes(): Promise<number | undefined> {
-  if (process.platform !== "darwin") return undefined;
-  try {
-    return parseVmStat((await exec("vm_stat", [], { timeout: 5000 })).stdout);
-  } catch {
-    return undefined;
-  }
+/** Runs a system tool by its absolute path and returns its stdout. Replaced in tests. */
+export type Runner = (bin: string, args: string[]) => Promise<string>;
+const defaultRun: Runner = async (bin, args) => String((await exec(bin, args, { timeout: 20_000 })).stdout);
+
+const gb = (bytes: number): string => (Math.round((bytes / GB) * 10) / 10).toFixed(1);
+
+// ---------------------------------------------------------------- available memory
+
+/** The vm_stat counts the check uses, in bytes. */
+export interface VmStat {
+  free: number;
+  purgeable: number;
+  /** File-backed pages: Activity Monitor's cached files, without the purgeable part. */
+  fileBacked: number;
+  /** Anonymous pages: app memory, with the purgeable part. */
+  anonymous: number;
 }
 
-const pagesLine = (output: string, label: string): string | undefined => new RegExp(`Pages ${label}:\\s+(\\d+)`).exec(output)?.[1];
+const pagesLine = (output: string, label: string): string | undefined =>
+  new RegExp(`^${label}:\\s+(\\d+)`, "m").exec(output)?.[1];
 
 const found = (what: string) => z.string({ message: `vm_stat: no ${what}` }).transform(Number);
 const VmStatSchema = z.object({
   pageSize: found("page size"),
   free: found("Pages free line"),
-  inactive: found("Pages inactive line"),
   speculative: found("Pages speculative line"),
+  purgeable: found("Pages purgeable line"),
+  fileBacked: found("File-backed pages line"),
+  anonymous: found("Anonymous pages line"),
 });
 
-export function parseVmStat(output: string): number {
+export function parseVmStat(output: string): VmStat {
   const parsed = VmStatSchema.safeParse({
     pageSize: /page size of (\d+) bytes/.exec(output)?.[1],
-    free: pagesLine(output, "free"),
-    inactive: pagesLine(output, "inactive"),
-    speculative: pagesLine(output, "speculative"),
+    free: pagesLine(output, "Pages free"),
+    speculative: pagesLine(output, "Pages speculative"),
+    purgeable: pagesLine(output, "Pages purgeable"),
+    fileBacked: pagesLine(output, "File-backed pages"),
+    anonymous: pagesLine(output, "Anonymous pages"),
   });
   if (!parsed.success) throw new Error(parsed.error.issues.map((i) => i.message).join("; "));
   const v = parsed.data;
-  return (v.free + v.inactive + v.speculative) * v.pageSize;
+  return { free: v.free * v.pageSize, purgeable: v.purgeable * v.pageSize, fileBacked: v.fileBacked * v.pageSize, anonymous: v.anonymous * v.pageSize };
+}
+
+/**
+ * Share of app memory counted as room. macOS compresses idle app memory about 2:1 (on 9 Dec 2026 it fitted 5.5 GB
+ * into 2.3 GB while loading the 30B, with no swap); a quarter assumes it compresses only half of it.
+ */
+export const COMPRESSIBLE_SHARE = 0.25;
+
+export interface Available {
+  bytes: number;
+  free: number;
+  cachedFiles: number;
+  compressible: number;
+}
+
+/**
+ * Memory a new load can have: free pages, the cached files macOS drops at once (file-backed and purgeable pages),
+ * and a quarter of app memory it can compress. Inactive and speculative pages are not added on top: every one of
+ * them is already a file-backed or an anonymous page, so adding them would count the same memory twice.
+ */
+export function availableMemory(vm: VmStat): Available {
+  const cachedFiles = vm.fileBacked + vm.purgeable;
+  const compressible = Math.max(0, vm.anonymous - vm.purgeable) * COMPRESSIBLE_SHARE;
+  return { bytes: vm.free + cachedFiles + compressible, free: vm.free, cachedFiles, compressible };
+}
+
+// ---------------------------------------------------------------- what the model needs
+
+/** What Ollama says about a pulled model: its file size and the attention sizes the KV cache grows with. */
+export interface ModelFacts {
+  weightsBytes: number;
+  layers: number;
+  kvHeads: number;
+  keyLength: number;
+  valueLength: number;
+}
+
+export const KvCacheTypeSchema = z.enum(["f16", "q8_0", "q4_0"]);
+export type KvCacheType = z.infer<typeof KvCacheTypeSchema>;
+/** Bytes per cached value: q8_0 and q4_0 store blocks of 32 with a 2-byte scale. */
+const KV_BYTES: Record<KvCacheType, number> = { f16: 2, q8_0: 34 / 32, q4_0: 18 / 32 };
+
+/** Room for the compute buffers. Measured 0.15 GB for the 30B at 16384 tokens on 9 Dec 2026; 0.5 leaves a margin. */
+export const WORKING_BYTES = 0.5 * GB;
+
+export interface Need {
+  bytes: number;
+  /** Where the number came from, for the doctor line. */
+  source: string;
+}
+
+export function kvCacheBytes(facts: ModelFacts, numCtx: number, type: KvCacheType): number {
+  return numCtx * facts.layers * facts.kvHeads * (facts.keyLength + facts.valueLength) * KV_BYTES[type];
+}
+
+export function needFromOllama(facts: ModelFacts, numCtx: number, kv: { type: KvCacheType; source: string }): Need {
+  const cache = kvCacheBytes(facts, numCtx, kv.type);
+  return {
+    bytes: facts.weightsBytes + cache + WORKING_BYTES,
+    source: `weights ${gb(facts.weightsBytes)} GB from Ollama + KV cache ${gb(cache)} GB for ${numCtx} tokens at ${kv.type} (${kv.source}) + ${gb(WORKING_BYTES)} GB working memory`,
+  };
+}
+
+export function needFromName(model: string, why: string): Need {
+  return { bytes: modelMemoryGb(model) * GB, source: `guessed from the name ${model}, because ${why}` };
+}
+
+export function needFromOverride(gbValue: number): Need {
+  return { bytes: gbValue * GB, source: "QWEN_MIN_FREE_GB in .env.local" };
+}
+
+// ---------------------------------------------------------------- the verdict
+
+export interface GpuLimit {
+  bytes: number;
+  source: string;
+}
+
+export interface MemoryInputs {
+  need: Need;
+  /** Undefined when vm_stat could not be read. */
+  available?: Available | undefined;
+  /** Undefined when the GPU limit could not be read. */
+  gpu?: GpuLimit | undefined;
 }
 
 export type MemoryVerdict =
-  | { ok: true; freeGb: number | undefined; neededGb: number }
-  | { ok: false; freeGb: number; neededGb: number; message: string };
+  | { ok: true; summary: string; tighter: "memory" | "gpu" | undefined }
+  | { ok: false; summary: string; tighter: "memory" | "gpu"; message: string };
 
-/** With `freeBytes` undefined (it could not be read) the verdict is ok: a guard that cannot see does not block. */
-export function judgeMemory(model: string, freeBytes: number | undefined, neededGb = modelMemoryGb(model)): MemoryVerdict {
-  if (freeBytes === undefined) return { ok: true, freeGb: undefined, neededGb };
-  const freeGb = Math.round((freeBytes / GB) * 10) / 10;
-  if (freeGb >= neededGb) return { ok: true, freeGb, neededGb };
+/**
+ * Compares what the model needs with the memory a load can have and with the GPU's working-set limit, and names
+ * the tighter of the two. With neither readable the verdict is ok: a guard that cannot see does not block.
+ */
+export function judgeMemory(model: string, inputs: MemoryInputs): MemoryVerdict {
+  const { need, available, gpu } = inputs;
+  const parts = [
+    available
+      ? `available ${gb(available.bytes)} GB (free ${gb(available.free)} + cached files ${gb(available.cachedFiles)} + a quarter of app memory ${gb(available.compressible)}, from vm_stat)`
+      : "available memory could not be read",
+    `needs ${gb(need.bytes)} GB (${need.source})`,
+    gpu ? `GPU limit ${gb(gpu.bytes)} GB (${gpu.source})` : "GPU limit could not be read",
+  ];
+  const limits = [
+    ...(available ? [{ kind: "memory" as const, bytes: available.bytes }] : []),
+    ...(gpu ? [{ kind: "gpu" as const, bytes: gpu.bytes }] : []),
+  ];
+  if (limits.length === 0) return { ok: true, summary: parts.join("; "), tighter: undefined };
+  const tightest = limits.reduce((a, b) => (b.bytes < a.bytes ? b : a));
+  const summary = [...parts, limits.length === 2 ? `${tightest.kind === "gpu" ? "the GPU limit" : "memory"} is the tighter limit` : undefined]
+    .filter(Boolean)
+    .join("; ");
+  if (need.bytes <= tightest.bytes) return { ok: true, summary, tighter: tightest.kind };
+  const message =
+    tightest.kind === "memory"
+      ? `There is not enough free memory to load ${model}: about ${gb(tightest.bytes)} GB is available and it needs about ${gb(need.bytes)} GB. Close something heavy, then ask again.`
+      : `${model} needs about ${gb(need.bytes)} GB, more than the ${gb(tightest.bytes)} GB the GPU may use. Closing apps will not help: use a smaller model or a lower QWEN_NUM_CTX.`;
+  return { ok: false, summary, tighter: tightest.kind, message };
+}
+
+// ---------------------------------------------------------------- reading the real numbers
+
+export interface MemoryProbe {
+  inputs(model: string): Promise<MemoryInputs>;
+}
+
+/** The KV cache type the running Ollama was started with, read from its environment. */
+export function kvTypeFromEnvironment(text: string): KvCacheType | undefined {
+  const parsed = KvCacheTypeSchema.safeParse(/(?:^|\s)OLLAMA_KV_CACHE_TYPE=(\S+)/.exec(text)?.[1]);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * The real numbers on this Mac, read only. The model's size comes from Ollama, and the name-based guess is used
+ * only when Ollama does not answer. QWEN_MIN_FREE_GB, when set, replaces what the model needs.
+ */
+export function createMemoryProbe(options: {
+  numCtx: number;
+  ollamaHost: string;
+  overrideGb?: number | undefined;
+  ollama: { modelFacts?(model: string): Promise<ModelFacts | undefined> };
+  env: (name: string) => string | undefined;
+  run?: Runner;
+  platform?: NodeJS.Platform;
+}): MemoryProbe {
+  const run = options.run ?? defaultRun;
+  const onMac = (options.platform ?? process.platform) === "darwin";
+  let metalDefault: Promise<number | undefined> | undefined;
+
+  async function available(): Promise<Available | undefined> {
+    if (!onMac) return undefined;
+    try {
+      return availableMemory(parseVmStat(await run("/usr/bin/vm_stat", [])));
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function gpu(): Promise<GpuLimit | undefined> {
+    if (!onMac) return undefined;
+    const set = Number((await run("/usr/sbin/sysctl", ["-n", "iogpu.wired_limit_mb"]).catch(() => "")).trim());
+    if (set > 0) return { bytes: set * 1024 ** 2, source: "iogpu.wired_limit_mb" };
+    // The default does not change while the Mac is up, and Swift takes about a second, so it is read once.
+    metalDefault ??= run("/usr/bin/swift", ["-e", "import Metal; print(MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? 0)"])
+      .then((out) => Number(out.trim()) || undefined)
+      .catch(() => undefined);
+    const bytes = await metalDefault;
+    return bytes ? { bytes, source: "Metal's default, iogpu.wired_limit_mb is 0" } : undefined;
+  }
+
+  async function kvType(): Promise<{ type: KvCacheType; source: string }> {
+    const own = KvCacheTypeSchema.safeParse(options.env("OLLAMA_KV_CACHE_TYPE"));
+    if (own.success) return { type: own.data, source: "OLLAMA_KV_CACHE_TYPE in the brain's environment" };
+    try {
+      const port = new URL(options.ollamaHost).port || "11434";
+      const pid = (await run("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"])).split("\n").find(Boolean);
+      if (pid) {
+        const type = kvTypeFromEnvironment(await run("/bin/ps", ["eww", "-o", "command=", "-p", pid.trim()]));
+        return type ? { type, source: "the running Ollama's setting" } : { type: "f16", source: "Ollama's default" };
+      }
+    } catch {
+      // Falls through to the largest cache, so the guess errs on the safe side.
+    }
+    return { type: "f16", source: "assumed, Ollama's setting could not be read" };
+  }
+
+  async function need(model: string): Promise<Need> {
+    if (options.overrideGb !== undefined) return needFromOverride(options.overrideGb);
+    const facts = await options.ollama.modelFacts?.(model).catch(() => undefined);
+    if (!facts) return needFromName(model, "Ollama did not give the model's size");
+    return needFromOllama(facts, options.numCtx, await kvType());
+  }
+
   return {
-    ok: false,
-    freeGb,
-    neededGb,
-    message: `There is not enough free memory to load ${model}: about ${freeGb} GB is free and it needs about ${neededGb} GB. Close something heavy, then ask again.`,
+    async inputs(model) {
+      const [n, a, g] = await Promise.all([need(model), available(), gpu()]);
+      return { need: n, available: a, gpu: g };
+    },
   };
 }
 

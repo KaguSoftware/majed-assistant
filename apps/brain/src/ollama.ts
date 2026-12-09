@@ -1,6 +1,6 @@
 /** A small client for Ollama's /api/chat, with streaming and tool calls. */
 import { z } from "zod";
-import { keepAliveValue } from "./model-memory.js";
+import { keepAliveValue, type ModelFacts } from "./model-memory.js";
 
 export interface OllamaToolCall {
   name: string;
@@ -49,6 +49,8 @@ export interface OllamaClient {
   loadedModels(): Promise<string[]>;
   /** Takes the model out of memory at once. */
   unload(model: string): Promise<void>;
+  /** The model's file size and attention sizes, for the memory check. Undefined when Ollama does not list them. */
+  modelFacts?(model: string): Promise<ModelFacts | undefined>;
 }
 
 export class OllamaError extends Error {
@@ -85,6 +87,28 @@ const ChunkSchema = z.object({
 });
 
 const TagsSchema = z.object({ models: z.array(z.object({ name: z.string() })) });
+const SizedTagsSchema = z.object({ models: z.array(z.object({ name: z.string(), size: z.number().positive() })) });
+const ShowSchema = z.object({ model_info: z.record(z.string(), z.unknown()) });
+/** A count from /api/show's model_info. Some models list one per layer; the largest is used. */
+const InfoNumberSchema = z.union([z.number().int().positive(), z.array(z.number().int().nonnegative()).nonempty().transform((a) => Math.max(...a))]);
+
+/** Reads what the memory check needs from /api/show's model_info; undefined when a size is missing. */
+export function factsFromModelInfo(info: Record<string, unknown>, weightsBytes: number): ModelFacts | undefined {
+  const arch = z.string().min(1).safeParse(info["general.architecture"]);
+  if (!arch.success) return undefined;
+  const num = (key: string): number | undefined => {
+    const parsed = InfoNumberSchema.safeParse(info[`${arch.data}.${key}`]);
+    return parsed.success && parsed.data > 0 ? parsed.data : undefined;
+  };
+  const heads = num("attention.head_count");
+  const perHead = heads && num("embedding_length") ? num("embedding_length")! / heads : undefined;
+  const layers = num("block_count");
+  const kvHeads = num("attention.head_count_kv") ?? heads;
+  const keyLength = num("attention.key_length") ?? perHead;
+  const valueLength = num("attention.value_length") ?? perHead;
+  if (!layers || !kvHeads || !keyLength || !valueLength) return undefined;
+  return { weightsBytes, layers, kvHeads, keyLength, valueLength };
+}
 
 /** Used when the caller does not pass a context size. Must hold the system prompt, every tool and the conversation. */
 export const DEFAULT_NUM_CTX = 16384;
@@ -132,6 +156,19 @@ export function createOllamaClient(options: { host: string; fetch?: typeof fetch
       const parsed = TagsSchema.safeParse(await response.json().catch(() => undefined));
       if (!parsed.success) throw new OllamaError("Ollama's list of loaded models was not in the expected shape.", "bad_response");
       return parsed.data.models.map((m) => m.name);
+    },
+
+    async modelFacts(model) {
+      const tags = SizedTagsSchema.safeParse(await (await request("/api/tags")).json().catch(() => undefined));
+      const size = tags.success ? tags.data.models.find((m) => m.name === model || m.name === `${model}:latest`)?.size : undefined;
+      if (size === undefined) return undefined;
+      const response = await request("/api/show", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model }),
+      });
+      const show = ShowSchema.safeParse(await response.json().catch(() => undefined));
+      return show.success ? factsFromModelInfo(show.data.model_info, size) : undefined;
     },
 
     async unload(model) {

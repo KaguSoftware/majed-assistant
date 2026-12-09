@@ -1,4 +1,5 @@
 /** Fakes for the brain's tests: Ollama, Claude Code, Supabase and a wired-up brain. */
+import type { MemoryInputs, MemoryProbe } from "../model-memory.js";
 import {
   createDummyPackage,
   defineDraftTool,
@@ -314,4 +315,20 @@ export function parseSse(text: string): ChatEvent[] {
       if (parsed.type !== event) throw new Error(`SSE event name "${event}" does not match type "${parsed.type}"`);
       return parsed;
     });
+}
+
+/** Memory numbers for a test, in GB: all of `availableGb` counted as free pages. Leave one out to make it unreadable. */
+export function memoryInputs(gbs: { availableGb?: number; needGb?: number; gpuGb?: number }): MemoryInputs {
+  const GiB = 1024 ** 3;
+  return {
+    need: { bytes: (gbs.needGb ?? 18.6) * GiB, source: "test" },
+    available:
+      gbs.availableGb === undefined ? undefined : { bytes: gbs.availableGb * GiB, free: gbs.availableGb * GiB, cachedFiles: 0, compressible: 0 },
+    gpu: gbs.gpuGb === undefined ? undefined : { bytes: gbs.gpuGb * GiB, source: "test" },
+  };
+}
+
+/** A memory probe that always reads the same numbers. */
+export function fixedMemory(inputs: MemoryInputs): MemoryProbe {
+  return { inputs: async () => inputs };
 }

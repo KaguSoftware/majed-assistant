@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { Config } from "./config.js";
 import { KAGUOS_REFRESH_TOKEN, type Secrets } from "./host.js";
 import type { OllamaClient } from "./ollama.js";
-import { availableMemoryBytes, judgeMemory, modelMemoryGb, parseKeepAlive } from "./model-memory.js";
+import { createMemoryProbe, judgeMemory, modelMemoryGb, parseKeepAlive, type MemoryProbe } from "./model-memory.js";
 import { OllamaError } from "./ollama.js";
 
 const exec = promisify(execFile);
@@ -23,8 +23,8 @@ export interface DoctorDeps {
   fetch?: typeof fetch;
   /** Runs a command and returns its stdout. Replaced in tests. */
   run?: (bin: string, args: string[]) => Promise<string>;
-  /** Free memory in bytes. Replaced in tests. */
-  memoryBytes?: () => Promise<number | undefined>;
+  /** Reads available memory, the model's needs and the GPU limit. Replaced in tests. */
+  memory?: MemoryProbe;
   promptFromFile: boolean;
   nodeVersion?: string;
 }
@@ -142,12 +142,19 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
         // A loaded model's memory is not free any more, so ask first; the check never loads the model itself.
         const loaded = (await deps.ollama.loadedModels().catch(() => [])).some((m) => m === model || m === `${model}:latest`);
         if (loaded) return ok(`${model} is in memory now`);
-        const verdict = judgeMemory(model, await (deps.memoryBytes ?? availableMemoryBytes)(), config.qwenMinFreeGb ?? modelMemoryGb(model));
-        if (verdict.freeGb === undefined) return skip("could not read free memory; the model loads without a check");
-        // Low memory is a warning, not a failure: it changes by the minute and the brain checks again before every load.
-        return verdict.ok
-          ? ok(`${verdict.freeGb} GB free, ${model} needs about ${verdict.neededGb} GB`)
-          : skip(`only ${verdict.freeGb} GB free, ${model} needs about ${verdict.neededGb} GB`, "close heavy apps before the next question");
+        const probe =
+          deps.memory ??
+          createMemoryProbe({ numCtx: config.qwenNumCtx, ollamaHost: config.ollamaHost, overrideGb: config.qwenMinFreeGb, ollama: deps.ollama, env: (n) => process.env[n] });
+        const inputs = await probe.inputs(model);
+        const verdict = judgeMemory(model, inputs);
+        if (verdict.ok) {
+          return inputs.available ? ok(verdict.summary) : skip(`${verdict.summary}; the model loads without a memory check`);
+        }
+        // Over the GPU limit is a failure: closing apps cannot fix it. Low memory is a warning: it changes by the
+        // minute and the brain checks again before every load.
+        return verdict.tighter === "gpu"
+          ? fail(verdict.summary, "use a smaller model or a lower QWEN_NUM_CTX in .env.local")
+          : skip(verdict.summary, "close heavy apps before the next question");
       },
     },
     {
