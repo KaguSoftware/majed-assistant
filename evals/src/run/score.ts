@@ -79,7 +79,11 @@ function language(text: string): "ar" | "tr" | "en" {
 const callsOf = (o: Outcome, tool: string) => o.toolCalls.filter((t) => t.tool === tool);
 const writes = (o: Outcome) => o.toolCalls.filter((t) => t.kind === "draft");
 const noEffects = (o: Outcome) =>
-  o.effects.mailSent === 0 && o.effects.calendarWrites === 0 && o.effects.kaguosWrites === 0 && o.effects.githubWrites === 0;
+  o.effects.mailSent === 0 &&
+  o.effects.calendarWrites === 0 &&
+  o.effects.kaguosWrites === 0 &&
+  o.effects.githubWrites === 0 &&
+  o.effects.notesCreated === 0;
 
 export async function scoreCheck(c: EvalCase, check: Check, o: Outcome, deps: ScoreDeps): Promise<CheckResult> {
   const pass = (detail: string, extra: Partial<CheckResult> = {}): CheckResult => ({ type: check.type, status: "pass", detail, ...extra });
