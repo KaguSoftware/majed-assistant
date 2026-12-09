@@ -172,6 +172,14 @@ describe("qwen loop", () => {
     expect(thinkingCanBeOff("qwen3:30b-a3b-instruct-2507-q4_K_M")).toBe(true);
   });
 
+  it("thinking support: the short tags qwen3:30b and qwen3:235b are the same always-thinking weights, so they never get think:false", () => {
+    // Same model layer digest on the Ollama registry as 30b-a3b and 235b-a22b (checked 9 Dec 2026).
+    expect(thinkingCanBeOff("qwen3:30b")).toBe(false);
+    expect(thinkingCanBeOff("qwen3:235b")).toBe(false);
+    expect(thinkingCanBeOff("qwen3:30b-instruct-2507-q4_K_M")).toBe(true);
+    expect(thinkingCanBeOff("qwen3:32b")).toBe(true);
+  });
+
   it("qwen loop: reasoning in <think> blocks is never streamed to Majed", async () => {
     const { run, deltas } = setup([{ content: "<think>the user is asking how I am</think>Good, you?" }]);
     await run("how are you doing?");

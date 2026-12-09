@@ -45,7 +45,8 @@ export const NO_THINK = "/no_think";
  * `thinking` field, which the brain never shows. Instruct builds have no thinking and can be switched off.
  */
 export function thinkingCanBeOff(model: string): boolean {
-  return !/^qwen3:(30b-a3b|235b-a22b)(?!-instruct)/.test(model);
+  // The short tags qwen3:30b and qwen3:235b are the same weights as 30b-a3b and 235b-a22b on the Ollama registry.
+  return !/^qwen3:(?:30b(?:-a3b)?|235b(?:-a22b)?)(?=$|-)(?!.*-instruct)/.test(model);
 }
 
 /**
