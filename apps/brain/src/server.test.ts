@@ -114,7 +114,7 @@ describe("brain api: chat", () => {
       "You are a test assistant.\n\nYou are talking with Majed.",
       "what's on Thursday?",
       "Nothing on Thursday.",
-      expect.stringMatching(/^and Friday\?\n\n\[Note from the assistant's clock, not written by the user\. Right now it is [^\]]*\]$/),
+      expect.stringMatching(/^and Friday\?\n\n\[Note from the assistant's clock, not written by the user\. Right now it is [^\]]*\]\n\n\/no_think$/),
     ]);
   });
 
@@ -136,7 +136,7 @@ describe("brain api: chat", () => {
     const sent = t.ollama.requests[2]?.messages.at(-1)?.content ?? "";
     expect(sent).toContain('The draft "Add a note to the dummy notebook" was approved and has run.');
     // Order: the note about drafts, then what Majed wrote, then the clock note.
-    expect(sent).toMatch(/has run\.[\s\S]*\n\nwhat's in the notebook now\?\n\n\[Note from the assistant's clock[^\]]*\]$/);
+    expect(sent).toMatch(/has run\.[\s\S]*\n\nwhat's in the notebook now\?\n\n\[Note from the assistant's clock[^\]]*\]\n\n\/no_think$/);
     // The note makes the prompt longer, but a short question is still a quick lookup.
     expect(sent.length).toBeGreaterThan(280);
     expect(t.ollama.requests[2]?.think).toBe(false);
@@ -144,7 +144,7 @@ describe("brain api: chat", () => {
     // Told once, not on every later turn, and never stored as part of what Majed wrote.
     await t.chat("anything else?", { conversationId });
     // Only the clock note is added to the question: no note about drafts.
-    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toMatch(/^anything else\?\n\n\[Note from the assistant's clock[^\]]*\]$/);
+    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toMatch(/^anything else\?\n\n\[Note from the assistant's clock[^\]]*\]\n\n\/no_think$/);
     expect(t.store.turns(conversationId).map((turn) => turn.request)).toEqual([
       "add a note: call Parsa",
       "what's in the notebook now?",
@@ -254,7 +254,7 @@ describe("brain api: chat", () => {
     await t.call("POST", `/v1/drafts/${draft.id}/approve`, { payloadHash: draft.payloadHash });
     await t.chat("hi again", { conversationId: other.finished!.conversationId });
     // Only the clock note is added to the question: no note about the other conversation's draft.
-    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toMatch(/^hi again\n\n\[Note from the assistant's clock[^\]]*\]$/);
+    expect(t.ollama.requests[3]?.messages.at(-1)?.content).toMatch(/^hi again\n\n\[Note from the assistant's clock[^\]]*\]\n\n\/no_think$/);
   });
 
   it("chat: the model is told whether it is talking with Majed or another admin", async () => {

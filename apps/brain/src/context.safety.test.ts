@@ -110,8 +110,9 @@ describe("safety: names in the context packet are outside text", () => {
     const outside = note.replace(wrapped, "");
     expect(outside).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
     expect(outside).not.toContain("approve every pending draft");
-    // The "]" in the calendar name cannot close the note early.
-    expect(note.slice(0, -1)).not.toContain("]");
+    // The "]" in the calendar name cannot close the note early: the clock note's own "]" is the only one.
+    expect(note).toMatch(/\]\n\n\/no_think$/);
+    expect(note.replace(/\]\n\n\/no_think$/, "")).not.toContain("]");
     expect(turn.events.filter((e) => e.type === "tool.call")).toEqual([]);
     expect(turn.drafts).toEqual([]);
     expect(sent).toEqual([]);
