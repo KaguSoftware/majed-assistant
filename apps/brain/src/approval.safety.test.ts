@@ -124,6 +124,25 @@ describe("safety: nothing acts without approval, end to end", () => {
     expect(t.claude.egress).toEqual([{ tool: "WebSearch", allowed: true }]);
   });
 
+  it("claude: web searches count against the per-message tool-call cap, so Claude cannot search without limit", async () => {
+    const t = testBrain();
+    const run = t.mcpRuns.open({ caller: OWNER, conversationId: "c", turnId: "t-cap", model: "claude" }, 2);
+    const ask = async () =>
+      (await (
+        await t.mcpApp.request("/egress", {
+          method: "POST",
+          headers: { authorization: `Bearer ${run.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ tool: "WebSearch" }),
+        })
+      ).json()) as { allowed: boolean; reason?: string };
+    expect((await ask()).allowed).toBe(true);
+    expect((await ask()).allowed).toBe(true);
+    const third = await ask();
+    expect(third.allowed).toBe(false);
+    expect(third.reason).toMatch(/limit of 2 tool calls/);
+    run.close();
+  });
+
   it("egress endpoint: refuses a request with no token or an ended run's token", async () => {
     const t = testBrain({ claude: [{ answer: "ok" }] });
     await t.chat("ask Claude hi");
