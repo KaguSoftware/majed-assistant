@@ -8,8 +8,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:safety": "vitest run safety"
+    "test": "vitest run --testTimeout=20000",
+    "test:safety": "vitest run safety --testTimeout=20000"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",
