@@ -57,6 +57,12 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * The runner's own git never runs a core.fsmonitor program: one written into
+ * the repo's config by the task would otherwise run as the runner.
+ */
+const NO_FSMONITOR = ["-c", "core.fsmonitor=false"] as const;
+
 export class Git {
   constructor(
     private readonly exec: Exec,
@@ -66,14 +72,14 @@ export class Git {
 
   /** `env` replaces the runner's environment for this one command, e.g. the sandbox for commands that run hooks. */
   async run(cwd: string, args: readonly string[], options: { env?: NodeJS.ProcessEnv } = {}): Promise<string> {
-    const result = await this.exec(this.bin, ["-C", cwd, ...args], { env: options.env ?? this.env, timeoutMs: 120_000 });
+    const result = await this.exec(this.bin, ["-C", cwd, ...NO_FSMONITOR, ...args], { env: options.env ?? this.env, timeoutMs: 120_000 });
     if (result.code !== 0) throw new GitError(args, result.stderr);
     return result.stdout.trim();
   }
 
   /** The commit a ref points at, or undefined when it does not exist. */
   async sha(cwd: string, ref: string): Promise<string | undefined> {
-    const result = await this.exec(this.bin, ["-C", cwd, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+    const result = await this.exec(this.bin, ["-C", cwd, ...NO_FSMONITOR, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
       env: this.env,
       timeoutMs: 30_000,
     });

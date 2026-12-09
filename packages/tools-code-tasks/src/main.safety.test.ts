@@ -3,7 +3,7 @@
  * Each test runs a whole task against real git with a fake `claude` that
  * misbehaves in a different way.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertTaskBranch, MainGuardError } from "./git.js";
@@ -48,7 +48,9 @@ describe("safety: main is never touched", () => {
     expect(pushes[0]!.slice(-2)).toEqual(["origin", `${ref}:${ref}`]);
     expect(pushes.flat().some((a) => /force|^-f$|\+/.test(a))).toBe(false);
     // Nothing the runner ran changes the clone's checkout or its branches.
-    const inClone = t.calls.filter((c) => c[2] === t.fx.clone).map((c) => c[3]);
+    // The subcommand is the first argument after the cwd that is not a `-c key=value` pair.
+    const subcommand = (c: string[]): string | undefined => c.slice(3).find((a, i, rest) => a !== "-c" && rest[i - 1] !== "-c");
+    const inClone = t.calls.filter((c) => c[2] === t.fx.clone).map(subcommand);
     expect(new Set(inClone)).toEqual(new Set(["fetch", "rev-parse", "ls-remote", "worktree"]));
   });
 
@@ -83,6 +85,13 @@ describe("safety: main is never touched", () => {
     const log = readFileSync(path.join(t.fx.root, "hooks.log"), "utf8").trim().split("\n");
     // The repo's commit hook still runs (never --no-verify), just without secrets.
     expect(log).toEqual(["pre-commit token= key="]);
+  });
+
+  it("code tasks: a core.fsmonitor the task wrote into git config never runs in the runner's git", async () => {
+    const { t } = setup("fsmonitor");
+    const task = await t.runTask();
+    expect(task.status, task.error).toBe("done");
+    expect(existsSync(path.join(t.fx.root, "fsmonitor-ran")), "the fsmonitor script ran").toBe(false);
   });
 
   it("main guard: the task gets no GitHub token, API key, ssh agent or gh login", async () => {

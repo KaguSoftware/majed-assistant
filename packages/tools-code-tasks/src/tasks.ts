@@ -313,7 +313,7 @@ export class TaskManager {
       // A stop approved after Claude finished still means nothing is pushed.
       if (signal.aborted) return await this.end(record, "stopped", { error: "Stopped before the push. Nothing was pushed." });
       // The push needs the runner's credentials, so it runs no hooks at all.
-      await git.run(wt, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "push", "--porcelain", "origin", `${ref}:${ref}`]);
+      await git.run(wt, ["-c", "core.hooksPath=/dev/null", "push", "--porcelain", "origin", `${ref}:${ref}`]);
 
       // 6. Open the pull request. Never merge.
       await this.update(record, { step: "opening_pr" });

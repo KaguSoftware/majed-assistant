@@ -79,6 +79,10 @@ export const DENIED = [
   "Bash(git remote:*)",
   "Bash(git config:*)",
   "Bash(git -c:*)",
+  // --output writes any file, e.g. a core.fsmonitor into .git/config that the runner's git would run.
+  "Bash(git log *--output*)",
+  "Bash(git diff *--output*)",
+  "Bash(git show *--output*)",
   "Bash(gh:*)",
   "Bash(curl:*)",
   "Bash(wget:*)",

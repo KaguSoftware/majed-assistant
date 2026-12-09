@@ -66,6 +66,14 @@ describe("claude task runner", () => {
     expect(flag(args, "--model")).toBe("opus");
   });
 
+  it("claude args: git log, diff and show cannot write a file with --output", () => {
+    const args = claudeTaskArgs({ bin: "claude", model: undefined }, { appendSystemPrompt: "", allowedBash: [], maxBudgetUsd: 1 });
+    const denied = flag(args, "--disallowedTools")!.split(",");
+    for (const rule of ["Bash(git log *--output*)", "Bash(git diff *--output*)", "Bash(git show *--output*)"]) {
+      expect(denied, rule).toContain(rule);
+    }
+  });
+
   it("claude runner: runs in the worktree, sends the prompt on stdin and reads the result", async () => {
     const steps: string[] = [];
     const i = input({ onStep: (s) => steps.push(s) });
