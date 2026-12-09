@@ -27,7 +27,7 @@ const EnvSchema = z.object({
   SYSTEM_PROMPT_PATH: optional(z.string().min(1)),
 
   OLLAMA_HOST: z.url().default("http://127.0.0.1:11434"),
-  QWEN_MODEL: z.string().min(1).default("qwen3:8b"),
+  QWEN_MODEL: z.string().min(1).default("qwen3:30b-a3b"),
   /**
    * Qwen's context window in tokens. It has to hold the system prompt, every tool and the conversation:
    * when it is too small Ollama silently cuts the start of the prompt, and the model loses tools and re-reads everything each turn.

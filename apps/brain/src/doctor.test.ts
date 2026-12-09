@@ -44,7 +44,7 @@ async function check(overrides: Partial<DoctorDeps> = {}, env: Record<string, st
   const results = await runDoctor(
     coreChecks({
       config: config(env),
-      ollama: fakeOllama([], ["qwen3:8b", "bge-m3:latest"]),
+      ollama: fakeOllama([], ["qwen3:30b-a3b", "qwen3:8b", "bge-m3:latest"]),
       secrets: { get: async () => undefined, set: async () => {}, delete: async () => {} },
       memory: fixedMemory(memoryInputs({ availableGb: 30, gpuGb: 28.1 })),
       run: async (_bin, args) => (args[0] === "--version" ? "2.1.328 (Claude Code)\n" : JSON.stringify({ loggedIn: true })),
@@ -74,14 +74,19 @@ describe("doctor", () => {
       ["supabase", "skip"],
       ["kagu os session", "skip"],
     ]);
-    expect(r["ollama"]?.detail).toBe("running, qwen3:8b is pulled");
+    expect(r["ollama"]?.detail).toBe("running, qwen3:30b-a3b is pulled");
     expect(r["claude code"]?.detail).toBe("2.1.328 (Claude Code), signed in");
   });
 
   it("doctor: the ollama check fails with the pull command when the 30B is not pulled", async () => {
-    const r = await check({}, { QWEN_MODEL: "qwen3:30b-a3b" });
+    const r = await check({ ollama: fakeOllama([], ["qwen3:8b"]) }, { QWEN_MODEL: "qwen3:30b-a3b" });
     expect(r["ollama"]).toMatchObject({ status: "fail", fix: "run: ollama pull qwen3:30b-a3b" });
     expect(r["qwen model"]).toBeUndefined();
+  });
+
+  it("doctor: QWEN_MODEL=qwen3:8b still works as the backup", async () => {
+    const r = await check({}, { QWEN_MODEL: "qwen3:8b" });
+    expect(r["ollama"]).toMatchObject({ status: "ok", detail: "running, qwen3:8b is pulled" });
   });
 
   it("doctor: qwen memory check only warns for the 30B when 10 GB is available and it is not loaded", async () => {
@@ -165,7 +170,7 @@ describe("doctor", () => {
 
   it("doctor: Ollama running without the Qwen model says which model to pull", async () => {
     const r = await check({ ollama: fakeOllama([], ["llama3.1:8b"]) });
-    expect(r["ollama"]).toMatchObject({ status: "fail", detail: "running, but qwen3:8b is not pulled", fix: "run: ollama pull qwen3:8b" });
+    expect(r["ollama"]).toMatchObject({ status: "fail", detail: "running, but qwen3:30b-a3b is not pulled", fix: "run: ollama pull qwen3:30b-a3b" });
   });
 
   it("doctor: Claude Code signed out is a failure", async () => {
@@ -270,7 +275,7 @@ describe("config", () => {
       port: 8787,
       mcpPort: 8788,
       ollamaHost: "http://127.0.0.1:11434",
-      qwenModel: "qwen3:8b",
+      qwenModel: "qwen3:30b-a3b",
       enableDummyTools: false,
       localToken: undefined,
       supabase: undefined,
