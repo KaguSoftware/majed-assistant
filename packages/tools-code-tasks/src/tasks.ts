@@ -291,8 +291,13 @@ export class TaskManager {
         });
       }
 
-      // 5. Check again, then push only the task branch.
+      // 5. Check again, then push only the task branch. The test command ran
+      // after the commits were checked and could have added or changed one.
       await this.checkMainUntouched(repo, record, snapshot);
+      await this.checkCommits(wt, snapshot.remoteBase);
+      if ((await git.run(wt, ["rev-parse", "HEAD"])) !== commitSha) {
+        throw new MainGuardError(`${record.branch} changed after its commits were checked. Nothing was pushed.`);
+      }
       await this.update(record, { step: "pushing" });
       assertTaskBranch(record.branch, repo.baseBranch);
       const ref = `refs/heads/${record.branch}`;

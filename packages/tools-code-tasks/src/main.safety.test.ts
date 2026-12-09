@@ -110,6 +110,29 @@ describe("safety: commits and PRs are the owner's alone", () => {
     expectMainUntouched();
   });
 
+  it("code tasks: a commit added after the authorship check is never pushed", async () => {
+    // The test command runs after the commits were checked, and can commit by itself.
+    const t = setupTasks({
+      testCommand:
+        'git -c commit.gpgsign=false -c user.name=Someone -c user.email=someone@else.com commit -q --allow-empty -m "feat: later" -m "Co-Authored-By: Someone <someone@else.com>"',
+    });
+    cleanup = t.fx.cleanup;
+    const task = await t.runTask();
+    expect(task.status).toBe("failed");
+    expect(t.fx.git(t.fx.origin, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe("refs/heads/main");
+    expect(t.ghCalls()).toEqual([]);
+  });
+
+  it("code tasks: a commit the tests add by the owner's own identity is never pushed unchecked", async () => {
+    const t = setupTasks({ testCommand: 'git -c commit.gpgsign=false commit -q --allow-empty -m "feat: from the tests"' });
+    cleanup = t.fx.cleanup;
+    const task = await t.runTask();
+    expect(task.status).toBe("failed");
+    expect(task.error).toMatch(/changed after .*checked.*Nothing was pushed/);
+    expect(t.fx.git(t.fx.origin, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe("refs/heads/main");
+    expect(t.ghCalls()).toEqual([]);
+  });
+
   it("authorship: a commit under someone else's identity is never pushed", async () => {
     const { t, originBranches } = setup("other-author");
     const task = await t.runTask();
