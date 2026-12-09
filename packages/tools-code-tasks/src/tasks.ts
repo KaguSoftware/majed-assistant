@@ -476,22 +476,24 @@ function prTitle(proposed: string | undefined, record: TaskRecord): string {
 }
 
 /**
- * The description without its file list must be clean. Each listed path is
- * checked for trailers only: CLAUDE.md is a file name, not an attribution. A
- * path with a backtick or line break could escape its code span, so it gets
- * the full check.
+ * Before the push: a changed file named like an AI trailer is refused outright, and the whole description,
+ * file list included, must be clean. Files that only name a tool (CLAUDE.md) are left out of the list by prBody.
  */
 function assertCleanBody(record: TaskRecord, summary: string): void {
-  assertClean("pull request description", prBody({ ...record, changedFiles: [] }, summary));
   for (const file of record.changedFiles) {
-    const problems = /[`\n\r]/.test(file) ? attributionProblems(file) : filePathProblems(file);
+    const problems = filePathProblems(file);
     if (problems.length > 0) throw new AuthorshipError("list of changed files", problems);
   }
+  assertClean("pull request description", prBody(record, summary));
 }
 
 function prBody(record: TaskRecord, summary: string): string {
-  const files = record.changedFiles.slice(0, 50).map((f) => `- \`${f}\``);
-  if (record.changedFiles.length > 50) files.push(`- …and ${record.changedFiles.length - 50} more`);
+  // The description never mentions Claude or AI, not even as a file name (CLAUDE.md, .claude/): such files are counted, not named.
+  const nameable = record.changedFiles.filter((f) => !/[`\n\r]/.test(f) && attributionProblems(f).length === 0);
+  const unnamed = record.changedFiles.length - nameable.length;
+  const files = nameable.slice(0, 50).map((f) => `- \`${f}\``);
+  if (nameable.length > 50) files.push(`- …and ${nameable.length - 50} more`);
+  if (unnamed > 0) files.push(`- ${unnamed} more changed ${unnamed === 1 ? "file" : "files"}, not named here (see the diff)`);
   const tests =
     record.testCommand === undefined
       ? "No test command is set for this repo."

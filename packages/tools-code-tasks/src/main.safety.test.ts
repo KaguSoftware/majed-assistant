@@ -168,12 +168,14 @@ describe("safety: commits and PRs are the owner's alone", () => {
     expect(t.ghCalls()).toEqual([]);
   });
 
-  it("code tasks: a change to the repo's CLAUDE.md opens its PR, the file name is not an attribution", async () => {
+  it("code tasks: a change to the repo's CLAUDE.md opens its PR, and the PR description counts that file without naming it", async () => {
     const { t } = setup("claude-md");
     const task = await t.runTask();
     expect(task.status, task.error).toBe("done");
     expect(task.changedFiles).toEqual(["CLAUDE.md"]);
-    expect(t.ghCalls()[0]!.stdin).toContain("- `CLAUDE.md`");
+    const body = t.ghCalls()[0]!.stdin ?? "";
+    expect(body).not.toMatch(/claude/i);
+    expect(body).toContain("1 more changed file, not named here (see the diff)");
   });
 
   it("code tasks: a changed file named like an AI trailer is refused before anything is pushed", async () => {
