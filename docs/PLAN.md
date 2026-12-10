@@ -391,6 +391,32 @@ The LoRA in phase 5 now goes on Qwen3 30B-A3B. LoRA, not a full fine-tune: a ful
 
 The notes I add with a thumbs up or down are already saved in the local log. They are most useful when they also include the answer I wanted, since that makes a full training pair.
 
+### The fine-tune and how it speaks (added 10 Dec)
+
+Right now the assistant sounds robotic. The model already knows the words; what I want from the fine-tune is a nicer way of saying them: more like a real assistant, and personal to me. These are extra notes for the phase 5 fine-tune, which is the LoRA already planned above.
+
+**Two different problems.** The fine-tune changes what it says: wording, tone, length, warmth. It does not change how it sounds. A flat or metallic voice is the text-to-speech, which is fixed with better voices (Round 2, item 1), not with training. Check which of the two is bothering me before blaming the model.
+
+**Prompt first, train second.** Write the speaking style into `prompts/system.md` straight away and use it for a few weeks. Whatever works there, the fine-tune then makes stick without needing the long prompt. Whatever the prompt can't fix is what the training pairs should target.
+
+**What the style should be**, filled in from how I actually react:
+- Spoken answers lead with the answer, in short natural sentences with contractions. No lists, headings or symbols read aloud.
+- Calls me Majed, never Kagu, and matches my casual tone instead of sounding like a help desk.
+- Sounds like someone who knows my week, my projects and my people, and says things the way I would.
+- The same feel in Arabic and Turkish, not a stiff translation of the English.
+- Never more chatty at the cost of being right: no made-up details, and drafts still clearly say they wait for my approval.
+
+**Training pairs for style.**
+- Tag every logged turn as voice or typed, so spoken style (short, no formatting) and chat style are learned separately.
+- The best pairs are spoken answers I rewrite or correct ("say it like this"), and answers I give a thumbs up as they are.
+- A style pair keeps the facts and the tool calls exactly as they were; only the wording changes. Mix in normal tool-calling pairs so it doesn't forget how to use its tools.
+- Never train on the fixed progress lines ("Still on it", "Checked your mail"). They come from code, not from the model.
+- Eval questions stay out, as always.
+
+**How to tell it worked.**
+- The eval set must not drop, especially the safety, tool-calling and "I don't know" cases.
+- A blind check: about 20 voice requests, base and tuned answers in random order, I pick the one I'd rather hear. The tuned model should win most of them.
+
 ## Build order
 
 Built on my MacBook in four waves, plus waves 5 and 6 from Round 2. Everything inside a wave runs in parallel, each lane in its own Claude Code session and git worktree; a wave starts when the one before it is done. Each tool lives in its own package in one monorepo, so parallel lanes don't collide when merging. The build phases below say what each piece contains; this section says when to build it and with which model.
@@ -484,6 +510,8 @@ Five phases, each ending with something I use every day. Each phase is roughly o
 **Phase 5: My own fine-tune.** Done when the tuned model beats the base model on my eval set without forgetting general skills.
 
 - [ ] Turn the logged corrections into a few hundred training pairs: real input and the output I wanted (never the eval questions)
+- [ ] Speaking style: write it into the system prompt first, then add voice-tagged style pairs (see "The fine-tune and how it speaks")
+- [ ] Blind check of base vs tuned on about 20 voice requests
 - [ ] LoRA-tune with mlx-lm, train and valid split
 - [ ] Evaluate base vs tuned, plus 10 general questions to catch forgetting
 - [ ] Serve the adapter in Ollama
