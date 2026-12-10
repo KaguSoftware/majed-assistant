@@ -289,7 +289,7 @@ export function testBrain(options: TestBrainOptions = {}) {
   const api = createApi(brain, auth);
 
   /** Sends a chat message through the HTTP API and returns the parsed event stream. */
-  async function chat(message: string, extra: { conversationId?: string; token?: string; think?: boolean } = {}) {
+  async function chat(message: string, extra: { conversationId?: string; token?: string; think?: boolean; voice?: "continue" | "new" } = {}) {
     const { token = OWNER_TOKEN, ...body } = extra;
     const response = await api.request("/v1/chat", {
       method: "POST",

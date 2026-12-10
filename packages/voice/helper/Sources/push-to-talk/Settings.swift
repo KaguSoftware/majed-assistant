@@ -324,8 +324,19 @@ struct AnswerGate {
     }
 }
 
+/// Whether a `turn.started` line says the conversation already had answers. Nil for any other line.
+func turnStartedContinued(_ line: String) -> Bool? {
+    guard line.hasPrefix("data:"), line.contains("\"turn.started\"") else { return nil }
+    let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+    guard let data = json.data(using: .utf8),
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          object["type"] as? String == "turn.started" else { return nil }
+    return (object["continued"] as? Bool) ?? false
+}
+
 /// The hotkey and the wake phrase keep separate conversations, so a question someone else asks with the wake phrase
-/// never sees what was asked with the hotkey.
+/// never sees what was asked with the hotkey. Since 10 Dec the hotkey's conversation is kept by the brain (shared
+/// with live talk, 30 minutes, kept across restarts), so only `wake` is used; `hotkey` stays for the checks below.
 struct Conversations: Equatable {
     var hotkey: String?
     var wake: String?
@@ -642,6 +653,9 @@ func runSelfTest() -> Bool {
     conversations.record("wake-2", afterWake: true)
     conversations.reset()
     check("conversations: New conversation clears both", conversations == Conversations())
+    check("turn started: reads continued true", turnStartedContinued("data: {\"type\":\"turn.started\",\"conversationId\":\"c1\",\"continued\":true}") == true)
+    check("turn started: a missing continued means a new conversation", turnStartedContinued("data: {\"type\":\"turn.started\",\"conversationId\":\"c1\"}") == false)
+    check("turn started: other lines give nothing", turnStartedContinued("data: {\"type\":\"text.delta\",\"text\":\"turn.started\"}") == nil && turnStartedContinued("event: turn.started") == nil)
 
     check("wake setting: the wake phrase is off unless VOICE_WAKE=on", !empty.wake && Settings.from(environment: ["VOICE_WAKE": "on"], file: [:], envFile: nil).wake && !Settings.from(environment: ["VOICE_WAKE": "banana"], file: [:], envFile: nil).wake)
     check("wake setting: VOICE_WAKE=on in the env file turns it on", Settings.from(environment: [:], file: ["VOICE_WAKE": "on"], envFile: nil).wake)

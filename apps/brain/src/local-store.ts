@@ -71,6 +71,11 @@ create table if not exists draft_events (
   data text not null
 );
 create index if not exists draft_events_by_conversation on draft_events(conversation_id, at);
+create table if not exists voice_session (
+  user_id text primary key,
+  conversation_id text not null,
+  last_at text not null
+);
 create table if not exists feedback (
   id integer primary key autoincrement,
   turn_id text not null,
@@ -354,6 +359,22 @@ export class LocalStore {
     this.db
       .prepare("insert into feedback (turn_id, user_id, rating, note, created_at) values (?, ?, ?, ?, ?)")
       .run(feedback.turnId, feedback.userId, feedback.rating, feedback.note ?? null, feedback.at);
+  }
+
+  /** The conversation voice questions continue, and when I last spoke in it. */
+  voiceSession(userId: string): { conversationId: string; lastAt: string } | undefined {
+    const row = this.db.prepare("select conversation_id, last_at from voice_session where user_id = ?").get(userId) as { conversation_id: string; last_at: string } | undefined;
+    return row ? { conversationId: row.conversation_id, lastAt: row.last_at } : undefined;
+  }
+
+  setVoiceSession(userId: string, conversationId: string, at: string): void {
+    this.db
+      .prepare("insert into voice_session (user_id, conversation_id, last_at) values (?, ?, ?) on conflict(user_id) do update set conversation_id = excluded.conversation_id, last_at = excluded.last_at")
+      .run(userId, conversationId, at);
+  }
+
+  clearVoiceSession(userId: string): void {
+    this.db.prepare("delete from voice_session where user_id = ?").run(userId);
   }
 
   /** Every feedback row of one user, oldest first. Local only: for training pairs and the feedback sweep. */

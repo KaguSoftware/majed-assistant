@@ -54,6 +54,8 @@ const EnvSchema = z.object({
     .min(1)
     .default("-1")
     .refine((v) => parseKeepAlive(v) !== undefined, 'QWEN_KEEP_ALIVE must look like "5m", "90s", "1h" or a number of seconds'),
+  /** Minutes after my last voice question that the next one still continues the same conversation. */
+  VOICE_CONTINUE_MINUTES: z.coerce.number().min(1).max(24 * 60).default(30),
   /** Load Qwen when the brain starts (at login), after the memory check, so the first question is fast. "no" turns it off. */
   QWEN_PRELOAD: z.enum(["yes", "no"]).default("yes"),
   /** Free memory, in GB, the brain wants before it loads Qwen. Default: a guess from the model's size. */
@@ -93,6 +95,7 @@ export interface Config {
   qwenKeepAlive: string;
   /** Load Qwen at start-up, after the memory check. */
   qwenPreload: boolean;
+  voiceContinueMs: number;
   qwenMinFreeGb: number | undefined;
   evalJudgeModel: string | undefined;
   claude: {
@@ -128,6 +131,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     qwenNumCtx: e.QWEN_NUM_CTX,
     qwenKeepAlive: e.QWEN_KEEP_ALIVE,
     qwenPreload: e.QWEN_PRELOAD === "yes",
+    voiceContinueMs: e.VOICE_CONTINUE_MINUTES * 60_000,
     qwenMinFreeGb: e.QWEN_MIN_FREE_GB,
     evalJudgeModel: e.EVAL_JUDGE_MODEL,
     claude: {

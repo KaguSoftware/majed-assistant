@@ -104,6 +104,7 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     ...(config.qwenThinkingModel ? { qwenThinkingModel: config.qwenThinkingModel } : {}),
     thinkingLingerMs: config.qwenThinkingLingerMs,
     qwenNumCtx: config.qwenNumCtx,
+    voiceContinueMs: config.voiceContinueMs,
     ...(people ? { people } : {}),
     memoryCheck: async (model) => {
       const inputs = await memory.inputs(model);

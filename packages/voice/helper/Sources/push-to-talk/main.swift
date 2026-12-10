@@ -85,9 +85,12 @@ struct BrainApi {
     }
 
     /// Sends a chat message and reads the answer as it streams. `onText` gets each piece the gate lets through, as it is written.
-    func chat(_ message: String, conversationId: String?, gate: AnswerGate, onText: @escaping (String) -> Void) async throws -> ChatOutcome {
+    /// `voice`: "continue" or "new" for push-to-talk, so it shares the brain's one voice conversation (30 minutes,
+    /// kept across restarts). `onStarted` hears whether that conversation already had answers.
+    func chat(_ message: String, conversationId: String?, voice: String? = nil, gate: AnswerGate, onStarted: ((Bool) -> Void)? = nil, onText: @escaping (String) -> Void) async throws -> ChatOutcome {
         var body: [String: Any] = ["message": message]
         if let conversationId { body["conversationId"] = conversationId }
+        if let voice { body["voice"] = voice }
         let request = try request("v1/chat", contentType: "application/json", body: JSONSerialization.data(withJSONObject: body))
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
@@ -105,6 +108,7 @@ struct BrainApi {
         }
         var gate = gate
         for try await line in bytes.lines {
+            if let onStarted, let continued = turnStartedContinued(line) { onStarted(continued) }
             guard let event = parseChatLine(line) else { continue }
             if case .finished(let reply) = event { return .answered(reply) }
             switch gate.pass(event) {
@@ -160,6 +164,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private var liveTimer: Timer?
     /// Follow-up questions stay in one conversation until "New conversation" is chosen. Wake-phrase questions keep their own.
     private var conversations = Conversations()
+    /// Set by "New conversation" in the menu: the next push-to-talk question starts a new voice conversation.
+    private var freshNext = false
 
     /// A press shorter than this is treated as a slip, not a question.
     private let shortestRecording: TimeInterval = 0.4
@@ -364,6 +370,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
     @objc private func newConversation() {
         conversations.reset()
+        // The brain keeps the shared voice conversation; the next push-to-talk question tells it to start fresh.
+        freshNext = true
         show(.idle, "New conversation", detail: "The next question starts fresh.", stayFor: 2)
         setMenu(.idle, "Ready (new conversation)")
     }
@@ -630,7 +638,16 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             speaker.begin()
             timer.chatStarted()
             let turn = work
-            let outcome = try await api.chat(heard, conversationId: conversations.id(afterWake: afterWake), gate: AnswerGate(afterWake: afterWake, allowlist: settings.wakeTools)) { [weak self] text in
+            // Push-to-talk shares the brain's voice conversation. Wake questions keep their own, so someone else in the
+            // room saying the wake phrase can never ask for an answer from my push-to-talk conversation.
+            let voiceMode: String? = afterWake ? nil : (freshNext ? "new" : "continue")
+            let onStarted: ((Bool) -> Void)? = afterWake ? nil : { [weak self] continued in
+                DispatchQueue.main.async {
+                    guard let self, self.work == turn else { return }
+                    self.show(.working, continued ? "Thinking… (same conversation)" : "Thinking… (new conversation)", detail: "You: \(heard)")
+                }
+            }
+            let outcome = try await api.chat(heard, conversationId: afterWake ? conversations.id(afterWake: true) : nil, voice: voiceMode, gate: AnswerGate(afterWake: afterWake, allowlist: settings.wakeTools), onStarted: onStarted) { [weak self] text in
                 // Streamed pieces arrive off the main thread. Each whole sentence is spoken as soon as it is written.
                 DispatchQueue.main.async {
                     guard let self, self.work == turn else { return }
@@ -648,7 +665,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 }
                 return
             }
-            conversations.record(reply.conversationId, afterWake: afterWake)
+            if afterWake { conversations.record(reply.conversationId, afterWake: true) } else { freshNext = false }
             // Queued behind the streamed pieces above, so the answer is closed only after the last of them has landed.
             DispatchQueue.main.async {
                 guard self.work == turn else { return }

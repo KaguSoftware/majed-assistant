@@ -32,6 +32,12 @@ export const ChatRequestSchema = z.object({
   message: z.string().trim().min(1).max(20_000),
   /** Force Qwen's thinking mode on or off. Default: on for long messages only. */
   think: z.boolean().optional(),
+  /**
+   * Voice clients (push-to-talk, wake phrase, live talk) share one conversation. "continue" with no
+   * `conversationId` picks it up if I spoke in the last VOICE_CONTINUE_MINUTES (default 30), otherwise starts a
+   * new one; "new" always starts a new one. Saying "new conversation" does the same as "new". Added 10 Dec.
+   */
+  voice: z.enum(["continue", "new"]).optional(),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
@@ -81,6 +87,8 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     /** Which model is answering. Show it with the answer. */
     model: ModelSchema,
     reason: z.enum(["default", "asked", "task"]),
+    /** True when this conversation already had answers before this turn, so the client can say "continuing". */
+    continued: z.boolean().optional(),
   }),
   /** Text as it streams. Replace it with `turn.finished.answer` at the end. */
   z.object({ type: z.literal("text.delta"), text: z.string() }),

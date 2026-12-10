@@ -19,6 +19,7 @@ import { answerRow, claudeRunRow, draftRow, feedbackRow, requestRow, toolCallRow
 import type { NamedResult } from "./doctor.js";
 import type { LocalStore, StoredTurn } from "./local-store.js";
 import { feedbackSavedAnswer, parseFeedbackCommand, type FeedbackCommand } from "./feedback-command.js";
+import { VOICE_CONTINUE_MS, isNewConversationCommand } from "./voice-session.js";
 import type { McpRuns } from "./mcp-http.js";
 import { isOffloadCommand, type MemoryVerdict } from "./model-memory.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
@@ -129,6 +130,8 @@ export interface BrainDeps {
    */
   thinkingLingerMs?: number;
   qwenNumCtx: number;
+  /** How long after my last voice question the next one still continues that conversation. Default 30 minutes. */
+  voiceContinueMs?: number;
   /** Looks at free memory for a model that is about to load. Without it nothing is checked. */
   memoryCheck?: (model: string) => Promise<MemoryVerdict>;
   /** The people directory for the context packet. Without it nobody is looked up. */
@@ -209,10 +212,25 @@ export class Brain {
     }
   }
 
-  /** Returns the conversation id to use. Throws if it belongs to another user. */
-  openConversation(caller: Caller, conversationId: string | undefined): string {
-    const id = conversationId ?? randomUUID();
-    this.deps.store.openConversation(id, caller.userId, this.now().toISOString());
+  /**
+   * Returns the conversation id to use. Throws if it belongs to another user.
+   * Voice questions with no id share one conversation: the one I last spoke in, if that was within
+   * `voiceContinueMs`, otherwise a new one. "new", or saying "new conversation", always starts fresh.
+   */
+  openConversation(caller: Caller, conversationId: string | undefined, voice?: { mode: "continue" | "new" | undefined; message: string }): string {
+    const { store } = this.deps;
+    let id = conversationId;
+    if (!id && voice?.mode) {
+      const fresh = voice.mode === "new" || isNewConversationCommand(voice.message);
+      if (fresh) store.clearVoiceSession(caller.userId);
+      else {
+        const session = store.voiceSession(caller.userId);
+        const window = this.deps.voiceContinueMs ?? VOICE_CONTINUE_MS;
+        if (session && this.now().getTime() - Date.parse(session.lastAt) <= window) id = session.conversationId;
+      }
+    }
+    id ??= randomUUID();
+    store.openConversation(id, caller.userId, this.now().toISOString());
     return id;
   }
 
@@ -267,7 +285,7 @@ export class Brain {
       request: request.message,
     });
     this.live.set(turnId, emit);
-    emit({ type: "turn.started", turnId, conversationId, model: routed.model, reason: routed.reason });
+    emit({ type: "turn.started", turnId, conversationId, model: routed.model, reason: routed.reason, continued: earlier.length > 0 });
 
     let outcome: { answer: string; stopReason: StopReason; costUsd?: number; claudeTurns?: number };
     let feedback: FeedbackCommand | undefined;
@@ -276,7 +294,9 @@ export class Brain {
         routed.model === "qwen"
           ? isOffloadCommand(routed.text)
             ? await this.offload()
-            : (feedback = parseFeedbackCommand(routed.text))
+            : request.voice && earlier.length === 0 && isNewConversationCommand(routed.text)
+              ? { answer: "Okay, new conversation. What's up?", stopReason: "answered" as const }
+              : (feedback = parseFeedbackCommand(routed.text))
               ? this.saveFeedbackCommand(caller, turnId, earlier.at(-1), feedback)
               : // Thinking depends on what the caller wrote, not on the note added above.
             // The note comes after what Majed wrote. Put first, an English note made Qwen answer Turkish questions in English.
@@ -288,6 +308,8 @@ export class Brain {
     }
     if (options.interrupted && signal.aborted && outcome.stopReason === "error") outcome = { ...outcome, ...interrupted(streamed) };
 
+    // Voice questions keep the shared conversation's clock, so the next one within the window continues here.
+    if (request.voice) store.setVoiceSession(caller.userId, conversationId, this.now().toISOString());
     const isPrivate = wasPrivate || state.privateRead;
     store.updateConversation(conversationId, { private: isPrivate, taintedBy: [...state.untrustedSources] });
     const durationMs = Date.now() - started;

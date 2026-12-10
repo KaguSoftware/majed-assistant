@@ -161,12 +161,13 @@ async function speech(model: BrainLLM) {
 }
 
 describe("voice progress in the live stream", () => {
-  const fast: ProgressTiming = { firstMs: 40, repeatMs: 80, maxMs: 300, tickMs: 10 };
+  // A long repeat gap, so exactly one "still" line comes before the tool finishes, however busy the machine is.
+  const fast: ProgressTiming = { firstMs: 40, repeatMs: 5_000, maxMs: 5_000, tickMs: 10 };
 
   it("progress stream: a slow tool turn speaks progress, then the full answer", async () => {
     const brain = slowBrain([
       { type: "turn.started", turnId: TURN, conversationId: CONVERSATION },
-      70,
+      200,
       { type: "tool.call", tool: "gmail_search_mail", ok: true, kind: "read" },
       60,
       { type: "text.delta", text: "You have three unread threads." },

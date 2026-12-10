@@ -104,7 +104,7 @@ describe("brain client", () => {
     expect(events.map((e) => e.type)).toEqual(["turn.started", "text.delta", "text.delta"]);
     expect(seen?.url).toBe("http://127.0.0.1:8787/v1/chat");
     expect((seen?.init.headers as Record<string, string>).authorization).toBe("Bearer local-token");
-    expect(JSON.parse(String(seen?.init.body))).toEqual({ message: "what's on tomorrow", conversationId: CONVERSATION });
+    expect(JSON.parse(String(seen?.init.body))).toEqual({ message: "what's on tomorrow", conversationId: CONVERSATION, voice: "continue" });
   });
 
   it("brain client: chat opts in to the interrupted stop reason, so a cut-off answer is kept", async () => {

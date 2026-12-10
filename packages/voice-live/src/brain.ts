@@ -95,7 +95,8 @@ export function createBrainClient(baseUrl: string, token: string, fetchImpl: typ
         method: "POST",
         // Opts in to the brain's `interrupted` stop reason: talking over an answer keeps what was already said.
         headers: { ...headers("application/json"), [STOP_REASONS_HEADER]: "interrupted" },
-        body: JSON.stringify(conversationId ? { message, conversationId } : { message }),
+        // "continue": live talk joins the same voice conversation as push-to-talk (the brain keeps it 30 minutes).
+        body: JSON.stringify(conversationId ? { message, conversationId, voice: "continue" } : { message, voice: "continue" }),
         signal,
       });
       if (!response.ok) throw await refusal(response);

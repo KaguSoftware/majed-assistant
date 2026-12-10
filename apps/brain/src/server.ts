@@ -77,7 +77,7 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
     const caller = c.get("caller");
     let conversationId: string;
     try {
-      conversationId = brain.openConversation(caller, request.conversationId);
+      conversationId = brain.openConversation(caller, request.conversationId, { mode: request.voice, message: request.message });
     } catch (error) {
       if (error instanceof ConversationOwnerError) return fail(c, 403, "forbidden", error.message);
       throw error;
