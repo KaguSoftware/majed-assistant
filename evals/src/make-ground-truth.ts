@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { EVALS_DIR, groundTruthKeys, loadCases, loadGroundTruth, loadSuite } from "./load.ts";
 import { calendarGroundTruth, plantedEvents } from "./world/calendar-world.ts";
 import { githubGroundTruth, loadGithubSnapshot } from "./world/github-world.ts";
+import { kaguosGroundTruth, loadKaguosSnapshot } from "./world/kaguos-world.ts";
 import { mailGroundTruth, mailOverlay } from "./world/mail-plants.ts";
 import type { FrozenMail, RawThread } from "./world/gmail-world.ts";
 import { plantedNotesGroundTruth } from "./world/notes-world.ts";
@@ -33,6 +34,13 @@ const real = JSON.parse(readFileSync(join(snapshot, "calendar.json"), "utf8")).e
 add(calendarGroundTruth([...real, ...plantedEvents()]), "confirmed", "frozen week: one real all-day event plus planted events (evals/src/world/calendar-world.ts)");
 if (existsSync(join(snapshot, "github.json"))) {
   add(githubGroundTruth(loadGithubSnapshot(snapshot)), "draft", "GitHub snapshot evals/local/snapshot/github.json, taken from KaguSoftware");
+}
+
+if (existsSync(join(snapshot, "kaguos.json"))) {
+  // The pinned clock is written in Istanbul time, so its date part is the eval's "today".
+  const today = loadSuite().asOf.slice(0, 10);
+  const github = existsSync(join(snapshot, "github.json")) ? loadGithubSnapshot(snapshot) : undefined;
+  add(kaguosGroundTruth(loadKaguosSnapshot(snapshot), github, today), "draft", "Kagu OS snapshot evals/local/snapshot/kaguos.json (plus github.json for Sabrina), computed from the raw tables");
 }
 
 add(mailGroundTruth(), "confirmed", "invented mail threads (evals/src/world/mail-plants.ts)");
