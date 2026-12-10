@@ -33,6 +33,13 @@ Most likely causes, in order. Check with `pnpm run doctor` (the four "whatsapp s
 3. The draft waits in Approvals and must be approved within 15 minutes; groups and `@lid` chats are refused.
 4. The helper lost its Accessibility permission after a rebuild: remove `WhatsAppSendHelper` there and add it again.
 
+### WhatsApp group sending (built 10 Dec, off by default)
+
+Set `WHATSAPP_SEND_GROUPS=on` (with `WHATSAPP_SEND_ENABLED=on`), rebuild the helper with
+`helpers/whatsapp-send/build.sh` (its self-test runs) and re-add `WhatsAppSendHelper` in Accessibility. Try it first
+on a small test group. The helper's search steps were never run against WhatsApp's real window; if anything
+differs, the send stops before pressing and says why. A group whose name another chat contains is always refused.
+
 ### The eval set: what is left before the 8B vs 30B run
 
 - `evals/ground-truth.local.json` (gitignored, never committed) has my answers so far: the two PLAN.md sources,

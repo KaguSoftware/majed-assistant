@@ -26,6 +26,8 @@ export interface SendWorldOptions {
   ui?: FakeUiOptions;
   /** No UI layer at all, as in a package made without the real one. */
   noUi?: boolean;
+  /** The chat the confirming row is written to when send is pressed. Default: Parsa. */
+  confirmChat?: string;
   /** What send writes into the fixture database when pressed. By default: my message, the pressed text, now. */
   confirm?: "row" | "none" | "other-text" | "old-row" | "other-chat";
   timing?: Partial<SendTiming>;
@@ -75,7 +77,7 @@ export function sendWorld(options: SendWorldOptions = {}) {
     onPress: ({ text }) => {
       if (confirm === "none") return;
       const at = confirm === "old-row" ? new Date(clock.getTime() - 60_000).toISOString() : clock.toISOString();
-      const chat = confirm === "other-chat" ? "905551110002@s.whatsapp.net" : PARSA;
+      const chat = confirm === "other-chat" ? "905551110002@s.whatsapp.net" : (options.confirmChat ?? PARSA);
       fixture.addMessage({ chat, text: confirm === "other-text" ? `${text}!` : text, at, fromMe: true });
     },
     ...options.ui,

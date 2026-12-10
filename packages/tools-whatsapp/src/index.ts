@@ -21,6 +21,8 @@ import {
   DEFAULT_MAX_DRAFT_AGE_MIN,
   draftExpiry,
   reportInterrupted,
+  GROUP_JID,
+  groupLookalikes,
   PERSON_JID,
   SEND_TEXT_MAX,
   SendPayloadSchema,
@@ -240,6 +242,8 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
 
   const ui = options.ui;
   const sendEnabled = () => SendEnabledSchema.safeParse(host.env("WHATSAPP_SEND_ENABLED")).success;
+  /** Groups too, only with WHATSAPP_SEND_GROUPS=on as well: a group is opened through WhatsApp's search by its exact name. */
+  const groupsEnabled = () => SendEnabledSchema.safeParse(host.env("WHATSAPP_SEND_GROUPS")).success;
   const age = MaxDraftAgeSchema.safeParse(host.env("WHATSAPP_SEND_MAX_DRAFT_AGE_MIN"));
   const maxDraftAgeMs = (age.success ? age.data : DEFAULT_MAX_DRAFT_AGE_MIN) * 60_000;
   const draftSend = defineDraftTool({
@@ -251,7 +255,7 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
     description:
       "Sends a WhatsApp message to one person from Majed's own number, once he approves it. Use it when Majed asks you to send or reply on WhatsApp. " +
       "The approval card shows the chat, the number and the exact text; after approval the assistant sends it from WhatsApp desktop and confirms it. " +
-      "`chat` is the chat's exact name or its chat id; `text` is exactly what will be sent. Not for groups. Use whatsapp_draft instead when Majed wants to press send himself.",
+      "`chat` is the chat's exact name or its chat id; `text` is exactly what will be sent. Groups only when group sending is turned on, and only a group whose name no other chat shares or contains. Use whatsapp_draft instead when Majed wants to press send himself.",
     input: z.object({ chat: z.string().min(1).max(200), text: z.string().min(1).max(SEND_TEXT_MAX) }),
     payload: SendPayloadSchema,
     result: SendResultSchema,
@@ -267,9 +271,17 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
           );
         }
         if (resolved.chat.isGroup) {
-          throw new Error("That is a group chat. Groups cannot be sent to automatically; use whatsapp_draft so Majed sends it himself.");
-        }
-        if (!PERSON_JID.test(resolved.chat.jid)) {
+          if (!groupsEnabled()) {
+            throw new Error("That is a group chat, and sending to groups is turned off (WHATSAPP_SEND_GROUPS). Use whatsapp_draft so Majed sends it himself.");
+          }
+          if (!GROUP_JID.test(resolved.chat.jid)) throw new Error("That group's id is not one WhatsApp uses for groups, so it cannot be sent to.");
+          const lookalikes = groupLookalikes(reader, resolved.chat.jid, resolved.chat.name);
+          if (lookalikes.length > 0) {
+            throw new Error(
+              `Another chat has the same or a similar name (${lookalikes.join(", ")}), so WhatsApp's search could open the wrong one. Use whatsapp_draft so Majed sends it himself.`,
+            );
+          }
+        } else if (!PERSON_JID.test(resolved.chat.jid)) {
           const what = resolved.chat.jid.endsWith("@lid") ? "a WhatsApp privacy id (@lid)" : "an id that is not a phone number";
           throw new Error(`That chat is stored under ${what}, so it cannot be opened with a send link. Use whatsapp_draft so Majed sends it himself.`);
         }
@@ -282,7 +294,7 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
       body: text,
       fields: [
         { label: "Chat", value: chatName },
-        { label: "Number", value: `+${PERSON_JID.exec(chatJid)?.[1] ?? chatJid}` },
+        GROUP_JID.test(chatJid) ? { label: "Group", value: "Yes: opened through WhatsApp's search by its exact name" } : { label: "Number", value: `+${PERSON_JID.exec(chatJid)?.[1] ?? chatJid}` },
         { label: "Expires", value: draftExpiry(draftedAt, maxDraftAgeMs) },
         {
           label: "On approval",
@@ -299,6 +311,7 @@ export function createWhatsAppPackage(host: HostServices, options: WhatsAppOptio
           ui,
           steps: options.steps,
           enabled: sendEnabled,
+          groupsEnabled,
           maxDraftAgeMs,
           openReader,
           dataDir: host.dataDir,

@@ -151,7 +151,8 @@ function isTheChat(candidate: string, expected: ExpectedChat): boolean {
   const want = normalName(expected.chatName);
   if (name === want || name.replace(SELF_SUFFIX, "") === want) return true;
   // An unsaved number shows as the number, formatted: "+90 555 111 00 01".
-  return /^[+\d\s().-]+$/.test(name) && name.replace(/\D/g, "") === expected.phoneDigits;
+  // A group has no number ("" here), so only its exact name confirms it.
+  return expected.phoneDigits.length > 0 && /^[+\d\s().-]+$/.test(name) && name.replace(/\D/g, "") === expected.phoneDigits;
 }
 
 const isTextField = (screen: Screen) => screen.focusedRole !== null && TEXT_ROLES.has(screen.focusedRole);

@@ -39,9 +39,13 @@ import {
 export const SEND_TEXT_MAX = 2_000;
 /** A person's chat, stored under their phone number. Groups and privacy ids (@lid) have no `whatsapp://send` link. */
 export const PERSON_JID = /^(\d{6,15})@s\.whatsapp\.net$/;
+/** A group chat. It has no `whatsapp://send` link, so it is opened through WhatsApp's search by its exact name. */
+export const GROUP_JID = /^\d{6,30}(?:-\d{6,15})?@g\.us$/;
 
 export const SendPayloadSchema = z.object({
-  chatJid: z.string().regex(PERSON_JID, "only a person's chat stored under a phone number can be sent to"),
+  chatJid: z
+    .string()
+    .refine((j) => PERSON_JID.test(j) || GROUP_JID.test(j), "only a person's chat stored under a phone number, or a group, can be sent to"),
   chatName: z.string().min(1).max(200),
   text: z
     .string()
@@ -84,6 +88,8 @@ export interface SendDeps {
   steps: SendSteps | undefined;
   /** WHATSAPP_SEND_ENABLED=on, read at the moment of sending. */
   enabled: () => boolean;
+  /** WHATSAPP_SEND_GROUPS=on, read at the moment of sending. Off by default: group sends open the chat through search. */
+  groupsEnabled?: () => boolean;
   /** A draft older than this when approved is refused. */
   maxDraftAgeMs: number;
   openReader: () => WhatsAppReader;
@@ -207,6 +213,18 @@ export function draftExpiry(draftedAt: string, maxDraftAgeMs: number): string {
   return `Approve by ${when} (Istanbul time); after that it is refused and you ask again`;
 }
 
+/**
+ * Other chats a search for this group's name would also show: any chat whose name contains it, apart from the
+ * group itself. A group is only sent to when this is empty, so the search can only open the right one.
+ */
+export function groupLookalikes(reader: WhatsAppReader, groupJid: string, groupName: string): string[] {
+  return reader
+    .findChats(groupName.trim(), 10_000)
+    .filter((c) => c.jid !== groupJid)
+    .map((c) => c.name)
+    .slice(0, 5);
+}
+
 export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx: ExecuteContext): Promise<SendResult> {
   const timing = { ...DEFAULT_TIMING, ...deps.timing };
   const now = () => deps.now().getTime();
@@ -236,6 +254,11 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
   if (approvedAt - Date.parse(payload.draftedAt) > deps.maxDraftAgeMs) {
     const minutes = Math.round(deps.maxDraftAgeMs / 60_000);
     throw new SendError(`Refused: this draft was more than ${minutes} minutes old when it was approved. Ask again for a fresh draft. ${NOT_SENT}`);
+  }
+
+  const isGroup = GROUP_JID.test(payload.chatJid);
+  if (isGroup && !(deps.groupsEnabled?.() ?? false)) {
+    throw new SendError(`Refused: sending to WhatsApp groups is turned off (WHATSAPP_SEND_GROUPS is not "on"). ${NOT_SENT}`);
   }
 
   // 2. One send per draft, ever: claimed on disk before anything touches WhatsApp.
@@ -281,7 +304,12 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
   }
   // From here the helper can get this send's number and text, but only with a code minted below, step by step.
   const pressBy = approvedAt + timing.pressWithinMs;
-  const session = deps.steps.open(grant.draftId, { phone: PERSON_JID.exec(payload.chatJid)?.[1] ?? "", text: payload.text, pressBy });
+  const session = deps.steps.open(grant.draftId, {
+    phone: PERSON_JID.exec(payload.chatJid)?.[1] ?? "",
+    text: payload.text,
+    pressBy,
+    ...(isGroup ? { group: payload.chatName } : {}),
+  });
   const ticket = (step: StepName) => ({ draftId: grant.draftId, code: session.issue(step) });
   /** One helper run of one step; its result comes from the session, as the helper reported it to the brain. */
   const runStep = async (step: StepName, call: (t: { draftId: string; code: string }) => Promise<void>): Promise<unknown> => {
@@ -298,9 +326,17 @@ export async function sendApprovedDraft(deps: SendDeps, rawPayload: unknown, ctx
     if (ctx.signal.aborted) return stop("the send was cancelled");
     if (!(await ui.accessibilityAllowed())) throw new PermissionError();
     if (!(await ui.running())) return stop("WhatsApp desktop is not running; open it and draft the message again");
-    const before = withReader(deps, (reader) => ({ chat: reader.chatByJid(payload.chatJid), lastId: reader.maxMessageId() }));
+    const before = withReader(deps, (reader) => ({
+      chat: reader.chatByJid(payload.chatJid),
+      lastId: reader.maxMessageId(),
+      // A group is found by typing its name into WhatsApp's search: no other chat may show up for that name.
+      lookalikes: isGroup ? groupLookalikes(reader, payload.chatJid, payload.chatName) : [],
+    }));
     if (!before.chat) return stop(`WhatsApp has no chat with ${payload.chatName}`);
-    if (before.chat.isGroup) return stop("that chat is a group, and groups cannot be sent to this way");
+    if (before.chat.isGroup !== isGroup) return stop(isGroup ? "that chat is not a group" : "that chat is a group, and the draft was for a person");
+    if (before.lookalikes.length > 0) {
+      return stop(`another chat has the same or a similar name (${before.lookalikes.join(", ")}), so searching for the group could open the wrong one`);
+    }
     // An edit can pair any name with any number: the screen is checked against WhatsApp's own name for the number.
     if (normalName(before.chat.name) !== normalName(payload.chatName)) {
       return stop(`the name on the card (${payload.chatName}) does not match WhatsApp's name for that number (${before.chat.name})`);

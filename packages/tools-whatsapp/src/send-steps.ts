@@ -42,8 +42,11 @@ export interface PortOwner {
 }
 
 export interface SendInputs {
+  /** A person's number, or "" for a group. */
   phone: string;
   text: string;
+  /** A group's exact name, opened through WhatsApp's search (WHATSAPP_SEND_GROUPS=on). Absent for a person. */
+  group?: string;
   /** Epoch ms: no step begins after this. */
   pressBy: number;
 }
@@ -142,8 +145,8 @@ export function createSendSteps(options: { port?: number; now: () => Date; log: 
       ticket.begun = true;
       ticket.reportKey = randomBytes(32);
       const reportKey = ticket.reportKey.toString("hex");
-      const { phone, text, pressBy } = session.inputs;
-      if (step === "open-chat") return { status: 200, body: { input: { phone, text }, reportKey } };
+      const { phone, text, pressBy, group } = session.inputs;
+      if (step === "open-chat") return { status: 200, body: { input: group ? { phone, text, group } : { phone, text }, reportKey } };
       if (step === "press-send") return { status: 200, body: { input: { text, header: session.header, pressBy }, reportKey } };
       return { status: 200, body: { input: {}, reportKey } };
     }

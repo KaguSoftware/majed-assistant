@@ -42,7 +42,7 @@ See docs/PLAN.md for the full spec.
 
 ## Settings (read by name, from `.env.local`)
 
-`KAGUOS_SUPABASE_URL` and `KAGUOS_SUPABASE_ANON_KEY` turn the watcher on. `WHATSAPP_WATCHER=off` turns it off. `WHATSAPP_DB_PATH` overrides the database location. `WHATSAPP_SEND_ENABLED=on` turns sending on (anything else, or unset, is off). `WHATSAPP_SEND_MAX_DRAFT_AGE_MIN` (default 15) is how old a send draft may be when approved. `WHATSAPP_SEND_HELPER_PATH` points at another build of the helper app (its bundle id must still be the helper's).
+`KAGUOS_SUPABASE_URL` and `KAGUOS_SUPABASE_ANON_KEY` turn the watcher on. `WHATSAPP_WATCHER=off` turns it off. `WHATSAPP_DB_PATH` overrides the database location. `WHATSAPP_SEND_ENABLED=on` turns sending on (anything else, or unset, is off). `WHATSAPP_SEND_MAX_DRAFT_AGE_MIN` (default 15) is how old a send draft may be when approved. `WHATSAPP_SEND_GROUPS=on` (with sending on) also lets `whatsapp_draft_send` send to a group: see "Groups" below. `WHATSAPP_SEND_HELPER_PATH` points at another build of the helper app (its bundle id must still be the helper's).
 
 The watcher runs inside the brain service, so it only watches while the brain is up.
 
@@ -61,3 +61,12 @@ The watcher runs inside the brain service, so it only watches while the brain is
 ## After a crash
 
 If the brain dies between claiming a send and recording its outcome, the next start finds the record still "claimed" (`interruptedDrafts`, called once by the brain at start). It marks the record "interrupted" and the gateway marks the draft failed: "The brain stopped in the middle of this send. It may or may not have gone out: check the chat in WhatsApp". Majed sees it in the approvals inbox and in the next turn's note, like any failed draft. Nothing is resent and the helper is never started. A record that already has an outcome is left alone, and so is one claimed in the last 2 minutes: a second brain started while the launchd one is mid-send must not mark that live send failed. The next start picks it up.
+
+## Groups (added 10 Dec, off unless `WHATSAPP_SEND_GROUPS=on`)
+
+A group has no `whatsapp://send` link (that link takes a phone number only), and WhatsApp never shows a group's id on screen. So a group is opened through WhatsApp's own search, by its exact name:
+
+- Drafting refuses a group when any other chat's name contains the group's name (`groupLookalikes` in `send.ts`), since the search would show both. The same check runs again at send time, before WhatsApp is touched.
+- The helper types the exact name into the search field, needs exactly one result row whose text is exactly that name, opens it, and puts the approved text into the empty message field. Anything else stops it.
+- The usual screen check and press-send then confirm the open chat's header is exactly the group's name (no number fallback, since a group has none) and the field holds exactly the approved text, before send is pressed once. The database confirms the row as for a person.
+- The helper's search steps were written without a Mac to try them on; the first real group send is their first test. If WhatsApp's window differs, the send stops before pressing.

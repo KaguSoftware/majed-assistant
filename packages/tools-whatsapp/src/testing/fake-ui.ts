@@ -45,7 +45,7 @@ export type FakeUi = WhatsAppUi & {
   /** Every method called, in order. */
   calls: string[];
   /** What each open-chat was given by the brain. */
-  opened: Array<{ phone: string; text: string }>;
+  opened: Array<{ phone: string; text: string; group?: string }>;
   presses: string[];
   /** The header each press was told it must still see. */
   pressHeaders: PaneHeader[];
@@ -55,7 +55,7 @@ export type FakeUi = WhatsAppUi & {
 
 export function fakeWhatsAppUi(options: FakeUiOptions = {}): FakeUi {
   const calls: string[] = [];
-  const opened: Array<{ phone: string; text: string }> = [];
+  const opened: Array<{ phone: string; text: string; group?: string }> = [];
   const presses: string[] = [];
   const pressHeaders: PaneHeader[] = [];
   const pressDeadlines: number[] = [];
@@ -104,7 +104,7 @@ export function fakeWhatsAppUi(options: FakeUiOptions = {}): FakeUi {
       calls.push("openChat");
       maybeThrow("openChat");
       await step(ticket, "open-chat", (input) => {
-        opened.push({ phone: String(input["phone"]), text: String(input["text"]) });
+        opened.push({ phone: String(input["phone"]), text: String(input["text"]), ...(typeof input["group"] === "string" ? { group: input["group"] } : {}) });
         return { opened: true };
       });
     },

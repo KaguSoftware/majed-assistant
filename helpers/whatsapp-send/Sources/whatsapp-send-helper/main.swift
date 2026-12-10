@@ -6,6 +6,7 @@
 //   whatsapp-send-helper request-access   shows the macOS Accessibility prompt for this helper
 //   whatsapp-send-helper read-screen      reports what the front window shows      } each takes only
 //   whatsapp-send-helper open-chat        opens the send's chat with its text typed } {draftId, code}
+//                                          (a group: through WhatsApp's search, by its exact name)
 //   whatsapp-send-helper press-send       presses send, after every check          } on stdin
 //   whatsapp-send-helper self-test        checks its own rules; touches nothing
 //
@@ -114,6 +115,12 @@ func sendURL(phone: String, text: String) -> URL? {
     allowed.insert(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
     guard let encoded = text.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
     return URL(string: "whatsapp://send?phone=\(phone)&text=\(encoded)")
+}
+
+/// A group's name as the brain sends it: one line, not empty, no control characters, no padding.
+func validGroupName(_ name: String) -> Bool {
+    !name.isEmpty && name.count <= 200 && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+        && !name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
 }
 
 /** The only thing a step reads from stdin: exactly a draft id and a 256-bit code, nothing else. */
@@ -478,9 +485,119 @@ func readScreen() {
     report(ticket, snapshot(app).json)
 }
 
+// ── A group, through WhatsApp's search ─────────────────────────────────────
+
+func label(_ element: AXUIElement) -> String {
+    text(element, kAXTitleAttribute) ?? text(element, kAXDescriptionAttribute) ?? text(element, kAXValueAttribute) ?? ""
+}
+
+/// Every element under `root`, breadth first, up to MAX_ELEMENTS.
+func descendants(_ root: AXUIElement) -> [AXUIElement] {
+    var out: [AXUIElement] = []
+    var queue = children(root)
+    while !queue.isEmpty && out.count < MAX_ELEMENTS {
+        let item = queue.removeFirst()
+        out.append(item)
+        queue.append(contentsOf: children(item))
+    }
+    return out
+}
+
+func isSearchField(_ element: AXUIElement) -> Bool {
+    let role = text(element, kAXRoleAttribute) ?? ""
+    return role == "AXSearchField" || (role == "AXTextField" && text(element, kAXSubroleAttribute) == "AXSearchField")
+}
+
+/// The clickable rows in the window whose text is exactly the group's name. Anything else (a message that
+/// mentions the name, a longer name) does not count; the caller needs exactly one.
+func exactResults(_ window: AXUIElement, name: String) -> [AXUIElement] {
+    let want = normalise(name)
+    var rows: [AXUIElement] = []
+    for element in descendants(window) {
+        let role = text(element, kAXRoleAttribute) ?? ""
+        guard ["AXStaticText", "AXCell", "AXRow", "AXButton"].contains(role) else { continue }
+        guard normalise(label(element).trimmingCharacters(in: .whitespaces)) == want else { continue }
+        var node = element
+        var row: AXUIElement?
+        for _ in 0..<6 {
+            let nodeRole = text(node, kAXRoleAttribute) ?? ""
+            if nodeRole == "AXRow" || nodeRole == "AXCell" || nodeRole == "AXButton" {
+                row = node
+                if nodeRole == "AXRow" { break }
+            }
+            guard let parent = child(node, kAXParentAttribute) else { break }
+            node = parent
+        }
+        if let found = row, !rows.contains(where: { CFEqual($0, found) }) { rows.append(found) }
+    }
+    return rows
+}
+
+/// Opens a group by typing its exact name into WhatsApp's search, opening the one exact result, and putting the
+/// approved text into the empty message field. Any surprise stops it; the brain's screen check and press-send
+/// still confirm the header and the text before anything is pressed.
+func openGroup(name: String, message: String) {
+    guard let running = whatsAppApp() else { fail(.notRunning) }
+    running.activate(options: [])
+    guard let app = appElement() else { fail(.notRunning) }
+    func wait(_ seconds: Double, until done: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if done() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return done()
+    }
+    var window: AXUIElement?
+    _ = wait(3) {
+        window = child(app, kAXFocusedWindowAttribute) ?? (copy(app, kAXWindowsAttribute) as? [AXUIElement])?.first
+        return window != nil
+    }
+    guard let window else { fail(.openFailed) }
+    guard let search = descendants(window).first(where: isSearchField) else { fail(.openFailed) }
+    func clearSearch() { _ = AXUIElementSetAttributeValue(search, kAXValueAttribute as CFString, "" as CFString) }
+    _ = AXUIElementSetAttributeValue(search, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    guard AXUIElementSetAttributeValue(search, kAXValueAttribute as CFString, name as CFString) == .success else { fail(.openFailed) }
+    var results: [AXUIElement] = []
+    _ = wait(4) {
+        results = exactResults(window, name: name)
+        return results.count == 1
+    }
+    guard results.count == 1, let row = results.first else {
+        clearSearch()
+        fail(.openFailed)
+    }
+    if AXUIElementPerformAction(row, kAXPressAction as CFString) != .success,
+       AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) != .success {
+        clearSearch()
+        fail(.openFailed)
+    }
+    // When the chat opens, its message field takes the focus.
+    var field: AXUIElement?
+    _ = wait(4) {
+        guard let focused = child(app, kAXFocusedUIElementAttribute), !isSearchField(focused) else { return false }
+        let role = text(focused, kAXRoleAttribute) ?? ""
+        guard role == "AXTextArea" || role == "AXTextField" else { return false }
+        field = focused
+        return true
+    }
+    guard let field else { fail(.openFailed) }
+    // Never types over, or sends, what is already in the field.
+    if let existing = text(field, kAXValueAttribute), !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fail(.openFailed) }
+    guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, message as CFString) == .success else { fail(.openFailed) }
+}
+
 func openChat() {
     let (ticket, fromBrain) = beginStep("open-chat")
     requireTrusted()
+    if let group = fromBrain["group"] as? String {
+        guard validGroupName(group), let message = fromBrain["text"] as? String, validText(message), (fromBrain["phone"] as? String) == "" else {
+            fail(.badInput)
+        }
+        openGroup(name: group, message: message)
+        report(ticket, ["opened": true])
+        return
+    }
     guard let phone = fromBrain["phone"] as? String, let message = fromBrain["text"] as? String, let url = sendURL(phone: phone, text: message) else {
         fail(.badInput)
     }
@@ -562,6 +679,9 @@ func selfTest() {
         ("text empty", !validText("")),
         ("link", sendURL(phone: "905551110001", text: "a & b\nc")?.absoluteString == "whatsapp://send?phone=905551110001&text=a%20%26%20b%0Ac"),
         ("link refuses a group id", sendURL(phone: "1@g.us", text: "x") == nil),
+        ("group name ok", validGroupName("Sales team") && validGroupName("Ekip 🚀 2026")),
+        ("group name padded or empty", !validGroupName(" Sales") && !validGroupName("")),
+        ("group name with a line break or control character", !validGroupName("Sales\nteam") && !validGroupName("Sales\u{0007}")),
         ("normalise", normalise("Go\u{0308}ru\u{0308}s\u{0327}u\u{0308}ru\u{0308}z\r\n") == normalise("G\u{00F6}r\u{00FC}\u{015F}\u{00FC}r\u{00FC}z\n")),
         ("request ok", parseRequest(json(["draftId": "11111111-2222-4333-8444-555555555555", "code": code])) != nil),
         ("request with a number refused", parseRequest(json(["draftId": "d-1", "code": code, "phone": "905551110001"])) == nil),
