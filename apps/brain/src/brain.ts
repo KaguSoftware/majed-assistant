@@ -169,6 +169,21 @@ export class Brain {
   }
 
   /**
+   * The start-up preload (QWEN_PRELOAD): the same memory guard as a question, then the warm-up. A Mac that
+   * cannot hold the model skips the load and the first question loads it instead.
+   */
+  async preload(): Promise<boolean> {
+    if (this.deps.memoryCheck) {
+      const loaded = await this.deps.ollama.loadedModels().catch((): string[] => []);
+      if (!isLoaded(loaded, this.deps.qwenModel)) {
+        const verdict = await this.deps.memoryCheck(this.deps.qwenModel).catch(() => undefined);
+        if (!verdict?.ok) return false;
+      }
+    }
+    return this.warmUp();
+  }
+
+  /**
    * Has Qwen read the system prompt and the tool list once, so the first real
    * question does not wait for it (about half a minute on this Mac). Ollama
    * remembers what it read for as long as the model stays loaded. Returns

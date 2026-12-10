@@ -325,6 +325,15 @@ describe("brain api: chat", () => {
     expect(warm?.maxTokens).toBe(1);
   });
 
+  it("warm-up: the start-up preload skips the load when the memory check says the Mac cannot hold the model", async () => {
+    const t = testBrain({
+      ollama: [{}],
+      memoryCheck: async () => ({ ok: false, summary: "not enough memory", tighter: "gpu", message: "Not enough memory to load it now." }),
+    });
+    expect(await t.brain.preload()).toBe(false);
+    expect(t.ollama.requests).toHaveLength(0);
+  });
+
   it("warm-up: when Ollama is down it reports false and does not throw, so the brain still starts", async () => {
     const t = testBrain({ ollama: [] });
     expect(await t.brain.warmUp()).toBe(false);

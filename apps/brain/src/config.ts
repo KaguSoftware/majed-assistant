@@ -46,14 +46,16 @@ const EnvSchema = z.object({
    */
   QWEN_NUM_CTX: z.coerce.number().int().min(2048).default(16384),
   /**
-   * How long Ollama keeps Qwen loaded after a question, e.g. "5m" or "30m". The 30B is about 18 GB, so it
-   * should leave memory soon after Majed goes quiet. "offload now" unloads it at once.
+   * How long Ollama keeps Qwen loaded after a question, e.g. "5m" or "30m"; "-1" keeps it loaded until I say
+   * "offload now". Since 10 Dec it stays loaded by default (my call): the assistant should answer at once.
    */
   QWEN_KEEP_ALIVE: z
     .string()
     .min(1)
-    .default("5m")
+    .default("-1")
     .refine((v) => parseKeepAlive(v) !== undefined, 'QWEN_KEEP_ALIVE must look like "5m", "90s", "1h" or a number of seconds'),
+  /** Load Qwen when the brain starts (at login), after the memory check, so the first question is fast. "no" turns it off. */
+  QWEN_PRELOAD: z.enum(["yes", "no"]).default("yes"),
   /** Free memory, in GB, the brain wants before it loads Qwen. Default: a guess from the model's size. */
   QWEN_MIN_FREE_GB: optional(z.coerce.number().min(0)),
 
@@ -89,6 +91,8 @@ export interface Config {
   qwenThinkingLingerMs: number;
   qwenNumCtx: number;
   qwenKeepAlive: string;
+  /** Load Qwen at start-up, after the memory check. */
+  qwenPreload: boolean;
   qwenMinFreeGb: number | undefined;
   evalJudgeModel: string | undefined;
   claude: {
@@ -123,6 +127,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     qwenThinkingLingerMs: e.QWEN_THINKING_LINGER_S * 1000,
     qwenNumCtx: e.QWEN_NUM_CTX,
     qwenKeepAlive: e.QWEN_KEEP_ALIVE,
+    qwenPreload: e.QWEN_PRELOAD === "yes",
     qwenMinFreeGb: e.QWEN_MIN_FREE_GB,
     evalJudgeModel: e.EVAL_JUDGE_MODEL,
     claude: {

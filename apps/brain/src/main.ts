@@ -35,9 +35,10 @@ host.log.info(`brain listening on http://127.0.0.1:${config.port} (MCP on ${conf
 await doctor();
 process.stderr.write(`${formatDoctor(brain.health?.checks ?? [])}\n`);
 
-// In the background: Qwen reads the prompt and tools once now, so the first question does not wait for it.
-// Not for a big model: it is loaded only while in use, and a warm-up at start would load 18 GB for nothing.
-if (shouldWarmUp(config.qwenModel)) void brain.warmUp().then((ready) => host.log.info(ready ? "qwen: prompt and tools read, ready for the first question" : "qwen: warm-up skipped, Ollama did not answer"));
+// In the background: Qwen loads and reads the prompt and tools once now, so the first question does not wait.
+// Since 10 Dec this includes the 30B (QWEN_PRELOAD, my call): it loads at login and stays until "offload now".
+// The memory check still runs first, so a full Mac skips the load instead of swapping.
+if (config.qwenPreload || shouldWarmUp(config.qwenModel)) void brain.preload().then((ready) => host.log.info(ready ? "qwen: prompt and tools read, ready for the first question" : "qwen: preload skipped (Ollama did not answer, or not enough free memory); the first question loads it"));
 
 const timers = [
   setInterval(() => void doctor().catch(() => {}), DOCTOR_EVERY_MS),

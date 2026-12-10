@@ -149,11 +149,17 @@ describe("doctor", () => {
   it("doctor: qwen keep-alive check fails when the 30B would stay loaded for 24 hours", async () => {
     const r = await check({}, { QWEN_MODEL: "qwen3:30b-a3b", QWEN_KEEP_ALIVE: "24h" });
     expect(r["qwen keep-alive"]?.status).toBe("fail");
-    expect((await check({}, { QWEN_MODEL: "qwen3:30b-a3b" }))["qwen keep-alive"]).toMatchObject({ status: "ok", detail: "stays loaded 5m after the last answer" });
+    expect((await check({}, { QWEN_MODEL: "qwen3:30b-a3b", QWEN_KEEP_ALIVE: "5m" }))["qwen keep-alive"]).toMatchObject({ status: "ok", detail: "stays loaded 5m after the last answer" });
   });
 
-  it("config: keep-alive defaults to 5 minutes and a bad value is refused with its name", () => {
-    expect(loadConfig({}).qwenKeepAlive).toBe("5m");
+  it("doctor: qwen keep-alive -1 (loaded until offload now) is fine for the 30B", async () => {
+    expect((await check({}, { QWEN_MODEL: "qwen3:30b-a3b" }))["qwen keep-alive"]).toMatchObject({ status: "ok", detail: 'stays loaded until you say "offload now"' });
+  });
+
+  it("config: keep-alive defaults to -1 (loaded until offload now), preload is on, and a bad value is refused with its name", () => {
+    expect(loadConfig({}).qwenKeepAlive).toBe("-1");
+    expect(loadConfig({}).qwenPreload).toBe(true);
+    expect(loadConfig({ QWEN_PRELOAD: "no" }).qwenPreload).toBe(false);
     expect(() => loadConfig({ QWEN_KEEP_ALIVE: "soon" })).toThrow(/QWEN_KEEP_ALIVE/);
   });
 

@@ -178,11 +178,13 @@ export function coreChecks(deps: DoctorDeps): DoctorCheck[] {
       async run() {
         const seconds = parseKeepAlive(config.qwenKeepAlive);
         if (seconds === undefined) return fail(`QWEN_KEEP_ALIVE "${config.qwenKeepAlive}" is not a duration`, 'set it like "5m" in .env.local');
-        // A big model held for hours is 18 GB that Claude Code agents cannot use.
+        // -1: kept loaded until "offload now", on purpose (10 Dec). The memory check before each load still applies.
+        if (seconds === Infinity) return ok('stays loaded until you say "offload now"');
+        // A big model held for hours by a timer is 18 GB that Claude Code agents cannot use.
         if (modelMemoryGb(config.qwenModel) >= 20 && seconds > 30 * 60) {
           return fail(
             `${config.qwenModel} stays in memory for ${config.qwenKeepAlive} after each answer`,
-            'set QWEN_KEEP_ALIVE to "5m" in .env.local so it frees the memory when you go quiet',
+            'set QWEN_KEEP_ALIVE to "-1" (loaded until "offload now") or "5m" in .env.local',
           );
         }
         return ok(`stays loaded ${config.qwenKeepAlive} after the last answer`);
