@@ -28,7 +28,7 @@ curl -H "$TOKEN" -H 'content-type: application/json' \
   -d '{"payloadHash":"<from the draft>"}' http://127.0.0.1:8787/v1/drafts/<id>/approve
 ```
 
-To run it at login, see `launchd/com.majed.assistant.brain.plist`.
+To start everything at login (the brain, which then loads the model, the timers, Ollama, push-to-talk and the live conversation services), run `pnpm run autostart` once from the repo root. `--dry-run` shows what it would do; `--uninstall` removes it.
 
 ## The API
 

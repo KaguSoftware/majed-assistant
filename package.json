@@ -12,7 +12,8 @@
     "test:safety": "pnpm -r test:safety",
     "doctor": "pnpm --filter brain run doctor",
     "login": "tsx apps/brain/src/login-cli.ts",
-    "brain": "pnpm --filter brain start"
+    "brain": "pnpm --filter brain start",
+    "autostart": "tsx apps/brain/src/autostart.ts"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
