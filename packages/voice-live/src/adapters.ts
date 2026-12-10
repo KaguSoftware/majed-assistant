@@ -16,6 +16,7 @@ import {
 } from "@livekit/agents";
 import { cleanForSpeech, encodeWav, wavPcm } from "./audio.js";
 import { BrainError, type BrainClient } from "./brain.js";
+import { PROGRESS_TIMING, TurnProgress, type ProgressTiming } from "./progress.js";
 
 /**
  * Speech to text through the brain's Whisper. It is not streaming: the session
@@ -70,10 +71,14 @@ export class BrainLLM extends llm.LLM {
   /** How long the next chat waits for a pending report at most, so a failed report never holds up the conversation. */
   readonly spokenWaitMs: number;
 
-  constructor(brain: BrainClient, options: { spokenWaitMs?: number } = {}) {
+  /** When to speak progress lines while a turn is busy, or false for none. */
+  readonly progress: ProgressTiming | false;
+
+  constructor(brain: BrainClient, options: { spokenWaitMs?: number; progress?: ProgressTiming | false } = {}) {
     super();
     this.brain = brain;
     this.spokenWaitMs = options.spokenWaitMs ?? SPOKEN_WAIT_MS;
+    this.progress = options.progress ?? PROGRESS_TIMING;
   }
 
   label(): string {
@@ -119,6 +124,12 @@ class BrainLLMStream extends llm.LLMStream {
     const signal = this.abortController.signal;
     let spoke = false;
     let turn: { turnId: string; text: string } | undefined;
+    // Progress lines go on the speech stream only; they are not part of the answer or the turn's text.
+    const timing = this.#owner.progress;
+    const progress = timing
+      ? new TurnProgress((text) => this.queue.put({ id, delta: { role: "assistant", content: text } }), Date.now, timing)
+      : undefined;
+    const ticker = progress && timing ? setInterval(() => progress.tick(), timing.tickMs) : undefined;
     try {
       for await (const event of this.#owner.brain.chat(message, this.#owner.conversationId, signal)) {
         if (event.type === "turn.started") {
@@ -126,11 +137,16 @@ class BrainLLMStream extends llm.LLMStream {
           turn = { turnId: event.turnId, text: "" };
           this.#owner.recentTurns.push(turn);
           if (this.#owner.recentTurns.length > RECENT_TURNS) this.#owner.recentTurns.shift();
+          if (event.model === "claude") progress?.claude(event.reason);
         } else if (event.type === "text.delta" && event.text) {
           if (turn) turn.text += event.text;
           spoke = true;
+          progress?.answerText(event.text);
           this.queue.put({ id, delta: { role: "assistant", content: event.text } });
+        } else if (event.type === "tool.call") {
+          if (event.tool) progress?.toolDone(event.tool, event.ok ?? true, event.kind ?? null);
         } else if (event.type === "turn.finished") {
+          progress?.finish();
           this.#owner.conversationId = event.conversationId;
           // An answer that never streamed (a refusal, an error, a Claude reply) is still read out.
           if (!spoke && event.answer) {
@@ -142,6 +158,10 @@ class BrainLLMStream extends llm.LLMStream {
     } catch (error) {
       if (signal.aborted) return;
       throw error;
+    } finally {
+      // Stop before the stream closes, so no progress line is ever put after the turn ended or I cut it off.
+      progress?.finish();
+      clearInterval(ticker);
     }
   }
 }

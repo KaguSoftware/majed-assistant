@@ -9,9 +9,24 @@ const TranscribeSchema = z.object({ text: z.string(), language: z.enum(["en", "a
 export type Transcript = z.infer<typeof TranscribeSchema>;
 
 const ChatEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("turn.started"), turnId: z.uuid(), conversationId: z.uuid() }).loose(),
+  z
+    .object({
+      type: z.literal("turn.started"),
+      turnId: z.uuid(),
+      conversationId: z.uuid(),
+      model: z.string().optional(),
+      reason: z.string().optional(),
+    })
+    .loose(),
   z.object({ type: z.literal("text.delta"), text: z.string() }),
-  z.object({ type: z.literal("tool.call") }).loose(),
+  z
+    .object({
+      type: z.literal("tool.call"),
+      tool: z.string().optional(),
+      ok: z.boolean().optional(),
+      kind: z.enum(["read", "draft"]).nullable().optional(),
+    })
+    .loose(),
   z.object({ type: z.literal("draft.created") }).loose(),
   z.object({ type: z.literal("turn.finished"), conversationId: z.uuid(), answer: z.string() }).loose(),
 ]);
