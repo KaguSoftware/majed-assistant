@@ -308,9 +308,15 @@ export function createMemoryProbe(options: {
   };
 }
 
-/** "offload now", "free up memory", and a few ways of saying the same, as a whole message. */
-const OFFLOAD =
-  /^\s*(?:please\s+)?(?:(?:offload|unload)(?:\s+(?:the\s+)?(?:model|qwen))?(?:\s+now)?|free\s+up\s+(?:the\s+|some\s+)?memory(?:\s+now)?)(?:\s*,?\s*please)?\s*[.!]?\s*$/i;
+/**
+ * "offload now", "free up memory", and the ordinary ways of saying the same as a whole message: with "can you",
+ * "hey", "bro" or "please" in front, "it" or "the model" after, and "thanks" or a question mark at the end.
+ * A sentence that only mentions offloading, or asks for something else as well, is not the command.
+ */
+const LEAD = String.raw`(?:(?:hey|ok(?:ay)?|so|bro|please|just|can\s+you|could\s+you|would\s+you|will\s+you)[\s,]+)*`;
+const ACT = String.raw`(?:(?:offload|unload)(?:\s+(?:it|yourself|the\s+model|qwen|the\s+qwen\s+model|the\s+30b))?(?:\s+(?:from|out\s+of)\s+(?:the\s+)?memory)?(?:\s+(?:now|please))?|free\s+up\s+(?:the\s+|some\s+)?(?:memory|ram)(?:\s+now)?)`;
+const TAIL = String.raw`(?:[\s,]+(?:please|thanks|thank\s+you|bro|now))*`;
+const OFFLOAD = new RegExp(String.raw`^\s*${LEAD}${ACT}${TAIL}\s*[.!?]*\s*$`, "i");
 
 export function isOffloadCommand(message: string): boolean {
   return OFFLOAD.test(message);

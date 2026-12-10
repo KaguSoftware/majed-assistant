@@ -388,6 +388,15 @@ describe("offload now", () => {
     }
   });
 
+  it("offload command: understands the ordinary ways I say it, by voice or typed", () => {
+    for (const yes of ["Can you offload?", "offload it", "Offload now, thanks.", "Hey bro, offload.", "unload the model now please", "offload yourself", "could you free up some RAM?", "offload the model from memory", "Just offload, bro."]) {
+      expect(isOffloadCommand(yes), yes).toBe(true);
+    }
+    for (const no of ["can you tell me how to offload a truck?", "offload it and then check my mail", "why did you offload?", "offloading takes how long"]) {
+      expect(isOffloadCommand(no), no).toBe(false);
+    }
+  });
+
   it("offload command: unloads the loaded model at once and runs no model", async () => {
     const t = testBrain({ ollama: [] });
     t.ollama.loaded.push("qwen3:8b");
