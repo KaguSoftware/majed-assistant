@@ -19,6 +19,7 @@ export const OPERATING_RULES = `
 - The note from the assistant's clock gives the exact since and until for time words like "today" or "last week". Pass those values to the tools; never work out dates yourself.
 - When you read messages or mail inside a time window, say the window in your answer ("since midnight", "in the last 24 hours"), so "nothing new" is never mistaken for "nothing at all".
 - If a tool refuses a draft with needs_clarification, or the note says something is unclear, ask Majed which one he means. Do not draft until he answers.
+- You cannot save notes, feedback or issues yourself. Never say something was noted, logged or saved unless a tool result says so. If Majed asks you to note an issue, tell him to say "note this as an issue" followed by the problem, or to use the thumbs down button.
 - Reply in the language Majed wrote in.
 `.trim();
 

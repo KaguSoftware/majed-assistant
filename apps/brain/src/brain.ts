@@ -17,7 +17,8 @@ import type { ChatEvent, ChatRequest, StopReason } from "./api.js";
 import { claudePrompt, type ClaudeCode } from "./claude-code.js";
 import { answerRow, claudeRunRow, draftRow, feedbackRow, requestRow, toolCallRow, type CloudLog } from "./cloud-log.js";
 import type { NamedResult } from "./doctor.js";
-import type { LocalStore } from "./local-store.js";
+import type { LocalStore, StoredTurn } from "./local-store.js";
+import { feedbackSavedAnswer, parseFeedbackCommand, type FeedbackCommand } from "./feedback-command.js";
 import type { McpRuns } from "./mcp-http.js";
 import { isOffloadCommand, type MemoryVerdict } from "./model-memory.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
@@ -254,12 +255,15 @@ export class Brain {
     emit({ type: "turn.started", turnId, conversationId, model: routed.model, reason: routed.reason });
 
     let outcome: { answer: string; stopReason: StopReason; costUsd?: number; claudeTurns?: number };
+    let feedback: FeedbackCommand | undefined;
     try {
       outcome =
         routed.model === "qwen"
           ? isOffloadCommand(routed.text)
             ? await this.offload()
-            : // Thinking depends on what the caller wrote, not on the note added above.
+            : (feedback = parseFeedbackCommand(routed.text))
+              ? this.saveFeedbackCommand(caller, turnId, earlier.at(-1), feedback)
+              : // Thinking depends on what the caller wrote, not on the note added above.
             // The note comes after what Majed wrote. Put first, an English note made Qwen answer Turkish questions in English.
             await this.askQwen(ctx, systemPrompt, `${message}\n\n${context.note}`, history, this.qwenChoice(routed.text, request.think), emit)
           : // Each Claude run starts fresh, so its packet can sit in the system prompt.
@@ -365,6 +369,23 @@ export class Brain {
     [],
     ACCOUNTS_CACHE_MS,
   );
+
+  /**
+   * "note this as an issue": saves the message as feedback on the answer before it, with no model involved.
+   * The answer only says "saved" because the row has just been written; a failed write throws and the turn
+   * reports the error instead.
+   */
+  private saveFeedbackCommand(caller: Caller, turnId: string, previous: StoredTurn | undefined, command: FeedbackCommand): { answer: string; stopReason: StopReason } {
+    const { store, cloud } = this.deps;
+    const target = previous ?? store.getTurn(turnId);
+    if (!target) throw new Error("feedback: the turn to attach the note to is missing");
+    const at = this.now().toISOString();
+    store.addFeedback({ turnId: target.id, userId: caller.userId, rating: command.rating, note: command.note, at });
+    cloud.write(
+      feedbackRow({ turnId: target.id, conversationId: target.conversationId, actorId: caller.userId, model: target.model, private: target.private, at }, command.rating, command.note),
+    );
+    return { answer: feedbackSavedAnswer(command.rating, previous !== undefined), stopReason: "answered" };
+  }
 
   /** "offload now": takes Qwen (and the thinking model, if it is in) out of memory at once. The next question loads it again. */
   private async offload(): Promise<{ answer: string; stopReason: StopReason }> {

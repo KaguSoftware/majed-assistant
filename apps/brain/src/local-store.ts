@@ -356,6 +356,29 @@ export class LocalStore {
       .run(feedback.turnId, feedback.userId, feedback.rating, feedback.note ?? null, feedback.at);
   }
 
+  /** Every feedback row of one user, oldest first. Local only: for training pairs and the feedback sweep. */
+  feedback(userId: string): Array<{ turnId: string; rating: string; note: string | null; createdAt: string }> {
+    return this.db
+      .prepare("select turn_id, rating, note, created_at from feedback where user_id = ? order by created_at, id")
+      .all(userId)
+      .map((r) => {
+        const row = r as { turn_id: string; rating: string; note: string | null; created_at: string };
+        return { turnId: row.turn_id, rating: row.rating, note: row.note, createdAt: row.created_at };
+      });
+  }
+
+  /** Every finished turn of one user, oldest first, with the turn before it in the same conversation. For the feedback sweep. */
+  allTurnsWithPrevious(userId: string): Array<{ turn: StoredTurn; previous: StoredTurn | undefined }> {
+    const rows = this.db
+      .prepare(`${TURN_SELECT} where user_id = ? and finished_at is not null order by conversation_id, created_at, rowid`)
+      .all(userId)
+      .map(toTurn);
+    return rows.map((turn, i) => {
+      const before = rows[i - 1];
+      return { turn, previous: before && before.conversationId === turn.conversationId ? before : undefined };
+    });
+  }
+
   // ── Claude usage ──────────────────────────────────────────────────────────
 
   /** Returns the run's row id, for `setClaudeRunCost` when it ends. */
