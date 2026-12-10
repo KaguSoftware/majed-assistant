@@ -71,7 +71,7 @@ Each lane works only inside its own package plus the shared contract in
 - Work on a branch per lane; I review and merge. Never push to main without my OK.
 - Ask before deleting any file.
 - No deploys and no migrations on the hosted Kagu OS Supabase project without my OK.
-- Pushing to KaguOS `main` deploys Kagu OS live. Use a branch and a pull request there unless I say to push to main.
+- When I say to push, push straight to `main`, here and in KaguOS, with no pull request. Pushing KaguOS `main` deploys Kagu OS live, so only push there when I've said to.
 
 ## Reminder: authorship
 

@@ -57,4 +57,4 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 - The wake phrase keeps its own conversation, apart from push-to-talk, so someone else in the room saying it can
   never get an answer from my push-to-talk conversation.
 - My developer folder is `~/Developer`, not the Desktop.
-- Pushing KaguOs main deploys it live; I OK each push there.
+- When I say push, push straight to main (here and in KaguOs), no pull request. KaguOs main deploys live.
