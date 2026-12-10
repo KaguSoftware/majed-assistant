@@ -40,6 +40,21 @@ describe("safety: off-limits Kagu OS tables are refused", () => {
     }
   });
 
+  it("kaguos allowlist: profiles gives only a teammate's id, name and kind, and can never be written", async () => {
+    expect(READ_COLUMNS.profiles).toEqual(["id", "full_name", "kind"]);
+    expect(Object.keys(WRITE_COLUMNS)).not.toContain("profiles");
+    const fake = kaguosFixture();
+    const client = clientFor(fake);
+    for (const column of ["email", "is_admin", "phone", "avatar_url", "*"]) {
+      await expect(client.select("profiles", z.object({ [column]: z.unknown() }))).rejects.toThrow(OffLimitsError);
+    }
+    await expect(client.insert("profiles" as never, { full_name: "x" })).rejects.toThrow(OffLimitsError);
+    await expect(client.update("profiles" as never, "a0000000-0000-4000-8000-000000000002", { is_admin: true })).rejects.toThrow(
+      OffLimitsError,
+    );
+    expect(fake.requests).toEqual([]);
+  });
+
   it("kaguos allowlist: payment plans, instalments and invoices are readable but never writable", () => {
     for (const table of PAYMENT_TABLES) {
       expect(Object.keys(READ_COLUMNS)).toContain(table);

@@ -22,6 +22,10 @@ export const IDS = {
   goalA: "e1000000-0000-4000-8000-000000000001",
   goalB: "e1000000-0000-4000-8000-000000000002",
   teammate: "f0000000-0000-4000-8000-000000000009",
+  kemal: "f0000000-0000-4000-8000-000000000001",
+  sait: "f0000000-0000-4000-8000-000000000002",
+  parsa: "f0000000-0000-4000-8000-000000000003",
+  clientLogin: "f0000000-0000-4000-8000-000000000004",
 } as const;
 
 export function kaguosFixture(): FakeKaguos {
@@ -92,7 +96,14 @@ export function kaguosFixture(): FakeKaguos {
     project_secrets: [{ id: "x1", project_id: IDS.eduways, value: "sk_live_should_never_leave" }],
     contracts: [{ id: "x2", project_id: IDS.eduways, ends_on: "2027-06-30" }],
     transactions: [{ id: "x3", amount: 1000 }],
-    profiles: [{ id: MAJED_ID, is_admin: true }],
+    // Only id, full_name and kind may be read (to assign a task by name). The rest must never leave Kagu OS.
+    profiles: [
+      { id: MAJED_ID, full_name: "Majed Ahdab", kind: "member", email: "majed@kagu.test", is_admin: true },
+      { id: IDS.kemal, full_name: "Kemal Can Bayramoğlu", kind: "member", email: "kemal@kagu.test", is_admin: false },
+      { id: IDS.sait, full_name: "Sait Aydın", kind: "member", email: "sait@kagu.test", is_admin: false },
+      { id: IDS.parsa, full_name: "Parsa Mansouri", kind: "member", email: "parsa@kagu.test", is_admin: true },
+      { id: IDS.clientLogin, full_name: "Kemal Client", kind: "client", email: "client@sabrina.test", is_admin: false },
+    ],
     memberships: [{ user_id: MAJED_ID, section: "debug" }],
   };
   return new FakeKaguos(tables);

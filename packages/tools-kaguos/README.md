@@ -16,7 +16,7 @@ Reads and drafts changes in Kagu OS, signed in as me through the brain's shared 
 | kaguos_sprints | Read | any admin | sprints, sprint_goals, sprint_goal_progress |
 | kaguos_reminders | Read | me only | reminders |
 | kaguos_search | Read | me only | comms_notes, ideas, pinboard_notes, messages |
-| create_debug_task, add_debug_task_note, set_debug_task_status | Draft | me only | debug_tasks, debug_task_notes |
+| create_debug_task, add_debug_task_note, set_debug_task_status | Draft | me only | debug_tasks, debug_task_notes (and profiles, read only, to assign by name) |
 | create_reminder, add_comms_note, add_pinboard_note | Draft | me only | reminders, comms_notes, pinboard_notes |
 | set_milestone_status | Draft | me only | project_milestones |
 
@@ -30,11 +30,14 @@ Reminders and search are for me only, because they run as my session and would s
 - An update always matches one row by id, plus guards: the state Majed saw on the card, and the milestone's project.
 - There is no delete, and no tool for payments, invoices, contracts, secrets, profiles or memberships. Payment tables can be read but not written.
 
-Off limits to every tool: `project_secrets`, `contracts`, `transactions`, `profiles`, `memberships`, payment edits, and deleting any row.
+Off limits to every tool: `project_secrets`, `contracts`, `transactions`, `memberships`, payment edits, and deleting any row.
+
+`profiles` is read-only and narrow (approved 10 Dec): only `id`, `full_name` and `kind`, so `create_debug_task` can assign a task to a teammate by name. Never the email, the admin flag or any other column, and no tool can write to it.
 
 ## Kagu OS rules the drafts follow
 
 - Inserts set `created_by` to my user id, read from my session token, as row-level security requires.
+- `create_debug_task` with `assignTo`: the name ("Kemal", or the full name) is matched against team members only (`kind = member`, so never a client login) when the draft is made, and the approval card shows who it is. A name nobody has, or that two people share, makes no draft.
 - `set_debug_task_status`: Kagu OS only lets a task with someone on it change state, so an unassigned task is assigned to me in the same change. The approval card says so.
 - `set_milestone_status`: like Kagu OS's own form, `done` sets today's date (Istanbul) and any other status clears it. The database trigger sets completion.
 - Kagu OS reminders have a date but no time, so a time goes in the text.

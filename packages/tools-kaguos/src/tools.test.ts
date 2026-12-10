@@ -160,6 +160,43 @@ describe("kaguos write tools", () => {
     expect(fake.writes[0]!.body).not.toHaveProperty("assignee_id");
   });
 
+  it("create_debug_task: assigns to a teammate by first name, shows who on the card, and never to a client login", async () => {
+    const { gateway, draft, fake } = setup();
+    const d = await draft("create_debug_task", { project: "Sabrina Tourism", title: "Checkout button is dead", assignTo: "kemal" });
+    expect(d.preview.fields).toContainEqual({ label: "Assigned to", value: "Kemal Can Bayramoğlu" });
+    expect(fake.writes).toEqual([]);
+
+    const done = await gateway.approve(d.id, OWNER, d.payloadHash);
+    expect(done.status).toBe("executed");
+    expect(fake.writes).toHaveLength(1);
+    expect(fake.writes[0]!.body).toMatchObject({ assignee_id: IDS.kemal, created_by: MAJED_ID });
+  });
+
+  it("create_debug_task: the name lookup reads only ids and names of team members, never emails or the admin flag", async () => {
+    const { draft, fake } = setup();
+    await draft("create_debug_task", { project: "Sabrina Tourism", title: "Checkout button is dead", assignTo: "Sait Aydın" });
+    const lookups = fake.requests.filter((r) => r.table === "profiles");
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]!.params.get("select")).toBe("id,full_name");
+    expect(lookups[0]!.params.get("kind")).toBe("eq.member");
+  });
+
+  it("create_debug_task: a name nobody has, or that two people share, makes no draft and says who is on the team", async () => {
+    const { gateway, fake } = setup();
+    fake.tables["profiles"]!.push({ id: "f0000000-0000-4000-8000-000000000005", full_name: "Sait Demir", kind: "member" });
+    const nobody = await gateway.call("create_debug_task", { project: "Sabrina Tourism", title: "Something broke", assignTo: "Zeynep" }, fakeContext());
+    expect(nobody).toMatchObject({ ok: false, error: { message: expect.stringContaining("Nobody on the Kagu OS team matches") } });
+    const two = await gateway.call("create_debug_task", { project: "Sabrina Tourism", title: "Something broke", assignTo: "Sait" }, fakeContext());
+    expect(two).toMatchObject({ ok: false, error: { message: expect.stringContaining("Sait Aydın, Sait Demir") } });
+    const both = await gateway.call(
+      "create_debug_task",
+      { project: "Sabrina Tourism", title: "Something broke", assignTo: "Parsa", assignToMajed: true },
+      fakeContext(),
+    );
+    expect(both).toMatchObject({ ok: false, error: { message: expect.stringContaining("one person") } });
+    expect(fake.writes).toEqual([]);
+  });
+
   it("create_debug_task: a cancelled draft changes nothing", async () => {
     const { gateway, draft, fake } = setup();
     const d = await draft("create_debug_task", { project: "Sabrina Tourism", title: "Something broke" });

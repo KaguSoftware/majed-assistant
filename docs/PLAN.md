@@ -82,7 +82,7 @@ On top of that, a server-side allowlist names the tables and columns each tool m
 | create\_reminder, add\_comms\_note, add\_pinboard\_note | Write, needs approval | reminders, comms\_notes, pinboard\_notes |
 | set\_milestone\_status | Write, needs approval | project\_milestones |
 
-Off limits to every tool: project\_secrets, contracts, transactions, payment edits, profiles and memberships, and deleting any row. Changes to those stay manual in Kagu OS.
+Off limits to every tool: project\_secrets, contracts, transactions, payment edits, memberships, and deleting any row. Changes to those stay manual in Kagu OS. Profiles are read-only and narrow (approved 10 Dec): a team member's id, name and kind, so create\_debug\_task can assign a task to a teammate by name; nothing else is read and nothing is written.
 
 My Kagu OS session's refresh token is stored in the macOS Keychain, never in the database or in a prompt.
 

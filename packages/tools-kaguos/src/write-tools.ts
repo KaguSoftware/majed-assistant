@@ -4,12 +4,13 @@
  * on the approval card, but never writes.
  *
  * There is no tool for payments, invoices, contracts, secrets, profiles,
- * memberships or deleting anything: those stay manual in Kagu OS.
+ * memberships or deleting anything: those stay manual in Kagu OS. Profiles are
+ * only read, for a teammate's name and id, when a debug task is assigned to them.
  */
 import { defineDraftTool, type ExecuteContext, type ToolContext } from "@assistant/mcp-server";
 import { z } from "zod";
 import { KaguosError, type KaguosClient } from "./client.js";
-import { DateString, ProjectRef, resolveProject, todayInIstanbul } from "./shared.js";
+import { DateString, ProjectRef, resolveMember, resolveProject, todayInIstanbul } from "./shared.js";
 
 export type ConnectForExecute = (ctx: ToolContext | ExecuteContext) => KaguosClient;
 
@@ -38,7 +39,8 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
   // ── create_debug_task ────────────────────────────────────────────────────
   const createDebugTask = defineDraftTool({
     name: "create_debug_task",
-    description: "Drafts a new bug or task on a project's Kagu OS debug board.",
+    description:
+      "Drafts a new bug or task on a project's Kagu OS debug board, optionally assigned to a teammate by name (assignTo) or to Majed (assignToMajed).",
     audience: "owner",
     privacy: "standard",
     input: z.object({
@@ -49,6 +51,13 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
       kind: TaskKind.default("fix"),
       dueOn: DateString.optional(),
       assignToMajed: z.boolean().default(false),
+      assignTo: z
+        .string()
+        .trim()
+        .min(2)
+        .max(120)
+        .optional()
+        .describe("The teammate to assign it to, by name as in Kagu OS (e.g. 'Kemal'). Leave out for nobody; use assignToMajed for Majed himself."),
     }),
     payload: z.object({
       projectId: z.uuid(),
@@ -59,10 +68,19 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
       kind: TaskKind,
       dueOn: DateString.nullable(),
       assignToMajed: z.boolean(),
+      // The teammate picked by name, looked up when the draft was made so the card shows who it is.
+      // Defaults keep drafts made before this existed valid.
+      assigneeId: z.uuid().nullable().default(null),
+      assigneeName: z.string().max(200).nullable().default(null),
     }),
     result: Created,
     prepare: async (input, ctx) => {
-      const project = await resolveProject(connect(ctx), input.project);
+      const client = connect(ctx);
+      const project = await resolveProject(client, input.project);
+      if (input.assignTo && input.assignToMajed) {
+        throw new KaguosError("Assign the task to one person: either a teammate by name or Majed, not both.");
+      }
+      const assignee = input.assignTo ? await resolveMember(client, input.assignTo) : null;
       return {
         projectId: project.id,
         projectName: project.name,
@@ -72,6 +90,8 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
         kind: input.kind,
         dueOn: input.dueOn ?? null,
         assignToMajed: input.assignToMajed,
+        assigneeId: assignee?.id ?? null,
+        assigneeName: assignee?.name ?? null,
       };
     },
     preview: (p) => ({
@@ -82,7 +102,7 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
         { label: "Priority", value: p.priority },
         { label: "Kind", value: p.kind },
         { label: "Due", value: p.dueOn ?? "No date" },
-        { label: "Assigned to", value: p.assignToMajed ? "Majed" : "Nobody yet" },
+        { label: "Assigned to", value: p.assigneeName ?? (p.assignToMajed ? "Majed" : "Nobody yet") },
       ],
     }),
     execute: async (p, ctx) => {
@@ -95,7 +115,7 @@ export function createWriteTools(connect: ConnectForExecute, now: () => Date) {
         priority: p.priority,
         kind: p.kind,
         due_on: p.dueOn,
-        assignee_id: p.assignToMajed ? me : null,
+        assignee_id: p.assigneeId ?? (p.assignToMajed ? me : null),
         created_by: me,
       });
       return { id };

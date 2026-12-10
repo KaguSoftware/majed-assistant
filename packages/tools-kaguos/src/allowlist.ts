@@ -12,13 +12,7 @@
  * manual in Kagu OS. Listed so a request naming one is refused by name, even
  * if someone later adds it to READ or WRITE by mistake.
  */
-export const OFF_LIMITS_TABLES = [
-  "project_secrets",
-  "contracts",
-  "transactions",
-  "profiles",
-  "memberships",
-] as const;
+export const OFF_LIMITS_TABLES = ["project_secrets", "contracts", "transactions", "memberships"] as const;
 
 /** Columns each table may be read through. Never `*`. */
 export const READ_COLUMNS = {
@@ -86,6 +80,10 @@ export const READ_COLUMNS = {
   ideas: ["id", "title", "body", "status", "created_at", "is_demo"],
   pinboard_notes: ["id", "body", "created_at"],
   messages: ["id", "body", "sender_id", "recipient_id", "created_at"],
+  // Approved 10 Dec, only so a debug task can be assigned to a teammate by name: who the team members are
+  // (`kind` tells a teammate from a client login). Never the email, the admin flag or anything else, and
+  // never written: profiles is absent from WRITE_COLUMNS, and a safety test holds both.
+  profiles: ["id", "full_name", "kind"],
 } as const satisfies Record<string, readonly string[]>;
 
 /**

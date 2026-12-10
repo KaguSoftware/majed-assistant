@@ -54,6 +54,41 @@ export async function resolveProject(client: KaguosClient, ref: string): Promise
   );
 }
 
+const MemberRow = z.object({ id: z.uuid(), full_name: z.string().nullable() });
+export type Member = { id: string; name: string };
+
+/**
+ * Finds one Kagu OS teammate by name ("Kemal", "kemal can", the full name) or id.
+ * Reads only ids and names of team members, never client logins. Throws a plain
+ * message when nobody or several people match, so a task is never assigned on a guess.
+ */
+export async function resolveMember(client: KaguosClient, ref: string): Promise<Member> {
+  const trimmed = ref.trim();
+  const rows = await client.select("profiles", MemberRow, {
+    filters: [{ column: "kind", op: "eq", value: "member" }],
+    order: [{ column: "full_name" }],
+  });
+  const members = rows.flatMap((r) => (r.full_name?.trim() ? [{ id: r.id, name: r.full_name.trim() }] : []));
+  if (z.uuid().safeParse(trimmed).success) {
+    const byId = members.find((m) => m.id === trimmed);
+    if (!byId) throw new KaguosError(`No Kagu OS team member has the id ${trimmed}.`);
+    return byId;
+  }
+
+  const wanted = normalise(trimmed);
+  const exact = members.filter((m) => normalise(m.name) === wanted);
+  if (exact.length === 1 && exact[0]) return exact[0];
+  // "Kemal" for "Kemal Can Bayramoğlu": a whole word of the name first, then any part of it.
+  const byWord = members.filter((m) => m.name.split(/\s+/).some((word) => normalise(word) === wanted));
+  const partial = byWord.length > 0 ? byWord : members.filter((m) => wanted.length >= 3 && normalise(m.name).includes(wanted));
+  if (partial.length === 1 && partial[0]) return partial[0];
+  const names = (list: Member[]) => list.map((m) => m.name).join(", ");
+  if (partial.length === 0) {
+    throw new KaguosError(`Nobody on the Kagu OS team matches "${likeTerm(trimmed)}". The team is: ${names(members)}.`);
+  }
+  throw new KaguosError(`Several people on the Kagu OS team match "${likeTerm(trimmed)}": ${names(partial)}. Say which one.`);
+}
+
 export function clip(text: string | null, max: number): string | null {
   if (text === null) return null;
   return text.length > max ? `${text.slice(0, max)}…` : text;
