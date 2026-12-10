@@ -23,6 +23,16 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
    mkdir -p ~/Developer && cd ~/Developer && gh repo list KaguSoftware --limit 500 --json name --jq '.[].name' | while read -r r; do [ -d "$r/.git" ] && git -C "$r" pull --ff-only -q || gh repo clone "KaguSoftware/$r" "$r" -- -q; done
    ```
 
+### WhatsApp sending does nothing (reported 10 Dec)
+
+Most likely causes, in order. Check with `pnpm run doctor` (the four "whatsapp send" lines):
+1. Sending is off: `WHATSAPP_SEND_ENABLED` is empty in `.env.example`, so only `whatsapp_draft` exists, and approving
+   that only gives an Open in WhatsApp link. Set `WHATSAPP_SEND_ENABLED=on` in `.env.local` and restart the brain.
+2. The brain was started from a terminal (`pnpm brain`). The send helper only acts for the brain launchd started,
+   so it refuses. `pnpm run autostart` fixes this.
+3. The draft waits in Approvals and must be approved within 15 minutes; groups and `@lid` chats are refused.
+4. The helper lost its Accessibility permission after a rebuild: remove `WhatsAppSendHelper` there and add it again.
+
 ### The eval set: what is left before the 8B vs 30B run
 
 - `evals/ground-truth.local.json` (gitignored, never committed) has my answers so far: the two PLAN.md sources,
