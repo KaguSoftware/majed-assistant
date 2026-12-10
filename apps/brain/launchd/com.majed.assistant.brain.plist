@@ -3,7 +3,7 @@
 <!--
   Runs the brain at login and restarts it if it stops.
 
-  Install (replace REPO_PATH and PNPM_PATH first; `which pnpm` gives the second):
+  Install with `pnpm run autostart`, which fills REPO_PATH, PNPM_PATH and PATH_VALUE. By hand:
     cp apps/brain/launchd/com.majed.assistant.brain.plist ~/Library/LaunchAgents/
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.majed.assistant.brain.plist
   Stop and remove:
@@ -27,7 +27,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <string>PATH_VALUE</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

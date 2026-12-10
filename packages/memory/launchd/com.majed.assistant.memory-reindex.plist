@@ -4,7 +4,7 @@
   Re-indexes Apple Notes, course files and repo READMEs every night at 03:00.
   If the Mac is asleep then, launchd runs it when the Mac wakes.
 
-  Install (replace REPO_PATH and PNPM_PATH first; `which pnpm` gives the second):
+  Install with `pnpm run autostart`, which fills REPO_PATH, PNPM_PATH and PATH_VALUE. By hand:
     cp packages/memory/launchd/com.majed.assistant.memory-reindex.plist ~/Library/LaunchAgents/
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.majed.assistant.memory-reindex.plist
   Run it now:
@@ -33,7 +33,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <string>PATH_VALUE</string>
   </dict>
   <key>StartCalendarInterval</key>
   <dict>

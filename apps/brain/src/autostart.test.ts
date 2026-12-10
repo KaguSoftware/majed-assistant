@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,18 +29,18 @@ async function agentsDir() {
 describe("autostart", () => {
   it("autostart: every repo plist fills in completely, with no placeholder left", async () => {
     for (const agent of AGENTS) {
-      const out = renderPlist(await readFile(path.join(REPO_ROOT, agent.template), "utf8"), { REPO_PATH: "/Users/majed/Developer/majed-assistant", PNPM_PATH: "/opt/homebrew/bin/pnpm" });
-      expect(out, agent.label).not.toMatch(/REPO_PATH|PNPM_PATH/);
+      const out = renderPlist(await readFile(path.join(REPO_ROOT, agent.template), "utf8"), { REPO_PATH: "/Users/majed/Developer/majed-assistant", PNPM_PATH: "/opt/homebrew/bin/pnpm", PATH_VALUE: "/opt/homebrew/bin:/usr/bin:/bin" });
+      expect(out, agent.label).not.toMatch(/REPO_PATH|PNPM_PATH|PATH_VALUE/);
       expect(out, agent.label).toContain(`<string>${agent.label}</string>`);
     }
   });
 
   it("autostart: a path with spaces or & is written as valid XML", () => {
-    expect(renderPlist("<string>REPO_PATH</string><string>PNPM_PATH</string>", { REPO_PATH: "/Users/m/All repos & more", PNPM_PATH: "/p" })).toBe("<string>/Users/m/All repos &amp; more</string><string>/p</string>");
+    expect(renderPlist("<string>REPO_PATH</string><string>PNPM_PATH</string>", { REPO_PATH: "/Users/m/All repos & more", PNPM_PATH: "/p", PATH_VALUE: "/bin" })).toBe("<string>/Users/m/All repos &amp; more</string><string>/p</string>");
   });
 
   it("autostart: refuses a template whose placeholders it cannot fill", () => {
-    expect(() => renderPlist("REPO_PATH", { REPO_PATH: "REPO_PATH", PNPM_PATH: "/p" })).toThrow(/placeholders left/);
+    expect(() => renderPlist("REPO_PATH", { REPO_PATH: "REPO_PATH", PNPM_PATH: "/p", PATH_VALUE: "/bin" })).toThrow(/placeholders left/);
   });
 
   it("autostart: installs the brain first, then the timers, each stopped, written, checked and started", async () => {
@@ -60,9 +60,59 @@ describe("autostart", () => {
     const dir = await agentsDir();
     const { calls, run } = recorder();
     const problems = await autostart({ repo: REPO_ROOT, agentsDir: dir, uid: 501, pnpm: "pnpm", dryRun: false, uninstall: false, run, log: () => {} });
-    const missing = loginApps(REPO_ROOT).filter((a) => !existsSync(a.path));
+    const missing = loginApps(REPO_ROOT).filter((a) => !existsSync(a.path) && !a.startedBy.some((p) => existsSync(path.join(dir, p))));
     for (const app of missing) expect(problems.some((p) => p.startsWith(`${app.name} is not at`) && p.includes(app.fix))).toBe(true);
-    expect(calls.filter((c) => c[0] === "osascript")).toHaveLength(loginApps(REPO_ROOT).length - missing.length);
+    expect(calls.filter((c) => c[0] === "osascript")).toHaveLength(loginApps(REPO_ROOT).filter((a) => existsSync(a.path)).length);
+  });
+
+  it("autostart: the brain and notes re-index can find pnpm when it lives outside Homebrew, such as ~/.local/bin", async () => {
+    const dir = await agentsDir();
+    const { run } = recorder();
+    await autostart({ repo: REPO_ROOT, agentsDir: dir, uid: 501, pnpm: "/Users/m/.local/bin/pnpm", node: "/Users/m/.nvm/bin/node", dryRun: false, uninstall: false, run, log: () => {}, wait: async () => {} });
+    for (const label of ["com.majed.assistant.brain", "com.majed.assistant.memory-reindex"]) {
+      const plist = await readFile(path.join(dir, `${label}.plist`), "utf8");
+      const value = plist.match(/<key>PATH<\/key>\s*<string>([^<]*)<\/string>/)?.[1] ?? "";
+      expect(value.split(":"), label).toEqual(expect.arrayContaining(["/Users/m/.local/bin", "/Users/m/.nvm/bin", "/usr/bin", "/bin"]));
+    }
+  });
+
+  it("autostart: a bootstrap that fails while launchd is still stopping the old copy is tried again", async () => {
+    const dir = await agentsDir();
+    const calls: string[][] = [];
+    let brainTries = 0;
+    const run: Run = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (cmd === "launchctl" && args[0] === "bootstrap" && args[2]!.endsWith("com.majed.assistant.brain.plist") && ++brainTries < 3) {
+        throw new Error("Bootstrap failed: 5: Input/output error");
+      }
+      return { stdout: "" };
+    };
+    const problems = await autostart({ repo: REPO_ROOT, agentsDir: dir, uid: 501, pnpm: "pnpm", dryRun: false, uninstall: false, run, log: () => {}, wait: async () => {} });
+    expect(brainTries).toBe(3);
+    expect(problems.filter((p) => p.includes("com.majed.assistant.brain"))).toEqual([]);
+  });
+
+  it("autostart: a bootstrap that keeps failing is reported once, after a few tries", async () => {
+    const dir = await agentsDir();
+    let tries = 0;
+    const run: Run = async (cmd, args) => {
+      if (cmd === "launchctl" && args[0] === "bootstrap" && args[2]!.endsWith("com.majed.assistant.brain.plist")) {
+        tries++;
+        throw new Error("Bootstrap failed: 5: Input/output error");
+      }
+      return { stdout: "" };
+    };
+    const problems = await autostart({ repo: REPO_ROOT, agentsDir: dir, uid: 501, pnpm: "pnpm", dryRun: false, uninstall: false, run, log: () => {}, wait: async () => {} });
+    expect(tries).toBe(5);
+    expect(problems.filter((p) => p.startsWith("start com.majed.assistant.brain"))).toHaveLength(1);
+  });
+
+  it("autostart: Ollama started by Homebrew services is not reported as missing", async () => {
+    const dir = await agentsDir();
+    await writeFile(path.join(dir, "sh.brew.ollama.plist"), "<plist/>");
+    const { run } = recorder();
+    const problems = await autostart({ repo: REPO_ROOT, agentsDir: dir, uid: 501, pnpm: "pnpm", dryRun: false, uninstall: false, run, log: () => {}, wait: async () => {} });
+    expect(problems.filter((p) => p.startsWith("Ollama"))).toEqual([]);
   });
 
   it("autostart: a dry run changes nothing and runs nothing", async () => {
