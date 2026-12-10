@@ -67,13 +67,13 @@ differs, the send stops before pressing and says why. A group whose name another
 - `GET /v1/conversations` lists my chats with search; Kagu OS has a History tab for them (KaguOs main, live).
 - Plan: extra fine-tune notes on how the assistant speaks ("The fine-tune and how it speaks" in PLAN.md).
 
-### 10 Dec, later (cloud session, branch `kaguos-assign-to-person`, not on main yet)
+### 10 Dec, later (cloud session, on main, in my name)
 
 - `create_debug_task` takes `assignTo`: a teammate's name. The card shows who; a name nobody has, or two people
   share, makes no draft.
 - For that, `profiles` left the off-limits list and is readable for `id`, `full_name`, `kind` only. A safety test
   holds that nothing else is read and nothing is written. PLAN.md and the package README say the same.
-- On the Mac after merging: restart the brain so the tool's new input is loaded, then try "add a debug task on
+- Waiting on me, on the Mac: pull, restart the brain so the tool's new input is loaded, then try "add a debug task on
   <project> and assign it to Kemal" and check the card says his name.
 - Kagu OS panel (KaguOs main, live): the chat input rides on the keyboard on iPhone, live talk writes itself into
   the chat and becomes the saved voice chat, and a particle orb shows the state by colour. No change was needed
