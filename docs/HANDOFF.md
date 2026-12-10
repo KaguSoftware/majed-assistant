@@ -1,0 +1,60 @@
+# Handoff: where things stand
+
+The running notes between sessions: what changed last, what is waiting on me, and what was decided. Read this
+with the build order table in `docs/PLAN.md` at the start of a session. Newest entry first; keep each entry short.
+
+## 10 Dec 2026
+
+### Waiting on me, on the Mac (in this order)
+
+1. `git pull` in `~/Developer/majed-assistant`.
+2. `.env.local`: if it says `QWEN_KEEP_ALIVE=5m`, change it to `-1` or delete the line, or the model keeps unloading.
+3. `pnpm run autostart` once. After that the brain, the notes re-index, the morning summary, Ollama, push-to-talk
+   and the live conversation services start at login. `--dry-run` shows what it would do; `--uninstall` undoes it.
+4. Rebuild push-to-talk: `packages/voice/helper/build.sh`. Its Swift changes (shared voice conversation, "same /
+   new conversation" in the panel) were written without a compiler; the build's self-checks are their first test.
+5. `pnpm --filter brain feedback:sweep --dry-run`, then without `--dry-run`: saves my old "note this as an issue"
+   messages from the log into the feedback table.
+6. Clone every KaguSoftware repo into `~/Developer` (the script below), then set
+   `MEMORY_REPO_ROOTS="$HOME/Developer"` in `.env.local` and reindex the notes. If code tasks' `repos.json` still
+   points at `~/Desktop/All repos`, change it to `~/Developer`.
+
+   ```sh
+   mkdir -p ~/Developer && cd ~/Developer && gh repo list KaguSoftware --limit 500 --json name --jq '.[].name' | while read -r r; do [ -d "$r/.git" ] && git -C "$r" pull --ff-only -q || gh repo clone "KaguSoftware/$r" "$r" -- -q; done
+   ```
+
+### The eval set: what is left before the 8B vs 30B run
+
+- `evals/ground-truth.local.json` (gitignored, never committed) has my answers so far: the two PLAN.md sources,
+  the TouchPadel booking rules, the 22 Supabase projects, and "what needs me today" for the planted mail. Put the
+  copy from the 10 Dec chat in `evals/` on the Mac.
+- Then: `npx tsx evals/src/snapshot.ts calendar gmail github notes`, the Kagu OS snapshot with the brain stopped,
+  then `npx tsx evals/src/make-ground-truth.ts`. My own answers are never overwritten.
+- Still to answer myself: which of my 5 real unread emails need me today (shows up after the Gmail snapshot).
+  Priority I gave: a client asking to meet first, then client questions, then new proposal requests, internal last.
+- The Kagu OS status answers (status-03/04/05) are computed by `evals/src/world/kaguos-world.ts` on the branch
+  `wip/kaguos-ground-truth`. It needs its own tests before it goes to main.
+- `code-03` only has an answer after the booking-time code task has run.
+- After that: `pnpm --filter evals eval:8b`, `eval:30b`, `eval:compare`. That run closes both open lanes (morning
+  summary + comparison, and the model switch).
+
+### Done on 10 Dec (all on main, in my name)
+
+- Live voice speaks progress while tools run ("Checked your mail", "Still on it"), spaced out on long jobs.
+- "Note this as an issue" is caught by the brain and saved to the feedback log on the answer before it; the model
+  is told it cannot save notes and must never claim it did.
+- "Offload" works however I say it ("can you offload?", "offload it", "hey bro, offload").
+- The model loads at login and stays until "offload now" (`QWEN_PRELOAD=yes`, `QWEN_KEEP_ALIVE=-1`).
+- Push-to-talk and live talk share one voice conversation kept by the brain: continues within 30 minutes
+  (`VOICE_CONTINUE_MINUTES`), survives restarts, "new conversation" starts fresh.
+- `GET /v1/conversations` lists my chats with search; Kagu OS has a History tab for them (KaguOs main, live).
+- Plan: extra fine-tune notes on how the assistant speaks ("The fine-tune and how it speaks" in PLAN.md).
+
+### Decided on 10 Dec
+
+- Fine-tuning stays LoRA. A full fine-tune of the 8B or 30B does not fit in 36 GB.
+- The feedback catcher is the one exception to "writes only make drafts": it writes only to my local feedback log.
+- The wake phrase keeps its own conversation, apart from push-to-talk, so someone else in the room saying it can
+  never get an answer from my push-to-talk conversation.
+- My developer folder is `~/Developer`, not the Desktop.
+- Pushing KaguOs main deploys it live; I OK each push there.

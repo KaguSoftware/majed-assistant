@@ -16,7 +16,7 @@ and propose a change instead of silently doing something else.
 The build order table in docs/PLAN.md is the source of truth. Keep its Status column up to date: Not started, In progress, Done.
 
 At the start of every session, before any work:
-1. Read the table and the Status column.
+1. Read the table and the Status column, and `docs/HANDOFF.md` for what changed last, what is waiting on me and what was decided. Add a short dated entry there at the end of a session.
 2. Tell me which lanes can start right now: every lane whose earlier waves are done and that isn't already in progress. Say which of them can run in parallel, and the model and effort for each.
 3. Check your own setup against the lane I've asked for. Say which model you are and, if you can see it, your effort level. If either doesn't match the table, say so and suggest I switch (for example: "This lane should run on Fable 5.2 at high effort; I'm Sonnet 5.5"). If you can't see your effort level, ask me what it is.
 4. When I say "start the next phase" or "what's next", answer from the table: what to start, what can run alongside it, and on which model and effort.
