@@ -4,6 +4,7 @@ import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import {
+  type ConversationListResponse,
   API_VERSION,
   ApproveRequestSchema,
   CancelRequestSchema,
@@ -95,6 +96,23 @@ export function createApi(brain: Brain, auth: Authenticator): Hono<Env> {
       await brain.runTurn(caller, conversationId, request, emit, abort.signal, { interrupted: acceptsInterrupted(c.req.header(STOP_REASONS_HEADER)) });
       await queue;
     });
+  });
+
+  app.get("/v1/conversations", (c) => {
+    const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 200);
+    const query = c.req.query("q")?.trim().slice(0, 200) || undefined;
+    const response: ConversationListResponse = {
+      conversations: brain.conversations(c.get("caller"), { limit, query }).map((x) => ({
+        conversationId: x.id,
+        title: x.title,
+        lastRequest: x.lastRequest,
+        startedAt: x.startedAt,
+        lastAt: x.lastAt,
+        turns: x.turns,
+        voice: x.voice,
+      })),
+    };
+    return c.json(response);
   });
 
   app.get("/v1/conversations/:id", (c) => {

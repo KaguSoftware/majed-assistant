@@ -361,6 +361,35 @@ export class LocalStore {
       .run(feedback.turnId, feedback.userId, feedback.rating, feedback.note ?? null, feedback.at);
   }
 
+  /**
+   * My conversations that have at least one finished turn, newest first. `query` matches what I asked or what
+   * was answered, anywhere in the conversation. Local only, read through the brain's API by me.
+   */
+  listConversations(userId: string, options: { limit: number; query?: string | undefined }): Array<{ id: string; title: string; lastRequest: string; startedAt: string; lastAt: string; turns: number }> {
+    const like = options.query ? `%${options.query.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : undefined;
+    const rows = this.db
+      .prepare(
+        `select t.conversation_id as id,
+                min(t.created_at) as started_at,
+                max(t.created_at) as last_at,
+                count(*) as turns,
+                (select request from turns f where f.conversation_id = t.conversation_id and f.finished_at is not null order by f.created_at, f.rowid limit 1) as first_request,
+                (select request from turns l where l.conversation_id = t.conversation_id and l.finished_at is not null order by l.created_at desc, l.rowid desc limit 1) as last_request
+           from turns t
+          where t.user_id = ? and t.finished_at is not null
+            ${like ? `and t.conversation_id in (select conversation_id from turns where user_id = ? and (request like ? escape '\\' or answer like ? escape '\\'))` : ""}
+          group by t.conversation_id
+          order by last_at desc
+          limit ?`,
+      )
+      .all(...(like ? [userId, userId, like, like, options.limit] : [userId, options.limit]));
+    const clip = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1).trimEnd()}…` : text);
+    return rows.map((r) => {
+      const row = r as { id: string; started_at: string; last_at: string; turns: number; first_request: string; last_request: string };
+      return { id: row.id, title: clip(row.first_request.replace(/\s+/g, " ").trim(), 80), lastRequest: clip(row.last_request.replace(/\s+/g, " ").trim(), 120), startedAt: row.started_at, lastAt: row.last_at, turns: Number(row.turns) };
+    });
+  }
+
   /** The conversation voice questions continue, and when I last spoke in it. */
   voiceSession(userId: string): { conversationId: string; lastAt: string } | undefined {
     const row = this.db.prepare("select conversation_id, last_at from voice_session where user_id = ?").get(userId) as { conversation_id: string; last_at: string } | undefined;

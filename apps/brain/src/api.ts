@@ -4,6 +4,7 @@
  *
  *   GET  /health                        liveness, no auth
  *   POST /v1/chat                       ChatRequest -> SSE stream of ChatEvent
+ *   GET  /v1/conversations?q=&limit=     ConversationListResponse  (my own chats, newest first)
  *   GET  /v1/conversations/:id          ConversationResponse
  *   POST /v1/turns/:id/feedback         FeedbackRequest -> { ok: true }
  *   POST /v1/turns/:id/spoken           SpokenRequest -> SpokenResponse   (owner only; live voice)
@@ -131,6 +132,25 @@ export const ConversationResponseSchema = z.object({
   ),
 });
 export type ConversationResponse = z.infer<typeof ConversationResponseSchema>;
+
+/** My past chats, newest first, so the panel can list them and reopen any of them (added 10 Dec). */
+export const ConversationListResponseSchema = z.object({
+  conversations: z.array(
+    z.object({
+      conversationId: z.uuid(),
+      /** The first thing I asked, cut to 80 characters. */
+      title: z.string(),
+      /** The last thing I asked, cut to 120 characters. */
+      lastRequest: z.string(),
+      startedAt: z.iso.datetime(),
+      lastAt: z.iso.datetime(),
+      turns: z.number().int(),
+      /** The conversation push-to-talk and live talk currently continue. */
+      voice: z.boolean(),
+    }),
+  ),
+});
+export type ConversationListResponse = z.infer<typeof ConversationListResponseSchema>;
 
 /**
  * What live voice actually played of an answer Majed cut off. It must be how the

@@ -620,6 +620,15 @@ export class Brain {
     return recordSpoken(this.deps.store, caller, turnId, spoken, this.now());
   }
 
+  /** My chats, newest first, with which one voice questions currently continue. */
+  conversations(caller: Caller, options: { limit: number; query?: string | undefined }) {
+    const { store } = this.deps;
+    const session = store.voiceSession(caller.userId);
+    const window = this.deps.voiceContinueMs ?? VOICE_CONTINUE_MS;
+    const live = session && this.now().getTime() - Date.parse(session.lastAt) <= window ? session.conversationId : undefined;
+    return store.listConversations(caller.userId, options).map((c) => ({ ...c, voice: c.id === live }));
+  }
+
   conversation(caller: Caller, conversationId: string) {
     if (this.deps.store.conversationOwner(conversationId) !== caller.userId) return undefined;
     return this.deps.store.turns(conversationId);
