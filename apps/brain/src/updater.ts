@@ -27,6 +27,8 @@ export interface Plan {
   restartBrain: boolean;
   restartLive: boolean;
   reopenPushToTalk: boolean;
+  /** A launchd plist or the installer changed: `pnpm run autostart` again, so new or changed agents are loaded. */
+  reinstallAgents: boolean;
 }
 
 /** The Swift helpers: their folder, and the build script inside it. */
@@ -49,6 +51,7 @@ export function planFor(changed: readonly string[]): Plan {
     restartBrain: install || runsInBrain || rebuild.some((dir) => dir !== PUSH_TO_TALK),
     restartLive: install || runsInLive,
     reopenPushToTalk: rebuild.includes(PUSH_TO_TALK),
+    reinstallAgents: changed.some((f) => /\/launchd\/[^/]+\.plist$/.test(f) || f === "apps/brain/src/autostart.ts"),
   };
 }
 
@@ -109,12 +112,19 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
   if (problems.length) return { updated: false, from, to, problems };
   if (plan.install) await step("pnpm install", o.pnpm, ["install", "--frozen-lockfile"]);
   for (const dir of plan.rebuild) await step(`rebuild ${dir}`, "/bin/sh", [path.join(o.repo, dir, "build.sh")], path.join(o.repo, dir), 900_000);
+  // Reinstalling restarts every agent, the updater itself included, so it goes last of the restarts below.
   if (plan.restartBrain) await step("restart the brain", "launchctl", ["kickstart", "-k", `gui/${o.uid}/${BRAIN_LABEL}`]);
   if (plan.restartLive) for (const label of LIVE_LABELS) await step(`restart ${label}`, "launchctl", ["kickstart", "-k", `gui/${o.uid}/${label}`]);
   if (plan.reopenPushToTalk && !problems.some((p) => p.startsWith(`rebuild ${PUSH_TO_TALK}`))) {
     // Quit the old build (it may not be running) and open the new one.
     await o.exec("pkill", ["-x", "push-to-talk"]).catch(() => "");
     await step("open Push to Talk", "open", [path.join(o.repo, PUSH_TO_TALK, ".build/PushToTalk.app")]);
+  }
+  // Last: it reloads every agent except this updater.
+  // ASSISTANT_UPDATER_RUN keeps autostart from unloading this updater mid-run.
+  if (plan.reinstallAgents) {
+    process.env["ASSISTANT_UPDATER_RUN"] = "1";
+    await step("reinstall the launchd agents", o.pnpm, ["run", "autostart"]);
   }
   return { updated: true, from, to, problems };
 }

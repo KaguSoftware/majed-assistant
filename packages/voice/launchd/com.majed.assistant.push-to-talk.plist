@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Opens the Push to Talk menu bar app at login. A launchd agent instead of a login item: adding a login item needs
+  Terminal to control System Events, which macOS refused on 11 Dec. `open` starts it as its own app, so the
+  microphone and speech permissions stay the app's own.
+
+  Installed by `pnpm run autostart`, which fills REPO_PATH.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.majed.assistant.push-to-talk</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/open</string>
+    <string>-g</string>
+    <string>REPO_PATH/packages/voice/helper/.build/PushToTalk.app</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>REPO_PATH/data/push-to-talk-launch.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPO_PATH/data/push-to-talk-launch.log</string>
+</dict>
+</plist>

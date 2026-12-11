@@ -5,6 +5,14 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 11 Dec 2026
 
+### Push to Talk starts from launchd now (11 Dec)
+
+The second setup run built all three helpers (EventKit after its clean retry) and installed the agents, but
+autostart could not add the PushToTalk login item: osascript needs Terminal to control System Events, which macOS
+refused. Push to Talk now opens from its own launchd agent (`com.majed.assistant.push-to-talk`, `open -g` at login),
+and autostart removes the old login item. The updater now reruns autostart itself when a launchd plist or
+`autostart.ts` changes (leaving its own agent loaded), so this one arrives without any step by hand.
+
 ### Updates install themselves now (built 11 Dec, my call)
 
 `com.majed.assistant.updater` (launchd, at login and every 5 minutes) pulls main fast-forward only, then does only

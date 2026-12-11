@@ -8,7 +8,7 @@
  * What starts at login:
  *  - the brain (launchd, restarted if it stops), which then loads the model unless QWEN_PRELOAD=no
  *  - the nightly notes re-index, the morning summary and the updater (launchd timers)
- *  - Ollama and the push-to-talk menu bar app (login items)
+ *  - Ollama (a login item, unless Homebrew already starts it) and the push-to-talk menu bar app (a launchd agent)
  *  - the three live conversation services, through packages/voice-live's own installer
  *
  * The plists in the repo keep their REPO_PATH, PNPM_PATH and PATH_VALUE placeholders; this fills them in for this
@@ -35,7 +35,11 @@ export const AGENTS = [
   { label: "com.majed.assistant.morning-summary", template: "packages/morning-summary/launchd/com.majed.assistant.morning-summary.plist" },
   // Pulls main and rebuilds or restarts what changed, so updates need no steps by hand (11 Dec).
   { label: "com.majed.assistant.updater", template: "apps/brain/launchd/com.majed.assistant.updater.plist" },
+  // Opens Push to Talk at login. It was a login item, but adding one needs Terminal to control System Events (11 Dec).
+  { label: "com.majed.assistant.push-to-talk", template: "packages/voice/launchd/com.majed.assistant.push-to-talk.plist" },
 ] as const;
+
+export const UPDATER_LABEL = "com.majed.assistant.updater";
 
 /**
  * Apps opened at login. Each is skipped, with a note, when it is not on this Mac. `startedBy` lists launchd plists
@@ -45,7 +49,6 @@ export const AGENTS = [
 export function loginApps(repo: string): Array<{ name: string; path: string; fix: string; startedBy: string[] }> {
   return [
     { name: "Ollama", path: "/Applications/Ollama.app", fix: "install Ollama from ollama.com, or run `brew services start ollama`, then run this again", startedBy: ["homebrew.mxcl.ollama.plist", "sh.brew.ollama.plist"] },
-    { name: "PushToTalk", path: path.join(repo, "packages/voice/helper/.build/PushToTalk.app"), fix: "build it with packages/voice/helper/build.sh, then run this again", startedBy: [] },
   ];
 }
 
@@ -92,6 +95,11 @@ export interface AutostartOptions {
   uninstall: boolean;
   run: Run;
   log: (line: string) => void;
+  /**
+   * Set when the updater runs this: its own agent is left loaded, since unloading it would stop the very run
+   * doing the install. A change to the updater's plist then takes effect at the next login.
+   */
+  fromUpdater?: boolean;
   /** Pause between bootstrap tries. Tests pass a no-op. */
   wait?: (ms: number) => Promise<void>;
 }
@@ -123,6 +131,10 @@ export async function autostart(o: AutostartOptions): Promise<string[]> {
   const PATH_VALUE = pathValue([o.pnpm, o.node ?? process.execPath]);
 
   for (const agent of AGENTS) {
+    if (o.fromUpdater && agent.label === UPDATER_LABEL) {
+      o.log(`${agent.label}: left as it is while it runs`);
+      continue;
+    }
     const target = path.join(o.agentsDir, `${agent.label}.plist`);
     // Booting out first makes a re-install pick up changes; it fails harmlessly when nothing is loaded.
     await step(`stop ${agent.label}`, "launchctl", ["bootout", `gui/${o.uid}/${agent.label}`], { mayFail: true });
@@ -142,6 +154,9 @@ export async function autostart(o: AutostartOptions): Promise<string[]> {
     }
     await step(`start ${agent.label}`, "launchctl", ["bootstrap", `gui/${o.uid}`, target], { tries: BOOTSTRAP_TRIES });
   }
+
+  // Push to Talk used to be a login item; it is a launchd agent now, so the old item would open it twice.
+  await step("remove the old PushToTalk login item", "osascript", ["-e", removeLoginItemScript("PushToTalk")], { mayFail: true });
 
   for (const app of loginApps(o.repo)) {
     if (o.uninstall) {
@@ -180,6 +195,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     pnpm,
     dryRun,
     uninstall,
+    fromUpdater: process.env["ASSISTANT_UPDATER_RUN"] === "1",
     run: systemRun,
     log: (line) => console.log(line),
   });

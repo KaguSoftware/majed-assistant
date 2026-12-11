@@ -30,7 +30,7 @@ const base = { repo: "/r", uid: 501, pnpm: "pnpm", log: () => {} };
 
 describe("updater: what a change needs", () => {
   it("updater: a brain change restarts only the brain", () => {
-    expect(planFor(["apps/brain/src/qwen-loop.ts"])).toEqual({ install: false, rebuild: [], restartBrain: true, restartLive: false, reopenPushToTalk: false });
+    expect(planFor(["apps/brain/src/qwen-loop.ts"])).toEqual({ install: false, rebuild: [], restartBrain: true, restartLive: false, reopenPushToTalk: false, reinstallAgents: false });
   });
 
   it("updater: a push-to-talk Swift change rebuilds and reopens it, without restarting the brain", () => {
@@ -40,6 +40,7 @@ describe("updater: what a change needs", () => {
       restartBrain: false,
       restartLive: false,
       reopenPushToTalk: true,
+      reinstallAgents: false,
     });
   });
 
@@ -58,7 +59,15 @@ describe("updater: what a change needs", () => {
       restartBrain: false,
       restartLive: false,
       reopenPushToTalk: false,
+      reinstallAgents: false,
     });
+  });
+
+  it("updater: a new or changed launchd agent reruns autostart, last", async () => {
+    expect(planFor(["packages/voice/launchd/com.majed.assistant.push-to-talk.plist"]).reinstallAgents).toBe(true);
+    const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: ["apps/brain/src/autostart.ts"] });
+    await update({ ...base, exec });
+    expect(calls.at(-1)).toBe("pnpm run autostart");
   });
 
   it("updater: the prompt counts as a brain change", () => {

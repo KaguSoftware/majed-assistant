@@ -62,7 +62,7 @@ describe("autostart", () => {
     const problems = await autostart({ repo: REPO_ROOT, agentsDir: dir, uid: 501, pnpm: "pnpm", dryRun: false, uninstall: false, run, log: () => {} });
     const missing = loginApps(REPO_ROOT).filter((a) => !existsSync(a.path) && !a.startedBy.some((p) => existsSync(path.join(dir, p))));
     for (const app of missing) expect(problems.some((p) => p.startsWith(`${app.name} is not at`) && p.includes(app.fix))).toBe(true);
-    expect(calls.filter((c) => c[0] === "osascript")).toHaveLength(loginApps(REPO_ROOT).filter((a) => existsSync(a.path)).length);
+    expect(calls.filter((c) => c[0] === "osascript" && c[2]?.includes("make login item"))).toHaveLength(loginApps(REPO_ROOT).filter((a) => existsSync(a.path)).length);
   });
 
   it("autostart: the brain and notes re-index can find pnpm when it lives outside Homebrew, such as ~/.local/bin", async () => {
@@ -131,8 +131,24 @@ describe("autostart", () => {
     await autostart({ repo: REPO_ROOT, agentsDir: dir, uid: 501, pnpm: "pnpm", dryRun: false, uninstall: true, run, log: () => {} });
     for (const a of AGENTS) expect(calls).toContainEqual(["launchctl", "bootout", `gui/501/${a.label}`]);
     expect(calls.filter((c) => c[0] === "launchctl" && c[1] === "bootstrap")).toEqual([]);
-    expect(calls.filter((c) => c[0] === "osascript")).toHaveLength(loginApps(REPO_ROOT).length);
+    // Every login item, plus the old PushToTalk one.
+    expect(calls.filter((c) => c[0] === "osascript")).toHaveLength(loginApps(REPO_ROOT).length + 1);
     expect(calls.at(-1)).toContain("--uninstall");
+  });
+
+  it("autostart: run by the updater, it never unloads the updater itself", async () => {
+    const dir = await agentsDir();
+    const { calls, run } = recorder();
+    await autostart({ repo: REPO_ROOT, agentsDir: dir, uid: 501, pnpm: "pnpm", dryRun: false, uninstall: false, fromUpdater: true, run, log: () => {} });
+    expect(calls.some((c) => c.join(" ").includes("com.majed.assistant.updater"))).toBe(false);
+    expect(calls).toContainEqual(["launchctl", "bootout", "gui/501/com.majed.assistant.brain"]);
+  });
+
+  it("autostart: Push to Talk starts from a launchd agent, not a login item that needs System Events", async () => {
+    expect(AGENTS.map((a) => a.label)).toContain("com.majed.assistant.push-to-talk");
+    expect(loginApps(REPO_ROOT).map((a) => a.name)).not.toContain("PushToTalk");
+    const plist = renderPlist(await readFile(path.join(REPO_ROOT, "packages/voice/launchd/com.majed.assistant.push-to-talk.plist"), "utf8"), { REPO_PATH: "/r", PNPM_PATH: "pnpm", PATH_VALUE: "/bin" });
+    expect(plist).toContain("<string>/r/packages/voice/helper/.build/PushToTalk.app</string>");
   });
 
   it("autostart: the login item script adds the app once and quotes its path", () => {
