@@ -18,6 +18,18 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
   which the group search needs. The ban now holds everywhere except `openGroup`, where the five allowed calls are
   pinned (search text, focus, row select, message field). AppleScript and synthetic key presses stay banned everywhere.
 - Waiting on me: close PRs #9 and #12 and delete the three branches, if happy.
+
+### Morning summary answered only "drafted" (fixed 11 Dec)
+
+Cause: the six tools' results (each capped at 16,000 characters) are far more than Qwen's 16,384-token window.
+Ollama then silently drops the oldest messages after the system prompt, which includes the question itself, so
+the model saw only tool output and the prompt's line about saying "drafted". Now every Qwen request is fitted to
+the window first (`fitToContext` in `qwen-loop.ts`): the longest tool results are cut, with a note, then the oldest
+earlier turns; the question and system prompt are never cut. The prompt no longer has a one-word "drafted" to copy,
+and a bare "drafted" with no draft gets the spoken correction. If summaries come out thin, try `QWEN_NUM_CTX=32768`
+in `.env.local` (more memory for the KV cache; `pnpm run doctor` shows the need).
+On the Mac: `git pull`, then restart the brain.
+
 ### WhatsApp "sent for approval" with an empty approvals tab (fixed 11 Dec)
 
 The model said it had sent the message for approval without having made a draft (no tool call, or the draft was
@@ -31,12 +43,6 @@ through push-to-talk or live talk runs it, with no trip to the inbox. Caught in 
 the same `gateway.approve`. Only the previous answer's single pending draft, under 5 minutes old. A bare "yes" does
 not count, and the wake phrase can never approve. Code: `apps/brain/src/voice-approval.ts`.
 On the Mac: `git pull`, then restart the brain (`launchctl kickstart -k gui/$(id -u)/com.majed.assistant.brain`).
-
-### Red on main: the WhatsApp helper source test (found 11 Dec, not fixed)
-
-`packages/tools-whatsapp/src/ui.test.ts` "helper source: acts only on WhatsApp's bundle id…" fails on main since the
-group-send work: the helper now uses `AXUIElementSetAttributeValue` (search box and message field, group path), which
-that safety test forbids. Decide: allow it for the group path only and tighten the test, or take group sending out.
 
 ### Push-to-talk asked to "say it again" after two sentences (fixed, Swift written without a compiler)
 

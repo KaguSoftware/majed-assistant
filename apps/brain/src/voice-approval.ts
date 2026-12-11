@@ -43,6 +43,7 @@ const CLAIM = [
   /\bapprov\w*\s+(?:inbox|tab|queue|list)\b/i,
   /\b(?:i(?:'ve| have)?|it's|it is)\s+(?:drafted|made (?:a|the) draft|created (?:a|the) draft|prepared (?:a|the) draft)/i,
   /\bdraft\b[^.?!\n]{0,30}\b(?:ready|waiting|pending|created|made)\b/i,
+  /^\s*drafted[.!]?\s*$/i,
   /\bonay(?:ınıza|ına|a)\b/i,
   /موافقت/u,
 ];

@@ -238,3 +238,26 @@ describe("thinking stream filter", () => {
     expect(feed(["a < b", " and <b>bold</b> ", "<"])).toBe("a < b and <b>bold</b> ");
   });
 });
+
+describe("qwen loop: context window", () => {
+  it("qwen loop: big tool results are cut so the request fits, and the question is still in it (morning summary said only 'drafted')", async () => {
+    const big = "x".repeat(40_000);
+    const { run, ollama } = setup(
+      // Three results at the gateway's 16,000-character cap: about 16,000 tokens, twice this 8,192 window.
+      [{ toolCalls: [1, 2, 3].map(() => ({ name: "dummy_list_notes", arguments: {} })) }, { content: "Here is your summary." }],
+      [{ id: 1, text: big }],
+    );
+    await run("give me my morning summary");
+    const sent = ollama.requests[1]!.messages;
+    const chars = sent.reduce((sum, m) => sum + m.content.length + 16, 0) + JSON.stringify(ollama.requests[1]!.tools ?? []).length;
+    expect(Math.ceil(chars / 3)).toBeLessThanOrEqual(8192 - 2048);
+    expect(sent.some((m) => m.role === "user" && m.content.startsWith("give me my morning summary"))).toBe(true);
+    expect(sent.find((m) => m.role === "tool")?.content).toContain("[Cut here");
+  });
+
+  it("qwen loop: small requests are sent untouched", async () => {
+    const { run, ollama } = setup([{ toolCalls: [{ name: "dummy_list_notes", arguments: {} }] }, { content: "One note." }], [{ id: 1, text: "buy milk" }]);
+    await run("what are my notes?");
+    expect(ollama.requests[1]!.messages.find((m) => m.role === "tool")?.content).not.toContain("[Cut here");
+  });
+});

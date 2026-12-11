@@ -74,6 +74,7 @@ describe("no draft, no approval claim", () => {
     expect(claimsDraft("Sent for approval.")).toBe(true);
     expect(claimsDraft("It's waiting in your approvals inbox.")).toBe(true);
     expect(claimsDraft("I've drafted the message to Ali.")).toBe(true);
+    expect(claimsDraft("drafted")).toBe(true);
     expect(claimsDraft("Ali sent you a message at 3 pm.")).toBe(false);
     expect(claimsDraft("You have two meetings today.")).toBe(false);
   });

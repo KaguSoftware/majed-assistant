@@ -113,8 +113,10 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
   ];
   const onDelta = withoutThinkingStream(input.onDelta);
 
-  const chat = (withTools: boolean) =>
-    input.ollama.chat({
+  const toolChars = JSON.stringify(tools).length;
+  const chat = (withTools: boolean) => {
+    fitToContext(messages, input.numCtx, withTools ? toolChars : 0);
+    return input.ollama.chat({
       model: input.model,
       messages,
       ...(withTools ? { tools } : {}),
@@ -123,6 +125,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
       signal: input.ctx.signal,
       onDelta,
     });
+  };
 
   // The cap counts tool calls, not rounds, so it means the same for Qwen and for Claude.
   let calls = 0;
@@ -176,6 +179,48 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
   });
   const final = await chat(false);
   return { answer: withSources(clean(final.content), sources), toolRounds: rounds, stopReason: "step_cap" };
+}
+
+/** Tokens kept free for the answer itself. */
+export const REPLY_TOKENS = 2048;
+/** A tool result is never cut below this many characters. */
+const MIN_TOOL_CHARS = 600;
+/**
+ * A rough token count for mixed English, Turkish, Arabic and JSON: three characters a token, on the safe side.
+ * Ollama counts exactly only after the fact.
+ */
+export function estimateTokens(chars: number): number {
+  return Math.ceil(chars / 3);
+}
+
+/**
+ * Keeps the request inside the context window. When it is over, Ollama silently drops the oldest messages after
+ * the system prompt, which can be Majed's question itself: the model then sees only tool output and the system
+ * prompt, and the morning summary came back as one word, "drafted" (11 Dec). So the longest tool results are cut
+ * first, then the oldest history, until it fits. The question and the system prompt are never cut.
+ */
+export function fitToContext(messages: OllamaMessage[], numCtx: number, toolChars: number): void {
+  const budget = numCtx - REPLY_TOKENS;
+  const size = () => estimateTokens(toolChars + messages.reduce((sum, m) => sum + m.content.length + 16, 0));
+  let over = size() - budget;
+  if (over <= 0) return;
+  // 1. The longest tool results, cut down evenly until it fits.
+  const results = messages.filter((m) => m.role === "tool");
+  while (over > 0) {
+    const longest = results.reduce<OllamaMessage | undefined>((a, m) => (m.content.length > (a?.content.length ?? 0) ? m : a), undefined);
+    if (!longest || longest.content.length <= MIN_TOOL_CHARS) break;
+    const keep = Math.max(MIN_TOOL_CHARS, longest.content.length - over * 3 - 200, Math.floor(longest.content.length / 2));
+    longest.content = `${longest.content.slice(0, keep)}\n[Cut here: the rest did not fit. Say this part may be incomplete.]`;
+    over = size() - budget;
+  }
+  // 2. Then the oldest earlier turns, as whole question-and-answer pairs.
+  while (over > 0) {
+    const first = messages.findIndex((m, i) => i > 0 && m.role === "user");
+    const question = messages.findLastIndex((m) => m.role === "user");
+    if (first < 0 || first >= question || messages[first + 1]?.role !== "assistant" || first + 1 >= question) break;
+    messages.splice(first, 2);
+    over = size() - budget;
+  }
 }
 
 function clean(content: string): string {
