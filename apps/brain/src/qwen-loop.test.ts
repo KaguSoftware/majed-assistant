@@ -1,6 +1,6 @@
 import { createDummyPackage, InMemoryDraftStore, ToolGateway, type DummyNote, type ToolContext } from "@assistant/mcp-server";
 import { describe, expect, it } from "vitest";
-import { estimateTokens, fitToContext, hasNoThinking, MAX_TOOL_CALLS, REPLY_TOKENS, runQwenTurn, thinkingCanBeOff, withoutThinkingStream } from "./qwen-loop.js";
+import { estimateTokens, fitToContext, hasNoThinking, holdToolCallText, MAX_TOOL_CALLS, REPLY_TOKENS, runQwenTurn, textToolCalls, thinkingCanBeOff, withoutThinkingStream } from "./qwen-loop.js";
 import type { OllamaMessage } from "./ollama.js";
 import { fakeOllama, OTHER_ADMIN, OWNER, mailPackage, type ScriptedReply } from "./testing/fakes.js";
 
@@ -216,6 +216,65 @@ describe("qwen loop", () => {
     const { run, deltas } = setup([{ content: "<think>the user is asking how I am</think>Good, you?" }]);
     await run("how are you doing?");
     expect(deltas.join("")).toBe("Good, you?");
+  });
+});
+
+describe("tool calls written as text", () => {
+  // What Qwen answered on 11 Dec instead of calling code_task_start: Majed saw the task and thought it was sent.
+  const WRITTEN = 'ask Claude\n{"name": "dummy_add_note", "arguments": {"text": "make Kagu OS feel like an app"}}\n</tool_call>';
+
+  it("qwen loop: a tool call Qwen writes out as text is run as a real call, not shown as the answer (11 Dec)", async () => {
+    const { run, ollama, gateway, deltas } = setup([{ content: WRITTEN }, { content: "The draft is waiting for your approval." }]);
+    const result = await run("add a note");
+    expect(result).toEqual({ answer: "The draft is waiting for your approval.", toolRounds: 1, stopReason: "answered" });
+    const sent = ollama.requests[1]?.messages.slice(2);
+    expect(sent?.[0]).toEqual({
+      role: "assistant",
+      content: "ask Claude",
+      tool_calls: [{ function: { name: "dummy_add_note", arguments: { text: "make Kagu OS feel like an app" } } }],
+    });
+    expect(sent?.[1]?.role).toBe("tool");
+    expect(sent?.[1]?.content).not.toMatch(/^Tool error/);
+    expect((await gateway.listDrafts()).map((d) => d.tool)).toEqual(["dummy_add_note"]);
+    expect(deltas.join("")).not.toContain('"name"');
+    expect(deltas.join("")).not.toContain("tool_call");
+  });
+
+  it("qwen loop: JSON that names no tool stays in the answer and is streamed", async () => {
+    const text = 'Here it is: {"name": "Parsa", "arguments": {}}';
+    const { run, deltas } = setup([{ content: text }]);
+    expect((await run("show me the json")).answer).toBe(text);
+    expect(deltas.join("")).toBe(text);
+  });
+
+  it("text tool calls: finds calls in <tool_call> tags or bare, and only for tools that exist", () => {
+    const names = new Set(["code_task_start"]);
+    expect(textToolCalls('<tool_call>\n{"name": "code_task_start", "arguments": {"repo": "kagu-os"}}\n</tool_call>', names)).toEqual({
+      calls: [{ name: "code_task_start", arguments: { repo: "kagu-os" } }],
+      rest: "",
+    });
+    expect(textToolCalls('{"name":"code_task_start","arguments":{"instruction":"say \\"}\\" twice"}}', names).calls).toEqual([
+      { name: "code_task_start", arguments: { instruction: 'say "}" twice' } },
+    ]);
+    expect(textToolCalls('{"name": "send_everything", "arguments": {}}', names).calls).toEqual([]);
+    expect(textToolCalls('{"name": "code_task_start", "arguments": {broken', names).calls).toEqual([]);
+  });
+
+  it("tool call stream filter: holds back a written tool call split across chunks and drops it", () => {
+    const out: string[] = [];
+    const hold = holdToolCallText((t) => out.push(t));
+    for (const chunk of ["ask Claude\n{", '"na', 'me": "x", "arguments": {}}', "</tool_call>"]) hold.push(chunk);
+    hold.end(true);
+    expect(out.join("")).toBe("ask Claude\n");
+  });
+
+  it("tool call stream filter: plain braces and angle brackets are passed on once they are clearly not a call", () => {
+    const out: string[] = [];
+    const hold = holdToolCallText((t) => out.push(t));
+    for (const chunk of ["a {b} and <i>c</i> {", '"title": 1}', " {"]) hold.push(chunk);
+    expect(out.join("")).toBe('a {b} and <i>c</i> {"title": 1} ');
+    hold.end(false);
+    expect(out.join("")).toBe('a {b} and <i>c</i> {"title": 1} {');
   });
 });
 

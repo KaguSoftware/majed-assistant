@@ -1,7 +1,8 @@
 /** The agent loop on Qwen3 through Ollama. */
 import { wrapUntrusted, type Caller, type ToolContext, type ToolGateway } from "@assistant/mcp-server";
 import { sourcesFrom, withSources } from "./sources.js";
-import type { OllamaClient, OllamaMessage, OllamaTool } from "./ollama.js";
+import { z } from "zod";
+import type { OllamaClient, OllamaMessage, OllamaTool, OllamaToolCall } from "./ollama.js";
 
 /** At most this many tool calls per message, for Qwen and Claude alike. In code, not in the prompt. */
 export const MAX_TOOL_CALLS = 8;
@@ -93,6 +94,105 @@ export function withoutThinkingStream(onDelta: (text: string) => void): (text: s
   };
 }
 
+/** Where Qwen starts a tool call written as text: its own tag, or the call's JSON itself. */
+const CALL_START = /^\{\s*"name"\s*:/;
+const CALL_START_PREFIX = /^\{\s*(?:"(?:n(?:a(?:m(?:e(?:"\s*)?)?)?)?)?)?$/;
+const CALL_TAG = "<tool_call>";
+
+/**
+ * Holds back a tool call Qwen writes out as text, so Majed never sees one streamed as if it were the answer
+ * (11 Dec: he read the task in the reply and thought it was sent). Text before it streams as usual. From the
+ * start of a call to the end of the reply everything waits; `end` drops it when the call was run, and passes
+ * it on when it turned out not to be one.
+ */
+export function holdToolCallText(onDelta: (text: string) => void): { push: (text: string) => void; end: (wasCall: boolean) => void } {
+  let pending = "";
+  let holding = false;
+  return {
+    push(chunk) {
+      pending += chunk;
+      if (holding) return;
+      let out = "";
+      for (;;) {
+        const at = pending.search(/[{<]/);
+        if (at < 0) {
+          out += pending;
+          pending = "";
+          break;
+        }
+        out += pending.slice(0, at);
+        pending = pending.slice(at);
+        if (CALL_START.test(pending) || pending.startsWith(CALL_TAG)) {
+          holding = true;
+          break;
+        }
+        if (CALL_START_PREFIX.test(pending) || CALL_TAG.startsWith(pending)) break;
+        out += pending[0];
+        pending = pending.slice(1);
+      }
+      if (out) onDelta(out);
+    },
+    end(wasCall) {
+      if (!(holding && wasCall) && pending) onDelta(pending);
+      pending = "";
+      holding = false;
+    },
+  };
+}
+
+/** The end of the JSON object starting at `from`, or -1. Braces inside strings do not count. */
+function objectEnd(text: string, from: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+const WrittenCall = z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).optional() });
+
+/**
+ * Tool calls Qwen wrote into its answer instead of calling: `{"name": ..., "arguments": {...}}`, bare or in
+ * <tool_call> tags. Only calls to tools it was offered count; they then go through the gateway like any other
+ * call, so a write still only makes a draft. `rest` is the answer without them.
+ */
+export function textToolCalls(content: string, toolNames: ReadonlySet<string>): { calls: OllamaToolCall[]; rest: string } {
+  const calls: OllamaToolCall[] = [];
+  const spans: Array<[number, number]> = [];
+  for (const match of content.matchAll(/\{\s*"name"\s*:/g)) {
+    const start = match.index;
+    if (spans.some(([a, b]) => start >= a && start < b)) continue;
+    const end = objectEnd(content, start);
+    if (end < 0) continue;
+    let json: unknown;
+    try {
+      json = JSON.parse(content.slice(start, end));
+    } catch {
+      continue;
+    }
+    const call = WrittenCall.safeParse(json);
+    if (!call.success || !toolNames.has(call.data.name)) continue;
+    calls.push({ name: call.data.name, arguments: call.data.arguments ?? {} });
+    spans.push([start, end]);
+  }
+  if (calls.length === 0) return { calls, rest: content };
+  let rest = "";
+  let last = 0;
+  for (const [a, b] of spans) {
+    rest += content.slice(last, a);
+    last = b;
+  }
+  rest += content.slice(last);
+  return { calls, rest: rest.replace(/<\/?tool_call>/g, "").trim() };
+}
+
 export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult> {
   const tools = ollamaTools(input.gateway, input.ctx.caller);
 
@@ -111,7 +211,9 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
     // which made "how are you?" take minutes.
     { role: "user", content: turnText },
   ];
-  const onDelta = withoutThinkingStream(input.onDelta);
+  const held = holdToolCallText(input.onDelta);
+  const onDelta = withoutThinkingStream(held.push);
+  const toolNames = new Set(tools.map((t) => t.function.name));
 
   const toolChars = JSON.stringify(tools).length;
   const chat = (withTools: boolean) => {
@@ -161,16 +263,20 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
   const sources: string[] = [];
   while (calls < MAX_TOOL_CALLS) {
     const reply = await chat(true);
-    if (reply.toolCalls.length === 0) {
+    // Qwen sometimes writes the call out instead of making it (11 Dec): run it as the call it meant.
+    const written = reply.toolCalls.length === 0 ? textToolCalls(reply.content, toolNames) : { calls: [], rest: reply.content };
+    held.end(written.calls.length > 0);
+    const toolCalls = reply.toolCalls.length > 0 ? reply.toolCalls : written.calls;
+    if (toolCalls.length === 0) {
       return { answer: withSources(clean(reply.content), sources), toolRounds: rounds, stopReason: "answered" };
     }
     rounds += 1;
     messages.push({
       role: "assistant",
-      content: reply.content,
-      tool_calls: reply.toolCalls.map((call) => ({ function: { name: call.name, arguments: call.arguments } })),
+      content: written.rest,
+      tool_calls: toolCalls.map((call) => ({ function: { name: call.name, arguments: call.arguments } })),
     });
-    for (const call of reply.toolCalls) {
+    for (const call of toolCalls) {
       if (calls >= MAX_TOOL_CALLS) {
         messages.push({
           role: "tool",
@@ -207,6 +313,7 @@ export async function runQwenTurn(input: QwenTurnInput): Promise<QwenTurnResult>
     content: "You have used all your tool calls for this message. Answer now with what you have, and say what is missing.",
   });
   const final = await chat(false);
+  held.end(false);
   return { answer: withSources(clean(final.content), sources), toolRounds: rounds, stopReason: "step_cap" };
 }
 
