@@ -5,6 +5,19 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 11 Dec 2026
 
+### Push-to-talk lost long questions and "Hey bro" questions (fixed and tested on the Mac, 11 Dec)
+
+Cause, reproduced with `push-to-talk --dictate-test clip.m4a` (new: plays a clip into the hotkey's recogniser at
+real speed): Apple's on-device recogniser treats every pause as the end of an utterance, sends one scored result
+for it, then starts over, so its final result only held the words after the last pause. Three sentences came back
+as the third alone. Long questions were cut to their last sentence, or, when that piece was short or weak, failed
+the English check: "I didn't catch that" again and again. Wake questions lost "Hey bro" the same way.
+Fix: `UtteranceJoiner` keeps each utterance's scored result and joins them, live and for the whole recording. The
+test clip now comes back whole (38 words, average 0.97). Also: a question that finished late no longer says
+"I didn't catch that" over the next press or switches the wake listener back on in the middle of it, and every
+press logs why its result was or was not used (counts, confidences, loudness and error codes only, never words):
+`log show --last 10m --predicate 'subsystem == "com.majed.assistant.push-to-talk"'`.
+
 ### Push to Talk starts from launchd now (11 Dec)
 
 The second setup run built all three helpers (EventKit after its clean retry) and installed the agents, but

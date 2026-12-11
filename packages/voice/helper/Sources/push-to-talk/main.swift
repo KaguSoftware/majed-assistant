@@ -272,12 +272,20 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         Task { await api.timings(steps, engine: engine) }
     }
 
+    /// Puts the wake phrase back to listening, unless the hotkey is recording or a live conversation is on. A
+    /// question that finished late (its press was already replaced by a new one) used to resume it here in the middle
+    /// of the next recording, so the wake listener and the hotkey asked Apple's recogniser at the same time.
+    private func resumeWake() {
+        guard recorder == nil, live == nil else { return }
+        wake?.resume()
+    }
+
     /// The answer has been spoken (or there was nothing to say): back to idle.
     private func finished() {
         if let log = turnTimer?.ended() { report(log, engine: turnTimer?.engine) }
         setMenu(.idle, "Ready")
         hud?.hide(after: 1.2)
-        wake?.resume()
+        resumeWake()
     }
 
     // ── The wake phrase ───────────────────────────────────────────────────────
@@ -343,21 +351,22 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private func nothingAsked() {
         show(.idle, "I didn't hear a question", detail: "Say “\(wakeName)” and then ask.", stayFor: 2.5)
         setMenu(.idle, "Ready")
-        wake?.resume()
+        resumeWake()
     }
 
     /// The phrase was heard on this Mac, but Apple's English result for the recording does not have it, so nothing was sent: what it caught may be someone else.
     private func noQuestionCaught() {
         show(.idle, "Heard “\(wakeName)”, but no question was caught", detail: "Nothing was sent. Say “\(wakeName)” and ask again, or hold \(settings.hotkey.label).", stayFor: 3.5)
         setMenu(.idle, "Ready")
-        wake?.resume()
+        resumeWake()
     }
 
     /// Apple's on-device recogniser gave nothing usable (empty, partial or low confidence). Nothing is sent, and there is no other recogniser to ask.
-    private func didNotCatch() {
-        show(.idle, "I didn't catch that", detail: "Say it again.", stayFor: 3)
+    private func didNotCatch(silent: Bool = false) {
+        let detail = silent ? "The microphone heard nothing. Check it is not muted, then say it again." : "Say it again."
+        show(.idle, "I didn't catch that", detail: detail, stayFor: 3)
         setMenu(.idle, "Ready")
-        wake?.resume()
+        resumeWake()
     }
 
     /// A wake-started answer used a tool off the allowlist or made a draft: it is not spoken or shown.
@@ -365,7 +374,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         speaker.stop()
         show(.idle, "That needs the hotkey", detail: "Anyone can say “\(wakeName)”, so answers that use your data or make drafts are not read out. Hold \(settings.hotkey.label) and ask again.", stayFor: 5)
         setMenu(.idle, "Ready")
-        wake?.resume()
+        resumeWake()
     }
 
     @objc private func newConversation() {
@@ -566,12 +575,14 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         let length = Date().timeIntervalSince(started)
         let live = dictation
         dictation = nil
+        let loudest = live?.peak.value
+        recognitionLog.notice("hotkey press: held \(String(format: "%.1fs", length), privacy: .public), loudest \(loudest.map { String(format: "%.0f dB", $0) } ?? "unknown (live listening was off)", privacy: .public)")
         guard length >= shortestRecording, let audio = try? Data(contentsOf: url) else {
             live?.cancel()
             try? FileManager.default.removeItem(at: url)
             show(.idle, "Too short", detail: "Hold \(settings.hotkey.label) while you speak.", stayFor: 2.5)
             setMenu(.idle, "Ready")
-            wake?.resume()
+            resumeWake()
             return
         }
         // The recording is private. It is sent to the brain on this Mac and deleted here straight away.
@@ -586,14 +597,14 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             }
             // A new press during the wait took over: this question is dropped, and its timer must not replace the new one.
             if Task.isCancelled { return }
-            await self.ask(audio, afterWake: false, recordSeconds: length, recognised: recognised, recognitionSeconds: recognitionSeconds)
+            await self.ask(audio, afterWake: false, recordSeconds: length, recognised: recognised, recognitionSeconds: recognitionSeconds, loudest: loudest)
         }
     }
 
     // ── Ask, answer, speak ────────────────────────────────────────────────────
 
     @MainActor
-    private func ask(_ audio: Data, afterWake: Bool, recordSeconds: TimeInterval? = nil, recognised: Heard? = nil, recognitionSeconds: TimeInterval = 0) async {
+    private func ask(_ audio: Data, afterWake: Bool, recordSeconds: TimeInterval? = nil, recognised: Heard? = nil, recognitionSeconds: TimeInterval = 0, loudest: Float? = nil) async {
         do {
             show(.working, "Transcribing…")
             var log = StepLog()
@@ -607,6 +618,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 let began = uptime()
                 let results = await recogniseRecording(audio, mode: settings.appleMode)
                 log.add("apple", seconds: uptime() - began)
+                // A new press or the hotkey took over while this was recognised: it shows its own status.
+                if Task.isCancelled { return }
                 switch wakeQuestion(from: results, mode: settings.appleMode, phrase: settings.wakePhrase, minimum: settings.appleMinConfidence) {
                 case .noPhrase:
                     noQuestionCaught()
@@ -630,8 +643,12 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 // Not one recogniser gave a final result, live or from the recording: start the next press with fresh ones.
                 if results.isEmpty { RecogniserPool.shared.reset() }
             }
+            // The whole-recording try can take up to 15 seconds. If the key was pressed again meanwhile, this question
+            // is over: saying "I didn't catch that" now would cover the new recording and resume the wake phrase in it.
+            if Task.isCancelled { return }
             guard let transcript = spoken else {
-                didNotCatch()
+                recognitionLog.notice("hotkey press: nothing usable, asked to say it again")
+                didNotCatch(silent: loudest.map { $0 < silentMicrophone } ?? false)
                 return
             }
             try Task.checkCancellation()
@@ -687,11 +704,11 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             speaker.stop()
             show(.problem, failure.message, stayFor: 6)
             setMenu(.problem, failure.message)
-            wake?.resume()
+            resumeWake()
         } catch {
             speaker.stop()
             show(.problem, "Something went wrong. Try again.", stayFor: 6)
-            wake?.resume()
+            resumeWake()
         }
     }
 }
@@ -813,6 +830,13 @@ if arguments.contains("--wake-test") {
         exit(2)
     }
     runWakeTest(audioPath: audioPath, phrase: Settings.load().wakePhrase, outPath: value(after: "--out"), questionPath: value(after: "--question"))
+}
+if arguments.contains("--dictate-test") {
+    guard let audioPath = value(after: "--dictate-test") else {
+        print("usage: push-to-talk --dictate-test clip.m4a [--out result.txt]")
+        exit(2)
+    }
+    runDictateTest(audioPath: audioPath, outPath: value(after: "--out"))
 }
 if arguments.contains("--hear") {
     guard let audioPath = value(after: "--hear") else {

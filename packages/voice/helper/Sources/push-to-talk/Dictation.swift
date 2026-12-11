@@ -1,6 +1,12 @@
 import AVFoundation
 import Foundation
+import OSLog
 import Speech
+
+/// The helper's recognition log, readable in Console (filter on subsystem com.majed.assistant.push-to-talk) or with
+/// `log show --predicate 'subsystem == "com.majed.assistant.push-to-talk"'`. Counts, confidences, error codes and
+/// loudness only, marked public so they are not hidden as <private>; what was said is never logged.
+let recognitionLog = Logger(subsystem: "com.majed.assistant.push-to-talk", category: "recognition")
 
 /// Apple's on-device speech recognition for questions. Every request requires on-device recognition, so audio
 /// never goes to Apple's servers; a language that cannot be recognised on this Mac is simply left out.
@@ -42,7 +48,24 @@ final class RecogniserPool: @unchecked Sendable {
 /// A recognition error, by domain and code only: what was said is never logged.
 func logRecognitionError(_ error: Error, where place: String, locale: String) {
     let ns = error as NSError
-    NSLog("speech recognition failed (%@, %@): %@ %ld", place, locale, ns.domain, ns.code)
+    recognitionLog.error("speech recognition failed (\(place, privacy: .public), \(locale, privacy: .public)): \(ns.domain, privacy: .public) \(ns.code, privacy: .public)")
+}
+
+/// The loudest moment of one buffer in decibels (-60 for silence, 0 for full scale).
+func peakDecibels(_ buffer: AVAudioPCMBuffer) -> Float {
+    guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return -60 }
+    var peak: Float = 0
+    let samples = data[0]
+    for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(samples[i])) }
+    return max(-60, 20 * log10(max(peak, 0.000_001)))
+}
+
+/// The loudest level seen, written on the audio thread and read on another, so it goes through a lock.
+final class PeakMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var loudest: Float = -60
+    func add(_ decibels: Float) { lock.lock(); loudest = max(loudest, decibels); lock.unlock() }
+    var value: Float { lock.lock(); defer { lock.unlock() }; return loudest }
 }
 
 /// The recognisers to run side by side, or none. They are used only when English, Arabic and Turkish all have
@@ -73,51 +96,103 @@ final class LiveDictation {
     private var requests: [SFSpeechAudioBufferRecognitionRequest] = []
     private var tasks: [SFSpeechRecognitionTask] = []
     private var latest: [Int: Heard] = [:]
+    /// Each recogniser's utterances so far, joined: Apple restarts after every pause (see `UtteranceJoiner`).
+    private var joiners: [Int: UtteranceJoiner] = [:]
     private var finished: Set<Int> = []
     private var waiter: CheckedContinuation<Heard?, Never>?
     private var ending = false
     private var resolved = false
     private let mode: AppleMode
     private let minimum: Float
+    /// How many results each recogniser sent and the first error each one gave, for the log.
+    private var resultCounts: [Int: Int] = [:]
+    private var errors: [Int: String] = [:]
+    private var locales: [Int: String] = [:]
+    private var endedAt: TimeInterval?
+    private var startedAt: TimeInterval = 0
+    private var usesMicrophone = false
+    /// When each recogniser finished, in seconds after the key was pressed. A finish before the key was let go means
+    /// Apple stopped listening in the middle of the question.
+    private var finishedAt: [Int: TimeInterval] = [:]
+    /// The loudest the microphone got while the key was held.
+    let peak = PeakMeter()
 
     init(mode: AppleMode = .all, minimum: Float = defaultEnglishConfidence) {
         self.mode = mode
         self.minimum = minimum
     }
 
+    /// Every result as it arrives, with its recogniser's index. For `--dictate-test` only; never set in the app.
+    var onResult: ((Int, SFSpeechRecognitionResult) -> Void)?
+
     /// False when nothing can run on-device (no permission, or no language available), so the question cannot be recognised.
     func start() -> Bool {
+        guard startRecognisers() else { return false }
+        return startMicrophone()
+    }
+
+    /// Starts the recognisers without the microphone. `feed` then gives them audio (for `--dictate-test`).
+    func startRecognisers() -> Bool {
         let recognisers = onDeviceRecognisers(mode: mode)
-        guard !recognisers.isEmpty else { return false }
+        guard !recognisers.isEmpty else {
+            recognitionLog.notice("hotkey live: no on-device recogniser is available, so it will use the recording")
+            return false
+        }
+        startedAt = ProcessInfo.processInfo.systemUptime
         for (index, recogniser) in recognisers.enumerated() {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
             request.taskHint = .dictation
             let locale = recogniser.locale.identifier(.bcp47)
+            locales[index] = locale
             requests.append(request)
             tasks.append(recogniser.recognitionTask(with: request) { [weak self] result, error in
                 self?.queue.async {
                     guard let self else { return }
-                    if let result { self.latest[index] = makeHeard(result, locale: locale) }
-                    if let error, !self.resolved { logRecognitionError(error, where: "hotkey", locale: locale) }
-                    if error != nil || result?.isFinal == true { self.finished.insert(index) }
+                    if let result {
+                        self.onResult?(index, result)
+                        self.latest[index] = self.joiners[index, default: UtteranceJoiner()].add(makeHeard(result, locale: locale))
+                        self.resultCounts[index, default: 0] += 1
+                    }
+                    if let error, !self.resolved {
+                        logRecognitionError(error, where: "hotkey", locale: locale)
+                        let ns = error as NSError
+                        if self.errors[index] == nil { self.errors[index] = "\(ns.domain) \(ns.code)" }
+                    }
+                    if error != nil || result?.isFinal == true {
+                        self.finished.insert(index)
+                        if self.finishedAt[index] == nil { self.finishedAt[index] = ProcessInfo.processInfo.systemUptime }
+                    }
                     self.resolveIfDone()
                 }
             })
         }
+        return true
+    }
+
+    /// Audio from a file instead of the microphone, for `--dictate-test`.
+    func feed(_ buffer: AVAudioPCMBuffer) {
+        for request in requests { request.append(buffer) }
+        peak.add(peakDecibels(buffer))
+    }
+
+    private func startMicrophone() -> Bool {
+        usesMicrophone = true
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { NSLog("push to talk: the microphone gave no audio format; using the recording instead"); cancel(); return false }
+        guard format.sampleRate > 0 else { recognitionLog.error("hotkey live: the microphone gave no audio format; using the recording instead"); cancel(); return false }
         let requests = self.requests
+        let peak = self.peak
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             for request in requests { request.append(buffer) }
+            peak.add(peakDecibels(buffer))
         }
         engine.prepare()
         do {
             try engine.start()
         } catch {
-            NSLog("push to talk: live listening could not start (%@ %ld); using the recording instead", (error as NSError).domain, (error as NSError).code)
+            recognitionLog.error("hotkey live: listening could not start (\((error as NSError).domain, privacy: .public) \((error as NSError).code, privacy: .public)); using the recording instead")
             cancel()
             return false
         }
@@ -132,9 +207,10 @@ final class LiveDictation {
             queue.async {
                 self.waiter = continuation
                 self.ending = true
+                self.endedAt = ProcessInfo.processInfo.systemUptime
                 self.resolveIfDone()
             }
-            queue.asyncAfter(deadline: .now() + wait) { self.resolve() }
+            queue.asyncAfter(deadline: .now() + wait) { self.resolve(timedOut: true) }
         }
     }
 
@@ -149,8 +225,10 @@ final class LiveDictation {
     }
 
     private func stopEngine() {
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        if usesMicrophone {
+            if engine.isRunning { engine.stop() }
+            engine.inputNode.removeTap(onBus: 0)
+        }
         requests.forEach { $0.endAudio() }
     }
 
@@ -159,12 +237,33 @@ final class LiveDictation {
     }
 
     /// Runs on the queue. Answers once, with whatever the recognisers had by now.
-    private func resolve() {
+    private func resolve(timedOut: Bool = false) {
         guard !resolved, let waiter else { return }
         resolved = true
         self.waiter = nil
         tasks.forEach { $0.cancel() }
-        waiter.resume(returning: chooseApple(Array(latest.values), mode: mode, minimum: minimum))
+        let chosen = chooseApple(Array(latest.values), mode: mode, minimum: minimum)
+        logOutcome(timedOut: timedOut, used: chosen != nil)
+        waiter.resume(returning: chosen)
+    }
+
+    /// One line per recogniser: how many results it sent, whether it finished or the wait ran out, any error, the
+    /// last result's numbers and why it was or was not used, and how loud the microphone got.
+    private func logOutcome(timedOut: Bool, used: Bool) {
+        let waited = endedAt.map { String(format: "%.2fs", ProcessInfo.processInfo.systemUptime - $0) } ?? "-"
+        let level = String(format: "%.0f dB", peak.value)
+        for index in 0..<tasks.count {
+            let locale = locales[index] ?? "?"
+            var state = finished.contains(index) ? "finished" : (timedOut ? "still running when the wait ran out" : "still running")
+            if let at = finishedAt[index] {
+                let early = endedAt.map { at < $0 } ?? true
+                state += String(format: " %.2fs after the key went down%@", at - startedAt, early ? ", BEFORE the key was let go" : "")
+            }
+            let error = errors[index].map { ", error \($0)" } ?? ""
+            recognitionLog.notice("hotkey live \(locale, privacy: .public): \(self.resultCounts[index] ?? 0, privacy: .public) results, \(state, privacy: .public)\(error, privacy: .public), after \(waited, privacy: .public), loudest \(level, privacy: .public); last: \(describeResult(self.latest[index], mode: self.mode, minimum: self.minimum), privacy: .public)")
+        }
+        if tasks.isEmpty { recognitionLog.notice("hotkey live: no recogniser was running") }
+        recognitionLog.notice("hotkey live: \(used ? "used" : "nothing usable, trying the whole recording", privacy: .public)")
     }
 }
 
@@ -172,7 +271,10 @@ final class LiveDictation {
 /// and returns each final result. Empty when nothing can run on-device or nothing finished within `limit` seconds.
 func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10) async -> [Heard] {
     let recognisers = onDeviceRecognisers(mode: mode)
-    guard !recognisers.isEmpty else { return [] }
+    guard !recognisers.isEmpty else {
+        recognitionLog.notice("recording: no on-device recogniser is available, nothing recognised")
+        return []
+    }
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("recognise-\(UUID().uuidString).m4a")
     guard (try? audio.write(to: url)) != nil else { return [] }
     defer { try? FileManager.default.removeItem(at: url) }
@@ -182,20 +284,33 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
                 await withCheckedContinuation { continuation in
                     let request = SFSpeechURLRecognitionRequest(url: url)
                     request.requiresOnDeviceRecognition = true
-                    request.shouldReportPartialResults = false
+                    // Needed to see each utterance's scored result: the final one only holds the words after the last pause.
+                    request.shouldReportPartialResults = true
+                    let joiner = JoinerBox()
                     request.taskHint = .dictation
                     let locale = recogniser.locale.identifier(.bcp47)
                     let once = OnceFlag()
+                    let began = ProcessInfo.processInfo.systemUptime
+                    let took = { String(format: "%.2fs", ProcessInfo.processInfo.systemUptime - began) }
                     let task = recogniser.recognitionTask(with: request) { result, error in
-                        if let result, result.isFinal {
-                            if once.take() { continuation.resume(returning: makeHeard(result, locale: locale)) }
+                        let joined = result.map { joiner.add(makeHeard($0, locale: locale)) }
+                        if let result, result.isFinal, let joined {
+                            if once.take() {
+                                let heard = joined
+                                recognitionLog.notice("recording \(locale, privacy: .public): finished after \(took(), privacy: .public); \(describeResult(heard, mode: mode), privacy: .public)")
+                                continuation.resume(returning: heard)
+                            }
                         } else if let error {
                             logRecognitionError(error, where: "recording", locale: locale)
                             if once.take() { continuation.resume(returning: nil) }
                         }
                     }
                     DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
-                        if once.take() { task.cancel(); continuation.resume(returning: nil) }
+                        if once.take() {
+                            recognitionLog.notice("recording \(locale, privacy: .public): no final result within \(Int(limit), privacy: .public)s")
+                            task.cancel()
+                            continuation.resume(returning: nil)
+                        }
                     }
                 }
             }
@@ -204,6 +319,13 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
         for await item in group { if let item { heard.append(item) } }
         return heard
     }
+}
+
+/// An `UtteranceJoiner` shared with a recognition callback, behind a lock.
+final class JoinerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var joiner = UtteranceJoiner()
+    func add(_ heard: Heard) -> Heard { lock.lock(); defer { lock.unlock() }; return joiner.add(heard) }
 }
 
 /// True for the first caller only, so a continuation is resumed exactly once.

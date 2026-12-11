@@ -107,6 +107,84 @@ func trustedEnglish(_ candidates: [Heard], minimum: Float = defaultEnglishConfid
     }
 }
 
+/// Puts a long question back together. Apple's on-device recogniser treats each pause as the end of an utterance:
+/// it sends one scored result for it (real confidences, the words so far) and then starts the next utterance from
+/// nothing, so the final result only holds the words after the last pause. Seen on 11 Dec with three sentences: the
+/// final result was the third sentence alone. That cut long questions down to their last sentence, and when the last
+/// piece was short or weak (or empty, after a pause before letting go) nothing passed and it said "I didn't catch
+/// that". It also lost "Hey bro" when a pause followed it. This keeps each finished utterance and joins them.
+struct UtteranceJoiner {
+    /// Utterances the recogniser has finished with and moved past.
+    private(set) var done: [Heard] = []
+    /// The current utterance's scored result, kept until the next utterance shows it was the last word on it.
+    private var scored: Heard?
+
+    /// Takes the next result and returns the whole question so far.
+    mutating func add(_ heard: Heard) -> Heard {
+        let empty = heard.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let previous = scored, !empty, !UtteranceJoiner.sameUtterance(heard, previous) {
+            done.append(previous)
+            scored = nil
+        }
+        if !empty && heard.confidence > 0 { scored = heard }
+        // An empty last result (a pause before the key was let go) must not throw away the utterance before it.
+        let current = empty ? (scored.map { var kept = $0; kept.isFinal = heard.isFinal; return kept } ?? heard) : heard
+        return UtteranceJoiner.join(done + [current], isFinal: heard.isFinal, locale: heard.locale)
+    }
+
+    /// A revision of the same utterance starts with the same word; the next utterance's timed words start after it ended.
+    static func sameUtterance(_ next: Heard, _ previous: Heard) -> Bool {
+        if let start = next.parts.first, let end = previous.parts.last, next.confidence > 0, start.start > 0, start.start >= end.end - 0.05 { return false }
+        return firstWord(next.text) == firstWord(previous.text)
+    }
+
+    private static func firstWord(_ text: String) -> String {
+        text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" }).first.map(String.init) ?? ""
+    }
+
+    static func join(_ pieces: [Heard], isFinal: Bool, locale: String) -> Heard {
+        let used = pieces.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard used.count > 1 else {
+            var only = used.first ?? pieces.last ?? Heard(text: "", confidence: 0, locale: locale, isFinal: isFinal, words: [])
+            only.isFinal = isFinal
+            return only
+        }
+        let words = used.flatMap { $0.words }
+        let confidence = words.isEmpty || words.contains(0) ? 0 : words.reduce(0, +) / Float(words.count)
+        return Heard(text: used.map { $0.text }.joined(separator: " "), confidence: confidence, locale: locale, isFinal: isFinal, words: words, parts: used.flatMap { $0.parts })
+    }
+}
+
+/// Why one result was or was not used, in plain words, for the log. Never contains what was said: only counts,
+/// confidences and which rule decided. The order matches `trustedEnglish` (English mode) and `chooseTranscript` (all).
+func recognitionVerdict(_ heard: Heard?, mode: AppleMode, minimum: Float = defaultEnglishConfidence) -> String {
+    guard let heard else { return "no result" }
+    if heard.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "empty" }
+    if mode == .all {
+        return heard.confidence >= minimumConfidence ? "used" : "confidence \(rounded(heard.confidence)) below \(rounded(minimumConfidence))"
+    }
+    if heard.locale != "en-US" { return "not en-US" }
+    if !heard.isFinal { return "not final" }
+    if heard.confidence <= 0 { return "every word scored 0" }
+    if heard.words.count < minimumEnglishWords { return "\(heard.words.count) words, needs \(minimumEnglishWords)" }
+    if let lowest = heard.words.min(), lowest < minimumWordConfidence { return "a word scored \(rounded(lowest)), needs \(rounded(minimumWordConfidence))" }
+    if heard.confidence < minimum { return "average \(rounded(heard.confidence)), needs \(rounded(minimum))" }
+    return "used"
+}
+
+/// One line about one result for the log: words, average and lowest confidence, final or not, and the verdict.
+func describeResult(_ heard: Heard?, mode: AppleMode, minimum: Float = defaultEnglishConfidence) -> String {
+    let verdict = recognitionVerdict(heard, mode: mode, minimum: minimum)
+    guard let heard else { return verdict }
+    return "\(heard.locale) \(heard.isFinal ? "final" : "partial"), \(heard.words.count) words, average \(rounded(heard.confidence)), lowest \(rounded(heard.words.min() ?? 0)): \(verdict)"
+}
+
+private func rounded(_ value: Float) -> String { String(format: "%.2f", value) }
+
+/// The loudest moment of a recording in decibels, about -60 for silence and 0 for as loud as it gets. Below
+/// `silentMicrophone` nothing was said into the microphone (or it was muted), which the log and the panel say.
+let silentMicrophone: Float = -50
+
 /// What Apple's recognisers' results become, by mode.
 func chooseApple(_ candidates: [Heard], mode: AppleMode, minimum: Float = defaultEnglishConfidence) -> Heard? {
     switch mode {

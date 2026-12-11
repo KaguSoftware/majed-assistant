@@ -589,13 +589,13 @@ func runSelfTest() -> Bool {
     check("speech language: Turkish letters pick the Turkish voice", speechLanguage("Bugün hava güneşli") == "tr")
     check("speech language: anything else picks the English voice", speechLanguage("It is sunny today") == "en")
 
-    check("wake: \"Hey bro\" wakes it", heardWakePhrase("Hey bro"))
-    check("wake: \"Hay bro\", as the recogniser sometimes writes hey, wakes it", heardWakePhrase("Hay bro what is on my calendar tomorrow"))
-    check("wake: greetings and fillers before bro do not wake it", !heardWakePhrase("ok bro see you") && !heardWakePhrase("yo bro") && !heardWakePhrase("hi bro how are you") && !heardWakePhrase("hello bro") && !heardWakePhrase("okay bro") && !heardWakePhrase("play bro the song") && !heardWakePhrase("pay bro back"))
-    check("wake: \"Hey bruh\" and \"hey brah\" wake it", heardWakePhrase("Hey bruh what time is it") && heardWakePhrase("hey brah"))
-    check("wake: the phrase in the middle of other speech wakes it", heardWakePhrase("so anyway hey bro what time is it"))
-    check("wake: the name without hey does not wake it", !heardWakePhrase("my bro called and said bro you there"))
-    check("wake: similar sounding words do not wake it", !heardWakePhrase("hey brother how are you") && !heardWakePhrase("hey broccoli is on the list") && !heardWakePhrase("hey bra shop"))
+    check("wake: \"Hey bro\" wakes it", heardWakePhrase("Hey bro", phrase: "hey bro"))
+    check("wake: \"Hay bro\", as the recogniser sometimes writes hey, wakes it", heardWakePhrase("Hay bro what is on my calendar tomorrow", phrase: "hey bro"))
+    check("wake: greetings and fillers before bro do not wake it", !heardWakePhrase("ok bro see you", phrase: "hey bro") && !heardWakePhrase("yo bro", phrase: "hey bro") && !heardWakePhrase("hi bro how are you", phrase: "hey bro") && !heardWakePhrase("hello bro", phrase: "hey bro") && !heardWakePhrase("okay bro", phrase: "hey bro") && !heardWakePhrase("play bro the song", phrase: "hey bro") && !heardWakePhrase("pay bro back", phrase: "hey bro"))
+    check("wake: \"Hey bruh\" and \"hey brah\" wake it", heardWakePhrase("Hey bruh what time is it", phrase: "hey bro") && heardWakePhrase("hey brah", phrase: "hey bro"))
+    check("wake: the phrase in the middle of other speech wakes it", heardWakePhrase("so anyway hey bro what time is it", phrase: "hey bro"))
+    check("wake: the name without hey does not wake it", !heardWakePhrase("my bro called and said bro you there", phrase: "hey bro"))
+    check("wake: similar sounding words do not wake it", !heardWakePhrase("hey brother how are you", phrase: "hey bro") && !heardWakePhrase("hey broccoli is on the list", phrase: "hey bro") && !heardWakePhrase("hey bra shop", phrase: "hey bro"))
     check("wake: the old phrase still works when set", heardWakePhrase("Hey Kagu what time is it", phrase: "hey kagu") && !heardWakePhrase("I work at Kagu Software", phrase: "hey kagu"))
     check("wake: a custom phrase is matched word for word", heardWakePhrase("okay computer what's up", phrase: "computer") && !heardWakePhrase("okay commuter", phrase: "computer"))
     check("wake: VOICE_WAKE=off starts with it off and VOICE_WAKE_PHRASE changes the phrase", {
@@ -603,15 +603,15 @@ func runSelfTest() -> Bool {
         return !s.wake && s.wakePhrase == "hey jarvis" && empty.wakePhrase == "hey bro"
     }())
 
-    check("wake question: the phrase is taken off the front of an English question", textAfterWakePhrase("Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
-    check("wake question: Whisper's own spellings of the name are taken off too", textAfterWakePhrase("Hey, bruh. What time is it?") == "What time is it?" && textAfterWakePhrase("Hey Brah what time is it?") == "what time is it?")
+    check("wake question: the phrase is taken off the front of an English question", textAfterWakePhrase("Hey bro, what is on my calendar tomorrow?", phrase: "hey bro") == "what is on my calendar tomorrow?")
+    check("wake question: Whisper's own spellings of the name are taken off too", textAfterWakePhrase("Hey, bruh. What time is it?", phrase: "hey bro") == "What time is it?" && textAfterWakePhrase("Hey Brah what time is it?", phrase: "hey bro") == "what time is it?")
     check("wake question: the old phrase's spellings are still taken off when it is set", textAfterWakePhrase("Hey, Kago. What time is it?", phrase: "hey kagu") == "What time is it?")
     check("wake question: a custom phrase is found word for word", textAfterWakePhrase("okay computer, what's up?", phrase: "computer") == "what's up?" && textAfterWakePhrase("okay commuter", phrase: "computer") == nil)
-    check("wake question: words caught from just before the phrase are dropped with it", textAfterWakePhrase("late. Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
-    check("wake index: the phrase's position in a transcript is found, however hey was heard", wakePhraseIndex(["so", "anyway", "hay", "bro", "what", "time"]) == 2 && wakePhraseIndex(["my", "bro"]) == nil && wakePhraseIndex(["so", "play", "bro"]) == nil)
-    check("wake question: a Turkish question keeps its words", textAfterWakePhrase("Hey bro, yarın takvimimde ne var?") == "yarın takvimimde ne var?")
-    check("wake question: in Arabic the phrase in Arabic letters is taken off", textAfterWakePhrase("هاي برو، ما هي مواعدي غدا؟") == "ما هي مواعدي غدا؟")
-    check("wake question: an Arabic question after the phrase in Latin letters keeps its words", textAfterWakePhrase("Hey bro، ما هي مواعدي غدا؟") == "ما هي مواعدي غدا؟")
+    check("wake question: words caught from just before the phrase are dropped with it", textAfterWakePhrase("late. Hey bro, what is on my calendar tomorrow?", phrase: "hey bro") == "what is on my calendar tomorrow?")
+    check("wake index: the phrase's position in a transcript is found, however hey was heard", wakePhraseIndex(["so", "anyway", "hay", "bro", "what", "time"], phrase: "hey bro") == 2 && wakePhraseIndex(["my", "bro"], phrase: "hey bro") == nil && wakePhraseIndex(["so", "play", "bro"], phrase: "hey bro") == nil)
+    check("wake question: a Turkish question keeps its words", textAfterWakePhrase("Hey bro, yarın takvimimde ne var?", phrase: "hey bro") == "yarın takvimimde ne var?")
+    check("wake question: in Arabic the phrase in Arabic letters is taken off", textAfterWakePhrase("هاي برو، ما هي مواعدي غدا؟", phrase: "hey bro") == "ما هي مواعدي غدا؟")
+    check("wake question: an Arabic question after the phrase in Latin letters keeps its words", textAfterWakePhrase("Hey bro، ما هي مواعدي غدا؟", phrase: "hey bro") == "ما هي مواعدي غدا؟")
 
     // ── Wake-phrase safety (review findings 1, 2, 8 and 9) ──
 
@@ -661,17 +661,17 @@ func runSelfTest() -> Bool {
     check("wake setting: VOICE_WAKE=on in the env file turns it on", Settings.from(environment: [:], file: ["VOICE_WAKE": "on"], envFile: nil).wake)
     check("wake setting: the menu's saved choice wins over VOICE_WAKE either way", wakeStartsOn(saved: true, setting: false) && !wakeStartsOn(saved: false, setting: true) && !wakeStartsOn(saved: nil, setting: false) && wakeStartsOn(saved: nil, setting: true))
 
-    check("wake question: only the words after the phrase are sent", textAfterWakePhrase("Hey bro, what is on my calendar tomorrow?") == "what is on my calendar tomorrow?")
-    check("wake question: words said before the phrase, by anyone, are dropped", textAfterWakePhrase("and then she told me the whole story hey bro what time is it") == "what time is it")
-    check("wake question: a transcript without the phrase sends nothing", textAfterWakePhrase("What time is it?") == nil && textAfterWakePhrase("Hey, can you check my mail?") == nil)
-    check("wake question: \"Hey brother\" is not the phrase, so nothing is sent", textAfterWakePhrase("Hey brother, what time is it?") == nil)
-    check("wake question: Arabic speech without the phrase sends nothing", textAfterWakePhrase("قلت له، شو بدك منه؟") == nil)
-    check("wake question: Arabic words before the phrase are dropped too", textAfterWakePhrase("قلت له هاي برو، ما هي مواعيدي غدا؟") == "ما هي مواعيدي غدا؟")
-    check("wake question: the phrase alone gives an empty question", textAfterWakePhrase(" Hey, bro.") == "")
-    check("wake question: greetings and fillers before bro are not the phrase", textAfterWakePhrase("ok bro what time is it") == nil && textAfterWakePhrase("Yo bro, what's up?") == nil && textAfterWakePhrase("Hi bro, what time is it?") == nil && textAfterWakePhrase("Hello bro, call me") == nil && textAfterWakePhrase("Okay, bro. Fine.") == nil)
-    check("wake question: \"Hay bro\" as Whisper may write it still counts", textAfterWakePhrase("Hay bro, what time is it?") == "what time is it?")
-    check("wake question: someone else's earlier \"hey bro\" in the pre-roll is dropped, the last phrase counts", textAfterWakePhrase("Hey bro, pass me the salt. Hey bro, what is on my calendar?") == "what is on my calendar?")
-    check("wake question: \"هي بره\" (she is outside) is not the phrase", textAfterWakePhrase("هي بره الحين") == nil && textAfterWakePhrase("يا برو وينك") == nil)
+    check("wake question: only the words after the phrase are sent", textAfterWakePhrase("Hey bro, what is on my calendar tomorrow?", phrase: "hey bro") == "what is on my calendar tomorrow?")
+    check("wake question: words said before the phrase, by anyone, are dropped", textAfterWakePhrase("and then she told me the whole story hey bro what time is it", phrase: "hey bro") == "what time is it")
+    check("wake question: a transcript without the phrase sends nothing", textAfterWakePhrase("What time is it?", phrase: "hey bro") == nil && textAfterWakePhrase("Hey, can you check my mail?", phrase: "hey bro") == nil)
+    check("wake question: \"Hey brother\" is not the phrase, so nothing is sent", textAfterWakePhrase("Hey brother, what time is it?", phrase: "hey bro") == nil)
+    check("wake question: Arabic speech without the phrase sends nothing", textAfterWakePhrase("قلت له، شو بدك منه؟", phrase: "hey bro") == nil)
+    check("wake question: Arabic words before the phrase are dropped too", textAfterWakePhrase("قلت له هاي برو، ما هي مواعيدي غدا؟", phrase: "hey bro") == "ما هي مواعيدي غدا؟")
+    check("wake question: the phrase alone gives an empty question", textAfterWakePhrase(" Hey, bro.", phrase: "hey bro") == "")
+    check("wake question: greetings and fillers before bro are not the phrase", textAfterWakePhrase("ok bro what time is it", phrase: "hey bro") == nil && textAfterWakePhrase("Yo bro, what's up?", phrase: "hey bro") == nil && textAfterWakePhrase("Hi bro, what time is it?", phrase: "hey bro") == nil && textAfterWakePhrase("Hello bro, call me", phrase: "hey bro") == nil && textAfterWakePhrase("Okay, bro. Fine.", phrase: "hey bro") == nil)
+    check("wake question: \"Hay bro\" as Whisper may write it still counts", textAfterWakePhrase("Hay bro, what time is it?", phrase: "hey bro") == "what time is it?")
+    check("wake question: someone else's earlier \"hey bro\" in the pre-roll is dropped, the last phrase counts", textAfterWakePhrase("Hey bro, pass me the salt. Hey bro, what is on my calendar?", phrase: "hey bro") == "what is on my calendar?")
+    check("wake question: \"هي بره\" (she is outside) is not the phrase", textAfterWakePhrase("هي بره الحين", phrase: "hey bro") == nil && textAfterWakePhrase("يا برو وينك", phrase: "hey bro") == nil)
 
     check("microphone change: a question being recorded is dropped and the app told", microphoneChange(.capturing) == .restartAndDropQuestion)
     check("microphone change: waiting restarts waiting, paused restarts paused, stopped stays stopped", microphoneChange(.waiting) == .restart(paused: false) && microphoneChange(.paused) == .restart(paused: true) && microphoneChange(.stopped) == .ignore)
@@ -707,6 +707,58 @@ func runSelfTest() -> Bool {
     check("recognition: the live wait is two seconds for a short press", liveWaitSeconds(recordSeconds: 0) == 2 && liveWaitSeconds(recordSeconds: -1) == 2)
     check("recognition: the live wait grows for two sentences (8 s spoken waits over 5 s)", liveWaitSeconds(recordSeconds: 8) > 5)
     check("recognition: the live wait never passes eight seconds", liveWaitSeconds(recordSeconds: 120) == 8)
+    let goodEnglish = Heard(text: "what is on my calendar", confidence: 0.9, locale: "en-US", isFinal: true, words: [0.9, 0.9, 0.9, 0.9, 0.9])
+    check("verdict: a result trustedEnglish takes is logged as used", recognitionVerdict(goodEnglish, mode: .english) == "used" && trustedEnglish([goodEnglish]) != nil)
+    check("verdict: nothing back from the recogniser says no result", recognitionVerdict(nil, mode: .english) == "no result")
+    var zeroScored = goodEnglish
+    zeroScored.confidence = 0
+    zeroScored.words = [0, 0, 0, 0, 0]
+    check("verdict: a final result with every word at 0 says so, and is not used", recognitionVerdict(zeroScored, mode: .english) == "every word scored 0" && trustedEnglish([zeroScored]) == nil)
+    var partial = goodEnglish
+    partial.isFinal = false
+    check("verdict: a partial result says not final", recognitionVerdict(partial, mode: .english) == "not final")
+    var twoWords = goodEnglish
+    twoWords.words = [0.9, 0.9]
+    check("verdict: two words says it needs three", recognitionVerdict(twoWords, mode: .english) == "2 words, needs 3")
+    var oneWeakWord = goodEnglish
+    oneWeakWord.words = [0.9, 0.3, 0.9, 0.9, 0.9]
+    check("verdict: one weak word names its score", recognitionVerdict(oneWeakWord, mode: .english) == "a word scored 0.30, needs 0.50")
+    var lowAverage = goodEnglish
+    lowAverage.confidence = 0.7
+    lowAverage.words = [0.7, 0.7, 0.7]
+    check("verdict: a low average names it and the bar", recognitionVerdict(lowAverage, mode: .english) == "average 0.70, needs 0.80" && trustedEnglish([lowAverage]) == nil)
+    check("verdict: a log line never holds the words that were said", !describeResult(goodEnglish, mode: .english).contains("calendar"))
+
+    // What Apple sent on 11 Dec for three sentences with pauses: each utterance ends with a scored result, then restarts.
+    func said(_ text: String, _ confidence: Float, from start: TimeInterval = 0, final: Bool = false) -> Heard {
+        let words = text.split(separator: " ").map(String.init)
+        let parts = words.enumerated().map { Part(text: $0.element, start: confidence > 0 ? start + Double($0.offset) * 0.3 : 0, end: confidence > 0 ? start + Double($0.offset) * 0.3 + 0.25 : 0, confidence: confidence) }
+        return Heard(text: text, confidence: confidence, locale: "en-US", isFinal: final, words: words.map { _ in confidence }, parts: parts)
+    }
+    var joiner = UtteranceJoiner()
+    _ = joiner.add(said("OK so I", 0))
+    _ = joiner.add(said("OK so I want you to check my email", 0))
+    _ = joiner.add(said("OK so I want you to check my email", 0.97, from: 0.1))
+    _ = joiner.add(said("Then", 0))
+    _ = joiner.add(said("Then look for my professor", 0))
+    _ = joiner.add(said("Then look for my professor", 0.95, from: 4.8))
+    _ = joiner.add(said("And draft", 0))
+    let joined = joiner.add(said("And draft a reply", 0.96, from: 10.1, final: true))
+    check("long question: all three sentences are kept, not just the one after the last pause", joined.text == "OK so I want you to check my email Then look for my professor And draft a reply")
+    check("long question: the joined result is final with every word's confidence, so trustedEnglish takes it", joined.isFinal && joined.words.count == 18 && trustedEnglish([joined]) != nil)
+    var revising = UtteranceJoiner()
+    _ = revising.add(said("draft ass short", 0))
+    _ = revising.add(said("draft assured short", 0.9, from: 1))
+    let revised = revising.add(said("draft a short reply", 0.95, from: 1, final: true))
+    check("long question: a revision of the same utterance replaces it, not doubled", revised.text == "draft a short reply")
+    var pausedAtEnd = UtteranceJoiner()
+    _ = pausedAtEnd.add(said("what is on my calendar", 0.95, from: 0.2))
+    let afterPause = pausedAtEnd.add(said("", 0, final: true))
+    check("long question: an empty final result after a pause keeps the words said before it", afterPause.text == "what is on my calendar" && afterPause.isFinal && trustedEnglish([afterPause]) != nil)
+    var unscoredMiddle = UtteranceJoiner()
+    _ = unscoredMiddle.add(said("hello there friend", 0))
+    let stillPartial = unscoredMiddle.add(said("hello there friend", 0))
+    check("long question: partial results alone stay unscored and are never trusted", stillPartial.confidence == 0 && trustedEnglish([stillPartial]) == nil)
     check("recognition: a result with no confidence (a partial result) is not used", chooseTranscript([testHeard(text: "what time is it", confidence: 0, locale: "en-US")]) == nil)
     let confident = testHeard(text: "what is on my calendar", confidence: 0.9, locale: "en-US")
     check("apple mode: all is the default and behaves as before, the most confident language wins", Settings.from(environment: [:], file: [:], envFile: nil).appleMode == .all && chooseApple([testHeard(text: "ذهب الولد", confidence: 0.6, locale: "ar-SA"), testHeard(text: "hello", confidence: 0.5, locale: "en-US")], mode: .all)?.locale == "ar-SA" && chooseApple([testHeard(text: "hello", confidence: 0.5, locale: "en-US")], mode: .all)?.locale == "en-US")
@@ -728,15 +780,15 @@ func runSelfTest() -> Bool {
     check("apple english: a rejected confidence value is reported, a good or unset one is not", appleConfidenceProblem("0.075") != nil && appleConfidenceProblem("0.8") == nil && appleConfidenceProblem(nil) == nil && Settings.from(environment: ["VOICE_APPLE_MIN_CONFIDENCE": "0.075"], file: [:], envFile: nil).appleMinConfidenceProblem != nil && Settings.from(environment: [:], file: [:], envFile: nil).appleMinConfidenceProblem == nil)
     let heyBro = [testPart("Hey", 0.4, 0.7), testPart("bro", 0.7, 1.1)]
     let englishAsk = testHeard(text: "Hey bro what time is it", confidence: 0.95, locale: "en-US", parts: heyBro + [testPart("what", 1.2, 1.4), testPart("time", 1.4, 1.6), testPart("is", 1.6, 1.7), testPart("it", 1.7, 1.9)])
-    check("wake question (apple only): an English question is the words after the phrase", wakeQuestion(from: [englishAsk], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .question("what time is it"))
-    check("wake question (apple only): no phrase in Apple's English result sends nothing", wakeQuestion(from: [testHeard(text: "what time is it", confidence: 0.95, locale: "en-US", parts: [testPart("what", 0, 0.2), testPart("time", 0.2, 0.4), testPart("is", 0.4, 0.5), testPart("it", 0.5, 0.7)])], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .noPhrase)
-    check("wake question (apple only): a phrase word under the confidence minimum is unclear, not sent", wakeQuestion(from: [testHeard(text: "Hey bro what time is it", confidence: 0.9, locale: "en-US", parts: [testPart("Hey", 0.4, 0.7, 0.6), testPart("bro", 0.7, 1.1), testPart("what", 1.2, 1.4), testPart("time", 1.4, 1.6)])], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .unclear)
-    check("wake question (apple only): the phrase alone gives an empty question", wakeQuestion(from: [testHeard(text: "Hey bro", confidence: 0.95, locale: "en-US", parts: heyBro)], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .question(""))
+    check("wake question (apple only): an English question is the words after the phrase", wakeQuestion(from: [englishAsk], mode: .all, phrase: "hey bro", minimum: 0.8) == .question("what time is it"))
+    check("wake question (apple only): no phrase in Apple's English result sends nothing", wakeQuestion(from: [testHeard(text: "what time is it", confidence: 0.95, locale: "en-US", parts: [testPart("what", 0, 0.2), testPart("time", 0.2, 0.4), testPart("is", 0.4, 0.5), testPart("it", 0.5, 0.7)])], mode: .all, phrase: "hey bro", minimum: 0.8) == .noPhrase)
+    check("wake question (apple only): a phrase word under the confidence minimum is unclear, not sent", wakeQuestion(from: [testHeard(text: "Hey bro what time is it", confidence: 0.9, locale: "en-US", parts: [testPart("Hey", 0.4, 0.7, 0.6), testPart("bro", 0.7, 1.1), testPart("what", 1.2, 1.4), testPart("time", 1.4, 1.6)])], mode: .all, phrase: "hey bro", minimum: 0.8) == .unclear)
+    check("wake question (apple only): the phrase alone gives an empty question", wakeQuestion(from: [testHeard(text: "Hey bro", confidence: 0.95, locale: "en-US", parts: heyBro)], mode: .all, phrase: "hey bro", minimum: 0.8) == .question(""))
     let arabicAsk = testHeard(text: "هاي برو كم الساعة", confidence: 0.9, locale: "ar-SA", parts: [testPart("هاي", 0.4, 0.7), testPart("برو", 0.7, 1.1), testPart("كم", 1.2, 1.4), testPart("الساعة", 1.4, 1.9)])
     let englishOfArabic = testHeard(text: "Hey bro come a sir", confidence: 0.5, locale: "en-US", parts: heyBro + [testPart("come", 1.2, 1.4, 0.4), testPart("a", 1.4, 1.5, 0.3), testPart("sir", 1.5, 1.9, 0.3)])
-    check("wake question (apple only): an Arabic question is cut at the end of the English phrase by time", wakeQuestion(from: [englishOfArabic, arabicAsk], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .question("كم الساعة"))
-    check("wake question (apple only): english mode with a weak question is unclear, never guessed", wakeQuestion(from: [englishOfArabic], mode: .english, phrase: defaultWakePhrase, minimum: 0.8) == .unclear)
-    check("wake question (apple only): no Apple result at all is unclear or no phrase, never a question", wakeQuestion(from: [], mode: .all, phrase: defaultWakePhrase, minimum: 0.8) == .noPhrase)
+    check("wake question (apple only): an Arabic question is cut at the end of the English phrase by time", wakeQuestion(from: [englishOfArabic, arabicAsk], mode: .all, phrase: "hey bro", minimum: 0.8) == .question("كم الساعة"))
+    check("wake question (apple only): english mode with a weak question is unclear, never guessed", wakeQuestion(from: [englishOfArabic], mode: .english, phrase: "hey bro", minimum: 0.8) == .unclear)
+    check("wake question (apple only): no Apple result at all is unclear or no phrase, never a question", wakeQuestion(from: [], mode: .all, phrase: "hey bro", minimum: 0.8) == .noPhrase)
     var log = StepLog()
     log.add("record", seconds: 3.2)
     log.add("apple", seconds: 0.153)
