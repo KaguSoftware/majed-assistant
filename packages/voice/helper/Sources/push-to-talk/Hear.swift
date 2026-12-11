@@ -126,7 +126,35 @@ func runDictateTest(audioPath: String, outPath: String?) -> Never {
             for heard in results { note("\(at()) recording: \"\(heard.text)\" — \(describeResult(heard, mode: settings.appleMode, minimum: settings.appleMinConfidence))") }
             if results.isEmpty { note("\(at()) recording: no result") }
             let fallback = chooseApple(results, mode: settings.appleMode, minimum: settings.appleMinConfidence)
-            note("helper would: \(chosen != nil ? "send the live text" : fallback != nil ? "send the recording's text" : "say \"I didn't catch that\"")")
+            note("old engine would: \(chosen != nil ? "send the live text" : fallback != nil ? "send the recording's text" : "say \"I didn't catch that\"")")
+            if #available(macOS 26.0, *) {
+                let installed = await DictationTranscriber.installedLocales.map { $0.identifier }.sorted()
+                note("new engine: installed \(installed.joined(separator: ", ")); en-US ready: \(await AnalyzerDictation.isReady())")
+                if !(await AnalyzerDictation.isReady()) { await AnalyzerDictation.installIfNeeded() }
+                let fresh = AnalyzerDictation()
+                let liveStart = ProcessInfo.processInfo.systemUptime
+                // Like a key press: audio starts at once, while the analyzer is still getting ready.
+                let starting = Task { await fresh.startAnalyzer() }
+                guard let replay = try? AVAudioFile(forReading: url) else { finish(1) }
+                while let buffer = AVAudioPCMBuffer(pcmFormat: replay.processingFormat, frameCapacity: frames), (try? replay.read(into: buffer, frameCount: frames)) != nil, buffer.frameLength > 0 {
+                    fresh.feed(buffer)
+                    try? await Task.sleep(nanoseconds: UInt64(pace * 1_000_000_000))
+                }
+                guard await starting.value else { note("new engine: could not start"); finish(1) }
+                let letGo = ProcessInfo.processInfo.systemUptime
+                let heard = await fresh.finish(wait: 8)
+                let after = String(format: "%.2fs after letting go", ProcessInfo.processInfo.systemUptime - letGo)
+                _ = liveStart
+                if let heard {
+                    note("new engine live (\(after)): \"\(heard.text)\"")
+                    note("new engine words: [\(heard.words.map { String(format: "%.2f", $0) }.joined(separator: " "))]")
+                    note("new engine verdict: \(describeResult(heard, mode: settings.appleMode, minimum: settings.appleMinConfidence))")
+                } else {
+                    note("new engine live (\(after)): nothing")
+                }
+                let whole = await analyzeRecording(audio)
+                note("new engine recording: \(whole.map { "\"\($0.text)\" — \(describeResult($0, mode: settings.appleMode, minimum: settings.appleMinConfidence))" } ?? "nothing")")
+            }
             finish(0)
         }
     }

@@ -142,7 +142,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private let settings: Settings
     private let api: BrainApi
     private let speaker: Speaker
-    private var dictation: LiveDictation?
+    private var dictation: HotkeyListener?
     private var turnTimer: TurnTimer?
     private var hud: Hud?
     private var statusItem: NSStatusItem!
@@ -224,6 +224,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         }
         // Same for speech recognition, which the hotkey now uses while you talk.
         SFSpeechRecognizer.requestAuthorization { _ in }
+        // The newer speech engine (the one system dictation uses) for the hotkey, once its model is on this Mac.
+        NewEngine.shared.prepare()
         // Ask for the microphone at launch, so the prompt does not appear mid-sentence.
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
@@ -551,8 +553,9 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         recordingURL = url
         recordingStarted = Date()
         // Apple's recogniser listens while you talk, so the text is ready when the key is let go.
-        let live = LiveDictation(mode: settings.appleMode, minimum: settings.appleMinConfidence)
+        let live = HotkeyListener(mode: settings.appleMode, minimum: settings.appleMinConfidence)
         dictation = live.start() ? live : nil
+        recognitionLog.notice("hotkey press: listening with the \(self.dictation?.engine ?? "no live", privacy: .public) engine")
         show(.recording, "Listening…", detail: "Let go of \(settings.hotkey.label) when you are done.")
         meter = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
             guard let self, let recorder = self.recorder else { return }
@@ -575,7 +578,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         let length = Date().timeIntervalSince(started)
         let live = dictation
         dictation = nil
-        let loudest = live?.peak.value
+        let loudest = live?.loudest
         recognitionLog.notice("hotkey press: held \(String(format: "%.1fs", length), privacy: .public), loudest \(loudest.map { String(format: "%.0f dB", $0) } ?? "unknown (live listening was off)", privacy: .public)")
         guard length >= shortestRecording, let audio = try? Data(contentsOf: url) else {
             live?.cancel()

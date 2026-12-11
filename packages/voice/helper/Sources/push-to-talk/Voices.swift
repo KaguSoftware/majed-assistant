@@ -71,16 +71,15 @@ enum AppleMode: String {
     static func parse(_ text: String?) -> AppleMode { AppleMode(rawValue: (text ?? "").lowercased()) ?? .all }
 }
 
-/// English-only mode is stricter than `all` (0.45) because there is no other language to outvote a misreading:
-/// Arabic or Turkish speech heard by the English recogniser has to fall below the bar and be asked again.
-/// 0.8 is an unmeasured starting point, not a known property of Apple's recogniser: it has not been checked
-/// against real Arabic or Turkish speech. Raise VOICE_APPLE_MIN_CONFIDENCE if such speech is ever taken as English.
-let defaultEnglishConfidence: Float = 0.8
+/// English-only mode needs the words' average confidence to reach this, since there is no other language to outvote
+/// a misreading. Measured on 11 Dec: English, even through a headset-quality line and with a Turkish accent, averaged
+/// 0.64 to 0.88; Turkish and Arabic speech heard by the English recogniser averaged 0.13 to 0.25. The old bar of 0.8,
+/// plus every word at 0.5, asked again for most of Majed's real questions (they averaged 0.57 to 0.69). Raise
+/// VOICE_APPLE_MIN_CONFIDENCE if Turkish or Arabic is ever taken as English.
+let defaultEnglishConfidence: Float = 0.5
 /// The setting only accepts this range, so a typo such as 0.075 cannot nearly switch the check off.
 let acceptedEnglishConfidence: ClosedRange<Float> = 0.5...1
-/// In English-only mode every word must reach this, and a result needs at least this many words: a short misread
-/// ("sugar on yeah" for a Turkish phrase) can have a passing average while one word is clearly a guess.
-let minimumWordConfidence: Float = 0.5
+/// A result needs at least this many words in English-only mode.
 let minimumEnglishWords = 3
 
 /// VOICE_APPLE_MIN_CONFIDENCE: a number from 0.5 to 1, otherwise the default.
@@ -110,25 +109,24 @@ func trustedEnglish(_ candidates: [Heard], minimum: Float = defaultEnglishConfid
     candidates.first { englishVerdict($0, minimum: minimum) == "used" }
 }
 
-/// The English-only rule, with the reason when it says no. Every result: en-US, final, not empty, at least 3 words.
-/// Short (under 12 words): every word at least 0.5 and an average at or above the minimum. Long: at least half the
-/// words scored, and those average at least 0.4.
+/// The English-only rule, with the reason when it says no. Every result: en-US, final, not empty, at least 3 words,
+/// at least half of them scored. Short (under 12 words): the scored words average at least the minimum (0.5 unless
+/// set). Long: they average at least 0.4. No single word decides: one mumbled word used to throw a whole question away.
 func englishVerdict(_ heard: Heard, minimum: Float = defaultEnglishConfidence) -> String {
     if heard.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "empty" }
     if heard.locale != "en-US" { return "not en-US" }
     if !heard.isFinal { return "not final" }
     if heard.words.count < minimumEnglishWords { return "\(heard.words.count) words, needs \(minimumEnglishWords)" }
     let scored = heard.words.filter { $0 > 0 }
-    if scored.isEmpty { return "every word scored 0" }
+    if scored.isEmpty || heard.confidence <= 0 { return "every word scored 0" }
+    let share = Float(scored.count) / Float(heard.words.count)
+    if share < longMessageScoredShare { return "only \(Int(share * 100))% of words scored, needs \(Int(longMessageScoredShare * 100))%" }
+    let average = scored.reduce(0, +) / Float(scored.count)
     if heard.words.count >= longMessageWords {
-        let share = Float(scored.count) / Float(heard.words.count)
-        if share < longMessageScoredShare { return "long message: only \(Int(share * 100))% of words scored, needs \(Int(longMessageScoredShare * 100))%" }
-        let average = scored.reduce(0, +) / Float(scored.count)
         if average < longMessageConfidence { return "long message: average \(rounded(average)), needs \(rounded(longMessageConfidence))" }
         return "used"
     }
-    if let lowest = heard.words.min(), lowest < minimumWordConfidence { return "a word scored \(rounded(lowest)), needs \(rounded(minimumWordConfidence))" }
-    if heard.confidence < minimum { return "average \(rounded(heard.confidence)), needs \(rounded(minimum))" }
+    if average < minimum { return "average \(rounded(average)), needs \(rounded(minimum))" }
     return "used"
 }
 

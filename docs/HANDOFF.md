@@ -18,8 +18,17 @@ test clip now comes back whole (38 words, average 0.97). Also: a question that f
 press logs why its result was or was not used (counts, confidences, loudness and error codes only, never words):
 `log show --last 10m --predicate 'subsystem == "com.majed.assistant.push-to-talk"'`.
 Then a 24-second, 55-word question came through whole but was still asked again: one word scored 0.03 and the
-English rule wanted every word at 0.5. Messages of 12 words or more now pass with an average of 0.4 over the scored
-words (at least half scored); shorter ones keep the strict rule. Whisper stays off for the hotkey: too slow.
+English rule wanted every word at 0.5. Whisper stays off for the hotkey: too slow.
+
+### Push-to-talk uses Apple's newer speech engine, and a fairer English rule (11 Dec)
+
+Dictation in other apps heard me perfectly while push-to-talk asked again or got words wrong. Two causes. The helper
+used the old `SFSpeechRecognizer` on-device model; English mode now uses `SpeechAnalyzer` with `DictationTranscriber`
+(macOS 26, the model system dictation uses: punctuates, no restart after pauses, about 0.1 s after letting go), for
+the hotkey, its second try and wake questions (`Analyzer.swift`). Its English model downloads at launch if missing;
+until then the old recogniser runs. And the English rule wanted an average of 0.8 with every word at 0.5: measured
+with `--dictate-test`, English even at headset quality averaged 0.64 to 0.88, Turkish and Arabic heard as English
+0.13 to 0.25. Now: an average of 0.5 (0.4 for 12+ words), at least 3 words, no single word decides.
 
 ### Wake phrase stays "Hey bro" (11 Dec, my call)
 

@@ -433,7 +433,7 @@ struct Settings {
     var voiceNames: [String: String] = defaultVoiceNames
     /** VOICE_APPLE_MODE: `all` (default) or `english`. See AppleMode. */
     var appleMode: AppleMode = .all
-    /** VOICE_APPLE_MIN_CONFIDENCE for `english` mode, default 0.8. */
+    /** VOICE_APPLE_MIN_CONFIDENCE for `english` mode, default 0.5. */
     var appleMinConfidence: Float = defaultEnglishConfidence
     /** Set when VOICE_APPLE_MIN_CONFIDENCE was given but not accepted; the default is used instead. */
     var appleMinConfidenceProblem: String?
@@ -722,11 +722,11 @@ func runSelfTest() -> Bool {
     check("verdict: two words says it needs three", recognitionVerdict(twoWords, mode: .english) == "2 words, needs 3")
     var oneWeakWord = goodEnglish
     oneWeakWord.words = [0.9, 0.3, 0.9, 0.9, 0.9]
-    check("verdict: one weak word names its score", recognitionVerdict(oneWeakWord, mode: .english) == "a word scored 0.30, needs 0.50")
+    check("verdict: one weak word no longer throws a question away", recognitionVerdict(oneWeakWord, mode: .english) == "used")
     var lowAverage = goodEnglish
-    lowAverage.confidence = 0.7
-    lowAverage.words = [0.7, 0.7, 0.7]
-    check("verdict: a low average names it and the bar", recognitionVerdict(lowAverage, mode: .english) == "average 0.70, needs 0.80" && trustedEnglish([lowAverage]) == nil)
+    lowAverage.confidence = 0.3
+    lowAverage.words = [0.3, 0.3, 0.3]
+    check("verdict: a low average names it and the bar", recognitionVerdict(lowAverage, mode: .english) == "average 0.30, needs 0.50" && trustedEnglish([lowAverage]) == nil)
     check("verdict: a log line never holds the words that were said", !describeResult(goodEnglish, mode: .english).contains("calendar"))
 
     // What Apple sent on 11 Dec for three sentences with pauses: each utterance ends with a scored result, then restarts.
@@ -764,9 +764,12 @@ func runSelfTest() -> Bool {
     }
     check("long message: 55 words averaging 0.48 with one word at 0.03 (11 Dec) is used, not asked again", trustedEnglish([message(55, 0.49, weakest: 0.03)]) != nil)
     check("long message: an average under 0.4 is still asked again", recognitionVerdict(message(30, 0.35), mode: .english) == "long message: average 0.35, needs 0.40")
-    check("long message: mostly unscored words are asked again", recognitionVerdict(message(20, 0.9, unscored: 15), mode: .english).hasPrefix("long message: only 25%"))
+    check("long message: mostly unscored words are asked again", recognitionVerdict(message(20, 0.9, unscored: 15), mode: .english).hasPrefix("only 25% of words scored"))
     check("long message: one unscored utterance in a long joined message does not throw the rest away", trustedEnglish([message(57, 0.8, unscored: 10)]) != nil)
-    check("short message: one weak word still asks again below 12 words", trustedEnglish([message(11, 0.95, weakest: 0.3)]) == nil && trustedEnglish([message(12, 0.95, weakest: 0.3)]) != nil)
+    check("short message: one weak word does not decide, at any length", trustedEnglish([message(11, 0.95, weakest: 0.3)]) != nil && trustedEnglish([message(5, 0.9, weakest: 0.02)]) != nil)
+    check("measured 11 Dec: English through a headset line (0.64 to 0.82) is used", trustedEnglish([message(7, 0.82, weakest: 0.49)]) != nil && trustedEnglish([message(16, 0.64, weakest: 0.31)]) != nil)
+    check("measured 11 Dec: Turkish (0.13) and Arabic (0.25) heard by the English recogniser are asked again", trustedEnglish([message(8, 0.13, weakest: 0.05)]) == nil && trustedEnglish([message(12, 0.25, weakest: 0.06)]) == nil && trustedEnglish([message(7, 0.16, weakest: 0.06)]) == nil)
+    check("real presses 11 Dec: 11 words at 0.59 and 5 words at 0.69 are used, 5 words at 0.23 is asked again", trustedEnglish([message(11, 0.6, weakest: 0.02)]) != nil && trustedEnglish([message(5, 0.7, weakest: 0.39)]) != nil && trustedEnglish([message(5, 0.23, weakest: 0.04)]) == nil)
     var unscoredMiddle = UtteranceJoiner()
     _ = unscoredMiddle.add(said("hello there friend", 0))
     let stillPartial = unscoredMiddle.add(said("hello there friend", 0))
@@ -775,9 +778,9 @@ func runSelfTest() -> Bool {
     let confident = testHeard(text: "what is on my calendar", confidence: 0.9, locale: "en-US")
     check("apple mode: all is the default and behaves as before, the most confident language wins", Settings.from(environment: [:], file: [:], envFile: nil).appleMode == .all && chooseApple([testHeard(text: "ذهب الولد", confidence: 0.6, locale: "ar-SA"), testHeard(text: "hello", confidence: 0.5, locale: "en-US")], mode: .all)?.locale == "ar-SA" && chooseApple([testHeard(text: "hello", confidence: 0.5, locale: "en-US")], mode: .all)?.locale == "en-US")
     check("apple mode: VOICE_APPLE_MODE=english is read, anything else is all", Settings.from(environment: ["VOICE_APPLE_MODE": "english"], file: [:], envFile: nil).appleMode == .english && Settings.from(environment: ["VOICE_APPLE_MODE": "englsh"], file: [:], envFile: nil).appleMode == .all)
-    check("apple mode: the English threshold defaults to 0.8, is stricter than all's 0.45, and a bad value falls back", Settings.from(environment: [:], file: [:], envFile: nil).appleMinConfidence == 0.8 && defaultEnglishConfidence > minimumConfidence && parseAppleConfidence("0.9") == 0.9 && parseAppleConfidence("0") == 0.8 && parseAppleConfidence("2") == 0.8 && parseAppleConfidence("high") == 0.8)
+    check("apple mode: the English threshold defaults to 0.5, is stricter than all's 0.45, and a bad value falls back", Settings.from(environment: [:], file: [:], envFile: nil).appleMinConfidence == 0.5 && defaultEnglishConfidence > minimumConfidence && parseAppleConfidence("0.9") == 0.9 && parseAppleConfidence("0") == 0.5 && parseAppleConfidence("2") == 0.5 && parseAppleConfidence("high") == 0.5)
     check("apple english: a confident final English result is used", chooseApple([confident], mode: .english)?.text == "what is on my calendar")
-    check("apple english: a result between 0.45 and 0.8 is not used, though all mode would take it", chooseApple([testHeard(text: "kind of english", confidence: 0.6, locale: "en-US")], mode: .english) == nil && chooseApple([testHeard(text: "kind of english", confidence: 0.6, locale: "en-US")], mode: .all) != nil)
+    check("apple english: a result between 0.45 and 0.5 is not used, though all mode would take it", chooseApple([testHeard(text: "kind of english", confidence: 0.47, locale: "en-US")], mode: .english) == nil && chooseApple([testHeard(text: "kind of english", confidence: 0.47, locale: "en-US")], mode: .all) != nil)
     check("apple english: a partial result is not used, even a confident-looking one", chooseApple([testHeard(text: "what is on", confidence: 0.9, locale: "en-US", isFinal: false)], mode: .english) == nil)
     check("apple english: zero confidence is not used", chooseApple([testHeard(text: "what is on my calendar", confidence: 0, locale: "en-US")], mode: .english, minimum: 0.0001) == nil)
     check("apple english: empty text is not used", chooseApple([testHeard(text: "   ", confidence: 0.95, locale: "en-US")], mode: .english) == nil)
@@ -785,10 +788,10 @@ func runSelfTest() -> Bool {
     check("apple english: the threshold is the setting's value", chooseApple([testHeard(text: "hello there friend", confidence: 0.8, locale: "en-US")], mode: .english, minimum: 0.9) == nil && chooseApple([testHeard(text: "hello there friend", confidence: 0.8, locale: "en-US")], mode: .english, minimum: 0.8) != nil)
     check("timings: the engine name says which recogniser answered, and is never whisper", engineName(mode: .all) == "apple" && engineName(mode: .english) == "apple_english")
     check("apple english: a short result of fewer than 3 words is not used", chooseApple([testHeard(text: "what time", confidence: 0.95, locale: "en-US")], mode: .english) == nil)
-    check("apple english: one low word (under 0.5) rejects the result though the mean passes", chooseApple([testHeard(text: "what is on my calendar", confidence: 0.85, locale: "en-US", words: [0.95, 0.95, 0.95, 0.45, 0.95])], mode: .english) == nil)
-    check("apple english: \"sugar on yeah\" at 0.8, 0.7, 0.8 (mean 0.77) is not used", chooseApple([testHeard(text: "sugar on yeah", confidence: 0.7667, locale: "en-US", words: [0.8, 0.7, 0.8])], mode: .english) == nil)
+    check("apple english: one low word (under 0.5) no longer rejects a result whose mean passes", chooseApple([testHeard(text: "what is on my calendar", confidence: 0.85, locale: "en-US", words: [0.95, 0.95, 0.95, 0.45, 0.95])], mode: .english) != nil)
+    check("apple english: a short misread at 0.2, 0.3, 0.2 is not used", chooseApple([testHeard(text: "sugar on yeah", confidence: 0.2333, locale: "en-US", words: [0.2, 0.3, 0.2])], mode: .english) == nil)
     check("apple english: three confident words are enough", chooseApple([testHeard(text: "open my calendar", confidence: 0.9, locale: "en-US")], mode: .english) != nil)
-    check("apple english: the confidence setting only accepts 0.5 to 1, otherwise the default", parseAppleConfidence("0.075") == 0.8 && parseAppleConfidence("0.4") == 0.8 && parseAppleConfidence("0.5") == 0.5 && parseAppleConfidence("1") == 1 && parseAppleConfidence("1.5") == 0.8)
+    check("apple english: the confidence setting only accepts 0.5 to 1, otherwise the default", parseAppleConfidence("0.075") == 0.5 && parseAppleConfidence("0.4") == 0.5 && parseAppleConfidence("0.8") == 0.8 && parseAppleConfidence("1") == 1 && parseAppleConfidence("1.5") == 0.5)
     check("apple english: a rejected confidence value is reported, a good or unset one is not", appleConfidenceProblem("0.075") != nil && appleConfidenceProblem("0.8") == nil && appleConfidenceProblem(nil) == nil && Settings.from(environment: ["VOICE_APPLE_MIN_CONFIDENCE": "0.075"], file: [:], envFile: nil).appleMinConfidenceProblem != nil && Settings.from(environment: [:], file: [:], envFile: nil).appleMinConfidenceProblem == nil)
     let heyBro = [testPart("Hey", 0.4, 0.7), testPart("bro", 0.7, 1.1)]
     let englishAsk = testHeard(text: "Hey bro what time is it", confidence: 0.95, locale: "en-US", parts: heyBro + [testPart("what", 1.2, 1.4), testPart("time", 1.4, 1.6), testPart("is", 1.6, 1.7), testPart("it", 1.7, 1.9)])

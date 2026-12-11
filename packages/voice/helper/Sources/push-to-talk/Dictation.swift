@@ -270,6 +270,11 @@ final class LiveDictation {
 /// Recognises a finished recording (a wake question, or a file) with Apple's on-device recognisers, side by side,
 /// and returns each final result. Empty when nothing can run on-device or nothing finished within `limit` seconds.
 func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10) async -> [Heard] {
+    // English mode uses the newer engine when it is ready: it hears long questions whole and scores them fairly.
+    if #available(macOS 26.0, *), mode == .english, NewEngine.shared.ready {
+        if let heard = await analyzeRecording(audio, limit: limit) { return [heard] }
+        recognitionLog.notice("recording: the new engine heard nothing, trying the older one")
+    }
     let recognisers = onDeviceRecognisers(mode: mode)
     guard !recognisers.isEmpty else {
         recognitionLog.notice("recording: no on-device recogniser is available, nothing recognised")
