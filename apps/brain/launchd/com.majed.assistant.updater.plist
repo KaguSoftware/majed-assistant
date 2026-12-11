@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps the assistant up to date by itself: at login and every 5 minutes it pulls main (fast-forward only),
+  then reinstalls, rebuilds and restarts only what changed. See apps/brain/src/updater.ts.
+
+  Installed by `pnpm run autostart`, which fills REPO_PATH, PNPM_PATH and PATH_VALUE.
+  Stop and remove: launchctl bootout gui/$(id -u)/com.majed.assistant.updater
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.majed.assistant.updater</string>
+  <key>WorkingDirectory</key>
+  <string>REPO_PATH</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>PNPM_PATH</string>
+    <string>--silent</string>
+    <string>--filter</string>
+    <string>brain</string>
+    <string>update</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>PATH_VALUE</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>StandardOutPath</key>
+  <string>REPO_PATH/data/updater.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPO_PATH/data/updater.log</string>
+</dict>
+</plist>

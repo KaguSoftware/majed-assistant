@@ -10,7 +10,8 @@
     "start": "tsx src/main.ts",
     "doctor": "tsx src/doctor-cli.ts",
     "login": "tsx src/login-cli.ts",
-    "feedback:sweep": "tsx src/feedback-sweep.ts"
+    "feedback:sweep": "tsx src/feedback-sweep.ts",
+    "update": "tsx src/updater.ts"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",

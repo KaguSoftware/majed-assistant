@@ -5,6 +5,28 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 11 Dec 2026
 
+### Updates install themselves now (built 11 Dec, my call)
+
+`com.majed.assistant.updater` (launchd, at login and every 5 minutes) pulls main fast-forward only, then does only
+what the change needs: `pnpm install` for a new lockfile, `build.sh` for each Swift helper that changed (push-to-talk
+is reopened), and a restart of the brain and the live services. Never pulls with local changes, on another branch, or
+over local commits. A notification says when it updated or failed; details in `data/updater.log`.
+`pnpm --filter brain update --dry-run` shows what it would do.
+
+Push-to-talk heard nothing after the rebuild (11 Dec): the ad-hoc signature changed, and macOS silently refuses an
+app whose old microphone and speech entries no longer match. All three helpers now sign through `helpers/sign.sh`:
+with `SIGN_IDENTITY` the signature stays the same and permissions survive rebuilds; without it, the old entries are
+reset when the signature changes, so macOS asks again instead of refusing silently.
+
+Waiting on me, once, on the Mac (after this, no more manual steps):
+
+```sh
+cd ~/Developer/majed-assistant && git pull && sh helpers/make-signing-identity.sh && sh packages/voice/helper/build.sh && sh helpers/whatsapp-send/build.sh && sh helpers/eventkit/build.sh && pnpm run autostart
+```
+
+`make-signing-identity.sh` asks for the login password once. Then allow microphone and speech recognition for Push to
+Talk, and Accessibility for WhatsAppSendHelper, one last time.
+
 ### Open branches brought onto main, CI green again
 
 - `wip/kaguos-ground-truth`: the Kagu OS status ground truth (status-03 to -05) is on main as it was, still without

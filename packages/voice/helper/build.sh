@@ -13,7 +13,5 @@ mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/push-to-talk"
 cp Sources/push-to-talk/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string push-to-talk" -c "Add :CFBundlePackageType string APPL" -c "Add :LSUIElement bool true" "$APP/Contents/Info.plist"
-# Finder attributes on the copied files make codesign refuse the bundle.
-xattr -cr "$APP"
-codesign --force --sign - --identifier com.majed.assistant.push-to-talk "$APP"
+../../../helpers/sign.sh "$APP" com.majed.assistant.push-to-talk Microphone SpeechRecognition
 echo "built $(pwd)/$APP"

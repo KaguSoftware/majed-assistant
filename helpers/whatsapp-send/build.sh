@@ -19,7 +19,5 @@ mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/whatsapp-send-helper"
 cp Sources/whatsapp-send-helper/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string whatsapp-send-helper" -c "Add :CFBundlePackageType string APPL" -c "Add :LSUIElement bool true" "$APP/Contents/Info.plist"
-# Finder attributes on the copied files make codesign refuse the bundle.
-xattr -cr "$APP"
-codesign --force --sign "${SIGN_IDENTITY:--}" --identifier com.majed.assistant.whatsapp-send-helper "$APP"
+../sign.sh "$APP" com.majed.assistant.whatsapp-send-helper Accessibility
 echo "built $(pwd)/$APP"

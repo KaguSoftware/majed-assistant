@@ -7,7 +7,7 @@
  *
  * What starts at login:
  *  - the brain (launchd, restarted if it stops), which then loads the model unless QWEN_PRELOAD=no
- *  - the nightly notes re-index and the morning summary (launchd timers)
+ *  - the nightly notes re-index, the morning summary and the updater (launchd timers)
  *  - Ollama and the push-to-talk menu bar app (login items)
  *  - the three live conversation services, through packages/voice-live's own installer
  *
@@ -33,6 +33,8 @@ export const AGENTS = [
   { label: "com.majed.assistant.brain", template: "apps/brain/launchd/com.majed.assistant.brain.plist" },
   { label: "com.majed.assistant.memory-reindex", template: "packages/memory/launchd/com.majed.assistant.memory-reindex.plist" },
   { label: "com.majed.assistant.morning-summary", template: "packages/morning-summary/launchd/com.majed.assistant.morning-summary.plist" },
+  // Pulls main and rebuilds or restarts what changed, so updates need no steps by hand (11 Dec).
+  { label: "com.majed.assistant.updater", template: "apps/brain/launchd/com.majed.assistant.updater.plist" },
 ] as const;
 
 /**
