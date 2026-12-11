@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  ApprovalError,
   redactSecrets,
   ToolGateway,
   type Caller,
@@ -20,6 +21,7 @@ import type { NamedResult } from "./doctor.js";
 import type { LocalStore, StoredTurn } from "./local-store.js";
 import { feedbackSavedAnswer, parseFeedbackCommand, type FeedbackCommand } from "./feedback-command.js";
 import { VOICE_CONTINUE_MS, isNewConversationCommand } from "./voice-session.js";
+import { claimsDraft, isApprovalCommand, NO_DRAFT_CORRECTION, NOTHING_TO_APPROVE, VOICE_APPROVAL_WINDOW_MS } from "./voice-approval.js";
 import type { McpRuns } from "./mcp-http.js";
 import { isOffloadCommand, type MemoryVerdict } from "./model-memory.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
@@ -245,12 +247,14 @@ export class Brain {
     // A tool call or draft between model rounds starts a new paragraph, so the rounds' text does not run together.
     let streamed = "";
     let newRound = false;
+    let draftsMade = 0;
     const send = emit;
     emit = (event) => {
       if (event.type === "text.delta") {
         streamed = newRound && streamed.trim() ? `${streamed.trimEnd()}\n\n${event.text.trimStart()}` : streamed + event.text;
         newRound = false;
       } else if (event.type === "tool.call" || event.type === "draft.created") newRound = true;
+      if (event.type === "draft.created") draftsMade += 1;
       send(event);
     };
     const ctx: ToolContext = { caller, conversationId, turnId, model: routed.model, signal };
@@ -289,6 +293,8 @@ export class Brain {
 
     let outcome: { answer: string; stopReason: StopReason; costUsd?: number; claudeTurns?: number };
     let feedback: FeedbackCommand | undefined;
+    // Only push-to-talk and live talk send `voice`; the wake phrase does not, so it can never approve.
+    const spokenApproval = request.voice !== undefined && caller.role === "owner" && isApprovalCommand(routed.text);
     try {
       outcome =
         routed.model === "qwen"
@@ -296,6 +302,8 @@ export class Brain {
             ? await this.offload()
             : request.voice && earlier.length === 0 && isNewConversationCommand(routed.text)
               ? { answer: "Okay, new conversation. What's up?", stopReason: "answered" as const }
+              : spokenApproval
+              ? await this.approveSpoken(caller, conversationId, earlier.at(-1))
               : (feedback = parseFeedbackCommand(routed.text))
               ? this.saveFeedbackCommand(caller, turnId, earlier.at(-1), feedback)
               : // Thinking depends on what the caller wrote, not on the note added above.
@@ -307,6 +315,12 @@ export class Brain {
       outcome = { answer: explain(error, signal), stopReason: "error" };
     }
     if (options.interrupted && signal.aborted && outcome.stopReason === "error") outcome = { ...outcome, ...interrupted(streamed) };
+    // The model said something waits for approval, but no draft was made: say so, so the inbox is never
+    // trusted to hold something that is not there (11 Dec). Streamed too, so voice speaks the correction.
+    if (outcome.stopReason === "answered" && draftsMade === 0 && !spokenApproval && !news && claimsDraft(outcome.answer)) {
+      outcome = { ...outcome, answer: `${outcome.answer.trimEnd()}\n\n${NO_DRAFT_CORRECTION}` };
+      emit({ type: "text.delta", text: `\n\n${NO_DRAFT_CORRECTION}` });
+    }
 
     // Voice questions keep the shared conversation's clock, so the next one within the window continues here.
     if (request.voice) store.setVoiceSession(caller.userId, conversationId, this.now().toISOString());
@@ -422,6 +436,33 @@ export class Brain {
       feedbackRow({ turnId: target.id, conversationId: target.conversationId, actorId: caller.userId, model: target.model, private: target.private, at }, command.rating, command.note),
     );
     return { answer: feedbackSavedAnswer(command.rating, previous !== undefined), stopReason: "answered" };
+  }
+
+  /**
+   * "approved" by push-to-talk or live talk: runs the one draft the previous answer made, through the same
+   * gateway.approve as the inbox button, with that draft's hash. See voice-approval.ts for every condition.
+   */
+  private async approveSpoken(caller: Caller, conversationId: string, previous: StoredTurn | undefined): Promise<{ answer: string; stopReason: StopReason }> {
+    const answered = (answer: string) => ({ answer, stopReason: "answered" as const });
+    if (!previous) return answered(NOTHING_TO_APPROVE);
+    const made = (await this.gateway.listDrafts()).filter(
+      (d) => d.createdBy.conversationId === conversationId && d.createdBy.turnId === previous.id && d.createdBy.userId === caller.userId,
+    );
+    if (made.length > 1) return answered(`My last reply made ${made.length} drafts, so I can't tell which one you mean. Approve them in your approvals.`);
+    const draft = made[0];
+    if (!draft || draft.status !== "pending") return answered(NOTHING_TO_APPROVE);
+    if (this.now().getTime() - Date.parse(draft.createdAt) > VOICE_APPROVAL_WINDOW_MS) {
+      return answered("That draft is more than 5 minutes old, so I didn't send it. Approve it in your approvals, or ask me again.");
+    }
+    const what = redactSecrets(draft.preview.title);
+    try {
+      const done = await this.gateway.approve(draft.id, caller, draft.payloadHash);
+      if (done.status === "executed") return answered(`Done: ${what}.`);
+      return answered(`Approved, but it didn't go through: ${what}. You can see why in your approvals.`);
+    } catch (error) {
+      if (error instanceof ApprovalError) return answered(`I couldn't approve it: ${error.message}`);
+      throw error;
+    }
   }
 
   /** "offload now": takes Qwen (and the thinking model, if it is in) out of memory at once. The next question loads it again. */
