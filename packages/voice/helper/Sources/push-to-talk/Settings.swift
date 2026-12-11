@@ -182,7 +182,7 @@ func speechLanguage(_ text: String) -> String {
     return "en"
 }
 
-let defaultWakePhrase = "hey vahide"
+let defaultWakePhrase = "hey jarvis"
 
 /// The words of a phrase or transcript: lowercase, letters and digits only.
 func wakeWords(_ text: String) -> [String] {
@@ -589,9 +589,9 @@ func runSelfTest() -> Bool {
     check("speech language: Turkish letters pick the Turkish voice", speechLanguage("Bugün hava güneşli") == "tr")
     check("speech language: anything else picks the English voice", speechLanguage("It is sunny today") == "en")
 
-    check("wake: the default phrase is \"Hey Vahide\", as Apple wrote it from Turkish speech on 11 Dec", defaultWakePhrase == "hey vahide" && heardWakePhrase("Hey Vahide Saka") && heardWakePhrase("so hey vahide what time is it"))
-    check("wake: \"Vahide\" alone, or an English mishearing with play, does not wake it", !heardWakePhrase("Vahide said hello") && !heardWakePhrase("Play Vahide what is on my calendar") && !heardWakePhrase("Play hide what time is it"))
-    check("wake question: the question after \"Hey Vahide\" is what is sent", textAfterWakePhrase("Hey Vahide, what time is it?") == "what time is it?" && textAfterWakePhrase("Hey Vahide, saat kaç?") == "saat kaç?")
+    check("wake: the default phrase is \"Hey Jarvis\", which Apple wrote right in American, British and Turkish-accented voices on 11 Dec", defaultWakePhrase == "hey jarvis" && heardWakePhrase("Hey Jarvis like Thai music") && heardWakePhrase("so hey jarvis what time is it"))
+    check("wake: \"Jarvis\" alone, or with play or hi before it, does not wake it", !heardWakePhrase("Jarvis said hello") && !heardWakePhrase("Play Jarvis what is on my calendar") && !heardWakePhrase("hi jarvis"))
+    check("wake question: the question after \"Hey Jarvis\" is what is sent", textAfterWakePhrase("Hey Jarvis, what time is it?") == "what time is it?" && textAfterWakePhrase("Hey Jarvis, saat kaç?") == "saat kaç?")
     check("wake: \"Hey bro\" wakes it", heardWakePhrase("Hey bro", phrase: "hey bro"))
     check("wake: \"Hay bro\", as the recogniser sometimes writes hey, wakes it", heardWakePhrase("Hay bro what is on my calendar tomorrow", phrase: "hey bro"))
     check("wake: greetings and fillers before bro do not wake it", !heardWakePhrase("ok bro see you", phrase: "hey bro") && !heardWakePhrase("yo bro", phrase: "hey bro") && !heardWakePhrase("hi bro how are you", phrase: "hey bro") && !heardWakePhrase("hello bro", phrase: "hey bro") && !heardWakePhrase("okay bro", phrase: "hey bro") && !heardWakePhrase("play bro the song", phrase: "hey bro") && !heardWakePhrase("pay bro back", phrase: "hey bro"))
@@ -602,8 +602,8 @@ func runSelfTest() -> Bool {
     check("wake: the old phrase still works when set", heardWakePhrase("Hey Kagu what time is it", phrase: "hey kagu") && !heardWakePhrase("I work at Kagu Software", phrase: "hey kagu"))
     check("wake: a custom phrase is matched word for word", heardWakePhrase("okay computer what's up", phrase: "computer") && !heardWakePhrase("okay commuter", phrase: "computer"))
     check("wake: VOICE_WAKE=off starts with it off and VOICE_WAKE_PHRASE changes the phrase", {
-        let s = Settings.from(environment: ["VOICE_WAKE": "off", "VOICE_WAKE_PHRASE": "Hey, Jarvis!"], file: [:], envFile: nil)
-        return !s.wake && s.wakePhrase == "hey jarvis" && empty.wakePhrase == "hey vahide"
+        let s = Settings.from(environment: ["VOICE_WAKE": "off", "VOICE_WAKE_PHRASE": "Hey, Luna!"], file: [:], envFile: nil)
+        return !s.wake && s.wakePhrase == "hey luna" && empty.wakePhrase == "hey jarvis"
     }())
 
     check("wake question: the phrase is taken off the front of an English question", textAfterWakePhrase("Hey bro, what is on my calendar tomorrow?", phrase: "hey bro") == "what is on my calendar tomorrow?")
