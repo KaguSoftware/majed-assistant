@@ -192,6 +192,26 @@ describe("task manager", () => {
     await expect(t.draftTask("x", { repo: "nope" })).rejects.toThrow(/not in the code-task repo list \(demo\)/);
   });
 
+  it("code_task_start: 'kaguos' and 'Kagu OS' find the kagu-os repo, since spaces, dashes and case are ignored (11 Dec)", async () => {
+    const t = setupTasks();
+    cleanups.push(t.fx.cleanup);
+    const repo = (name: string) => ({ name, path: t.fx.clone, github: `majed/${name}`, baseBranch: "main" });
+    writeFileSync(t.reposFile, JSON.stringify({ repos: [repo("kagu-os"), repo("kagu-website")] }));
+    for (const said of ["kaguos", "Kagu OS", "KAGU-OS", "kagu_os"]) {
+      const draft = await t.draftTask("Make it feel like an app", { repo: said });
+      expect((draft.payload as { repo: string }).repo, said).toBe("kagu-os");
+    }
+    await expect(t.draftTask("x", { repo: "kagu" })).rejects.toThrow(/not in the code-task repo list/);
+  });
+
+  it("code_task_start: a name that loosely matches two repos is refused, naming both", async () => {
+    const t = setupTasks();
+    cleanups.push(t.fx.cleanup);
+    const repo = (name: string) => ({ name, path: t.fx.clone, github: `majed/${name}`, baseBranch: "main" });
+    writeFileSync(t.reposFile, JSON.stringify({ repos: [repo("kagu-os"), repo("kaguos")] }));
+    await expect(t.draftTask("x", { repo: "Kagu OS" })).rejects.toThrow(/could be kagu-os or kaguos/);
+  });
+
   it("code_task_status: an unknown task id is an error, not an empty list", async () => {
     const { pkg } = createCodeTasks(fakeHost());
     const status = pkg.tools.find((tool) => tool.name === "code_task_status")!;

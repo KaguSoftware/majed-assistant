@@ -114,12 +114,16 @@ export function createCodeTasks(host: HostServices, deps: CodeTasksDeps = {}): {
 
   const findRepo = async (name: string): Promise<Repo> => {
     const repos = await loadRepos(settings.reposFile);
-    const repo = repos.find((r) => r.name === name);
-    if (!repo) {
-      const known = repos.map((r) => r.name).join(", ") || "none yet";
-      throw new Error(`"${name}" is not in the code-task repo list (${known}).`);
-    }
-    return repo;
+    const exact = repos.find((r) => r.name === name);
+    if (exact) return exact;
+    // Qwen writes what Majed said: "kaguos" or "Kagu OS" for kagu-os (11 Dec). Case, spaces, dashes and
+    // underscores are ignored, nothing else: "kagu" is still not kagu-os.
+    const loose = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
+    const matches = repos.filter((r) => loose(r.name) === loose(name));
+    if (matches.length === 1) return matches[0]!;
+    if (matches.length > 1) throw new Error(`"${name}" could be ${matches.map((r) => r.name).join(" or ")}. Ask Majed which one.`);
+    const known = repos.map((r) => r.name).join(", ") || "none yet";
+    throw new Error(`"${name}" is not in the code-task repo list (${known}).`);
   };
 
   const minutes = Math.round(settings.timeoutMs / 60_000);
