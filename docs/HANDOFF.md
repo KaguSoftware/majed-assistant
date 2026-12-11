@@ -5,6 +5,20 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 11 Dec 2026
 
+### Voice recognition "not working" (11 Dec, evening)
+
+Push to Talk was still the process started on 9 Dec, running the old build. Every rebuild was also signed ad hoc:
+`SIGN_IDENTITY` sits in `.env.local`, which no `build.sh` loads, so `sign.sh` reset microphone and speech
+permissions on each build. `helpers/sign.sh` now reads `SIGN_IDENTITY` from `.env.local` when the environment
+doesn't have it (test: `apps/brain/src/sign-script.test.ts`). Branch `fix/sign-identity-from-env`.
+Apple recognition itself works (a question at 18:37 went through `apple_english` in 54 ms). Short or
+non-English questions are refused on purpose in `english` mode (3 words or more, confidence 0.8 or higher).
+On the Mac, once (macOS may ask to let codesign use the "Majed Assistant Local" key: choose Always Allow):
+
+```sh
+cd ~/Developer/repos/majed-assistant && sh packages/voice/helper/build.sh && (pkill -x push-to-talk; open packages/voice/helper/.build/PushToTalk.app)
+```
+
 ### Push to Talk starts from launchd now (11 Dec)
 
 The second setup run built all three helpers (EventKit after its clean retry) and installed the agents, but
