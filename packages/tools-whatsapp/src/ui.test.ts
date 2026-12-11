@@ -254,10 +254,27 @@ describe("whatsapp send helper: the Swift source", () => {
   it("helper source: acts only on WhatsApp's bundle id, and takes no process id, path or URL from its input", () => {
     expect(source).toContain('let BUNDLE_ID = "net.whatsapp.WhatsApp"');
     expect(source.match(/runningApplications\(withBundleIdentifier: BUNDLE_ID\)/g)).toHaveLength(1);
-    expect(source).not.toMatch(/NSAppleScript|OSAScript|CGEvent|AXUIElementSetAttributeValue/);
+    expect(source).not.toMatch(/NSAppleScript|OSAScript|CGEvent/);
     // The one program it runs is launchctl, by its absolute path on the sealed system volume.
     expect([...source.matchAll(/executableURL = URL\(fileURLWithPath: "([^"]+)"\)/g)].map((m) => m[1])).toEqual(["/bin/launchctl"]);
     expect(source.match(/Process\(\)/g)).toHaveLength(1);
+  });
+
+  it("helper source: sets screen values only while opening a group, and only the group's name, the approved text, or focus and selection", () => {
+    const group = body("openGroup");
+    expect(group).toContain("func openGroup(name: String, message: String)");
+    expect(source.replace(group, "")).not.toMatch(/AXUIElementSetAttributeValue/);
+    const sets = [...group.matchAll(/AXUIElementSetAttributeValue\((\w+), (\w+) as CFString, ([^)]+?)\)/g)].map((m) => `${m[1]} ${m[2]} ${m[3]}`);
+    expect(sets.sort()).toEqual(
+      [
+        'search kAXValueAttribute "" as CFString',
+        "search kAXFocusedAttribute kCFBooleanTrue",
+        "search kAXValueAttribute name as CFString",
+        "row kAXSelectedAttribute kCFBooleanTrue",
+        "field kAXValueAttribute message as CFString",
+      ].sort(),
+    );
+    expect(group.match(/AXUIElementSetAttributeValue/g)).toHaveLength(sets.length);
   });
 
   it("helper source: stdin carries only the draft id and the code; the number, text, header and deadline come from the brain", () => {
