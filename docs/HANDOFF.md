@@ -5,6 +5,21 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 11 Dec 2026
 
+### The Kagu OS code task never went out (fixed 11 Dec, branch `fix/kaguos-terms`)
+
+Three tries by voice, and nothing reached Claude. Speech wrote "Kagu OS" as "cargo OS" and "Google OS". The one
+real `code_task_start` asked for repo `kaguos` and failed, because the list says `kagu-os`. Then Qwen typed the call
+out as text, which looked like a sent task, and later told me to say "ask Claude" first.
+
+- Repo names now match ignoring case, spaces, dashes and underscores (`kaguos`, `Kagu OS` → `kagu-os`).
+- A tool call Qwen writes as text is run as a real call (still only a draft), and is never streamed.
+- `prompts/terms.json` is the terms list: each term goes into the system prompt, and its `heardAs` phrases are
+  replaced in what the model is sent. Starts with Kagu OS and KAGU; add more there and restart the brain.
+- The prompt says a code task needs no "ask Claude": Qwen calls `code_task_start` itself.
+
+Waiting on me: merge, then in the live clone `pnpm install --frozen-lockfile --offline` and restart the brain, then
+say "send Claude a task on cargo OS: …" and check an Approvals card appears for `kagu-os`.
+
 ### Push-to-talk lost long questions and "Hey bro" questions (fixed and tested on the Mac, 11 Dec)
 
 Cause, reproduced with `push-to-talk --dictate-test clip.m4a` (new: plays a clip into the hotkey's recogniser at
