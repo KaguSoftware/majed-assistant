@@ -110,7 +110,7 @@ Signalling goes over TLS through `tailscale serve` to 127.0.0.1:7880; media goes
 
 ## Handoff: the live-talk button in the Kagu OS app
 
-The phone button lives in the KaguOS repo. Nothing there is changed by this lane; this is what it needs. The Mac side is built: the route below and LiveKit on the tailnet, once Majed has done the setup above.
+The phone button lives in the KaguOS repo: KaguSoftware/KaguOs pull request #1 (branch `lane/live-talk`, merged 9 Dec 2026). This is what it does. The Mac side is built: the route below and LiveKit on the tailnet, once Majed has done the setup above.
 
 ### What the button calls
 
@@ -123,7 +123,7 @@ The phone button lives in the KaguOS repo. Nothing there is changed by this lane
    ```
 
    The token is for that one new room, identity `majed`, 15 minutes, may publish audio and subscribe, may not send data messages, create or administer rooms: exactly what the Mac's panel gets (both come from `mintRoomToken` in packages/voice). The worker joins every new room by itself.
-4. The app joins `url` with `token` using `@livekit/react-native` (needs a development build, not Expo Go, and the microphone permission), turns the microphone on with echo cancellation, plays the agent's audio, and shows the agent's state from the participant attribute `lk.agent.state` (`initializing`, `listening`, `thinking`, `speaking`). The button's second press calls `room.disconnect()`. If no agent joins within about 12 seconds, or the agent leaves, it disconnects and says the assistant's live voice is not running. It should also end after a few minutes without speech, as the Mac does.
+4. The app joins `url` with `token` using `livekit-client` in the browser. Kagu OS is a Next.js web app, and its iOS/Android app (`mobile/` in the KaguOS repo) is an Expo WebView around the same site, so one web button serves Safari, the home-screen web app and the app. The app needs version 1.1.0, which adds the microphone permission; older versions show "Update the Kagu OS app for live talk, or open Kagu OS in Safari or Chrome". It does what the Mac page does (`src/page-server.ts`): `new Room({ audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })`, `connect`, `localParticipant.setMicrophoneEnabled(true)`, then `room.startAudio()`, all inside the button's tap, because iOS only plays audio and opens the microphone from a user gesture. It shows the agent's state from the participant attribute `lk.agent.state` (`initializing`, `listening`, `thinking`, `speaking`). The button's second press calls `room.disconnect()`. If no agent joins within about 12 seconds, or the agent leaves, it disconnects and says the assistant's live voice is not running. It should also end after 5 minutes of listening without speech, as the Mac does, and disconnect when the app goes to the background.
 
 **Auth: Majed only, as his own user.** The Kagu OS server calls the brain with Majed's own Kagu OS login token, never the Supabase service role key. The route answers only for the owner (`caller.role === "owner"`), whatever `VOICE_ACCESS` says, because the worker answers through the brain with the local token, which is Majed, so anyone else in the room would hear his mail and messages. The button shows only for Majed; other admins never see it.
 
@@ -133,6 +133,19 @@ Errors use `{ "error": { "code", "message" } }`:
 - `403 forbidden` any other admin;
 - `400 invalid_request` a body other than `{}`;
 - `503 live_unavailable` the phone path is not set up (local bind, no `LIVE_PUBLIC_URL`, or the dev key pair), or the LiveKit server or the worker is not running. `message` says which, in plain words.
+
+### What changes in Kagu OS
+
+One change in the KaguOS repo (pull request #1), reviewed by Majed like any other:
+
+1. `src/lib/assistant/brain-api.ts`: a zod schema for the token response above (`url` must be `wss://`, `room` must start with `live-`, `identity` must be `majed`).
+2. `src/lib/assistant/brain.ts`: `liveToken()` on the brain client, `POST /v1/voice/live/token` with `{}`, through the same `send` as chat, so it carries the caller's own access token and the gate header. Never the service role key.
+3. `src/app/api/assistant/live/route.ts`: `POST`, using `assistantBrain()` from `access.ts` (admins only, the caller's own token). It returns the brain's answer or its error as it is: 403 for another admin, 503 with the brain's message when live voice is not running.
+4. `src/components/assistant/live-talk-button.tsx`: the button, with `livekit-client` added to package.json. It shows only when `GET /v1/status` says `role: "owner"`, which the panel can already read, so other admins never see it, and the brain refuses them anyway.
+5. Its place in the assistant chat (`src/components/assistant/chat.tsx`), above the input, when `isOwner`.
+6. `mobile/app.config.ts`, in a separate commit: `NSMicrophoneUsageDescription`, `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS`, version 1.1.0. It needs a new EAS build and store release.
+
+No security header change is needed: the app's pages send no Content-Security-Policy (only `/sw.js` does), so the `wss://…ts.net:7443` connection is allowed. If a CSP is added later, it needs `connect-src` for `LIVE_PUBLIC_URL`. No Supabase table or migration is involved.
 
 ### The panel can opt in to `interrupted` later
 
