@@ -15,11 +15,16 @@ APP="$1"; ID="$2"; shift 2
 # Finder attributes on the copied files make codesign refuse the bundle.
 xattr -cr "$APP"
 codesign --force --sign "${SIGN_IDENTITY:--}" --identifier "$ID" "$APP"
-NOW=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p')
-STAMP="$(dirname "$APP")/.signed-requirement"
-BEFORE=$(cat "$STAMP" 2>/dev/null || true)
+# Newer macOS prints the line as "# designated => ...".
+NOW=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^#* *designated => //p')
+# Unreadable: treat it as changed, so a stale permission is reset rather than silently refusing the app.
+if [ -z "$NOW" ]; then echo "could not read the signature requirement of $APP; resetting its permissions" >&2; NOW="unknown-$(date +%s)"; fi
+# Kept outside .build, so cleaning the build does not count as a new signature. Run from the helper folder.
+STAMP=".signed-requirement"
+# Builds before 11 Dec kept it inside .build.
+BEFORE=$(cat "$STAMP" 2>/dev/null || cat "$(dirname "$APP")/.signed-requirement" 2>/dev/null || true)
 if [ "$NOW" != "$BEFORE" ]; then
   for SERVICE in "$@"; do tccutil reset "$SERVICE" "$ID" >/dev/null 2>&1 || true; done
-  printf '%s' "$NOW" > "$STAMP"
   echo "signature changed: reset $* for $ID, so macOS asks again on first use"
 fi
+printf '%s' "$NOW" > "$STAMP"

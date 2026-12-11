@@ -4,7 +4,13 @@
 # Rebuilding changes the signature, so macOS asks for the microphone again.
 set -e
 cd "$(dirname "$0")"
-swift build -c release
+swift build -c release || {
+  # A build folder left by an older Swift toolchain fails with odd errors (on 11 Dec: "FileManager has no
+  # member default"). Clean it and try once more.
+  echo "swift build failed; removing .build and trying once more"
+  rm -rf .build
+  swift build -c release
+}
 BIN=.build/release/push-to-talk
 "$BIN" --self-test
 APP=.build/PushToTalk.app

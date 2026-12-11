@@ -10,7 +10,13 @@
 # has to be allowed again; a real identity keeps it across rebuilds.
 set -e
 cd "$(dirname "$0")"
-swift build -c release
+swift build -c release || {
+  # A build folder left by an older Swift toolchain fails with odd errors (on 11 Dec: "FileManager has no
+  # member default"). Clean it and try once more.
+  echo "swift build failed; removing .build and trying once more"
+  rm -rf .build
+  swift build -c release
+}
 BIN=.build/release/whatsapp-send-helper
 "$BIN" self-test
 APP=.build/WhatsAppSendHelper.app

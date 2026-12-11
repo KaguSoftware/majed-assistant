@@ -9,3 +9,6 @@ data/
 adapters/
 .DS_Store
 .claude/worktrees/
+
+# helpers/sign.sh: the last signature requirement of each helper
+.signed-requirement

@@ -4,7 +4,13 @@
 # calendar permission prompt for (a bare command-line binary often gets none).
 set -e
 cd "$(dirname "$0")"
-swift build -c release
+swift build -c release || {
+  # A build folder left by an older Swift toolchain fails with odd errors (on 11 Dec: "FileManager has no
+  # member default"). Clean it and try once more.
+  echo "swift build failed; removing .build and trying once more"
+  rm -rf .build
+  swift build -c release
+}
 codesign --force --sign "${SIGN_IDENTITY:--}" --identifier com.majed.assistant.eventkit-helper .build/release/eventkit-helper
 APP=.build/EventKitHelper.app
 rm -rf "$APP"

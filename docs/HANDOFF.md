@@ -24,6 +24,15 @@ Waiting on me, once, on the Mac (after this, no more manual steps):
 cd ~/Developer/majed-assistant && git pull && sh helpers/make-signing-identity.sh && sh packages/voice/helper/build.sh && sh helpers/whatsapp-send/build.sh && sh helpers/eventkit/build.sh && pnpm run autostart
 ```
 
+Ran on 11 Dec: the identity was made and push-to-talk and the WhatsApp helper built, but the EventKit build failed
+("FileManager has no member default", most likely a build folder from an older toolchain), so autostart never ran.
+Also `sign.sh` could not read the signature line (newer macOS prints `# designated => ...`), so the stale
+permissions were not reset. Both fixed: builds clean `.build` and retry once, and the line is read either way. Rerun:
+
+```sh
+cd ~/Developer/repos/majed-assistant && git pull && sh packages/voice/helper/build.sh && sh helpers/whatsapp-send/build.sh && sh helpers/eventkit/build.sh && pnpm run autostart && (pkill -x push-to-talk; open packages/voice/helper/.build/PushToTalk.app)
+```
+
 `make-signing-identity.sh` asks for the login password once. Then allow microphone and speech recognition for Push to
 Talk, and Accessibility for WhatsAppSendHelper, one last time.
 
