@@ -18,12 +18,11 @@ test clip now comes back whole (38 words, average 0.97). Also: a question that f
 press logs why its result was or was not used (counts, confidences, loudness and error codes only, never words):
 `log show --last 10m --predicate 'subsystem == "com.majed.assistant.push-to-talk"'`.
 
-### Wake phrase is "Hey Jarvis" now (11 Dec, my call)
+### Wake phrase stays "Hey bro" (11 Dec, my call)
 
-"Hey Vahide" first: Apple's English recogniser dropped the name entirely in my voice (it wrote only "What time is
-it"), so no list of spellings could catch it. Tried with Apple's voices: "Jarvis" and "Luna" came through in
-American, British and Turkish-accented English; "Nova" and "Atlas" failed the Turkish-accented one. Jarvis it is.
-`VOICE_WAKE_PHRASE=hey luna` (or `hey bro`) switches it.
+Tried "Hey Vahide": Apple's English recogniser dropped the name entirely in my voice (it wrote only "What time is
+it"). "Jarvis" and "Luna" came through in American, British and Turkish-accented test voices, "Nova" and "Atlas" did
+not. I went back to "Hey bro". If it is ever changed, pick a word Apple knows and try it with my voice first.
 
 ### Push to Talk starts from launchd now (11 Dec)
 
