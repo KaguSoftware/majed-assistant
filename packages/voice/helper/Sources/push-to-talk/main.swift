@@ -627,6 +627,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 let results = await recogniseRecording(audio, mode: settings.appleMode, limit: 15)
                 log.add("apple", seconds: recognitionSeconds + uptime() - began)
                 spoken = chooseApple(results, mode: settings.appleMode, minimum: settings.appleMinConfidence)?.text
+                // Not one recogniser gave a final result, live or from the recording: start the next press with fresh ones.
+                if results.isEmpty { RecogniserPool.shared.reset() }
             }
             guard let transcript = spoken else {
                 didNotCatch()

@@ -12,9 +12,37 @@ let dictationLocales = ["en-US", "ar-SA", "tr-TR"]
 /// The languages that have no on-device recogniser on this Mac, for the doctor and for the choice below.
 func missingOnDeviceLocales() -> [String] {
     dictationLocales.filter { identifier in
-        guard let recogniser = SFSpeechRecognizer(locale: Locale(identifier: identifier)) else { return true }
+        guard let recogniser = RecogniserPool.shared.recogniser(identifier) else { return true }
         return onDeviceProblem(available: recogniser.isAvailable, onDevice: recogniser.supportsOnDeviceRecognition) != nil
     }
+}
+
+/// One recogniser per language for the life of the app. Every press used to make six new ones (three to check which
+/// languages work, three to listen), and after a couple of questions new recognition tasks stopped giving results.
+/// `reset()` drops them after a question where every recogniser failed, so the next press starts fresh.
+final class RecogniserPool: @unchecked Sendable {
+    static let shared = RecogniserPool()
+    private let lock = NSLock()
+    private var made: [String: SFSpeechRecognizer] = [:]
+
+    func recogniser(_ identifier: String) -> SFSpeechRecognizer? {
+        lock.lock(); defer { lock.unlock() }
+        if let existing = made[identifier] { return existing }
+        guard let fresh = SFSpeechRecognizer(locale: Locale(identifier: identifier)) else { return nil }
+        made[identifier] = fresh
+        return fresh
+    }
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        made.removeAll()
+    }
+}
+
+/// A recognition error, by domain and code only: what was said is never logged.
+func logRecognitionError(_ error: Error, where place: String, locale: String) {
+    let ns = error as NSError
+    NSLog("speech recognition failed (%@, %@): %@ %ld", place, locale, ns.domain, ns.code)
 }
 
 /// The recognisers to run side by side, or none. They are used only when English, Arabic and Turkish all have
@@ -26,7 +54,7 @@ private func onDeviceRecognisers(mode: AppleMode) -> [SFSpeechRecognizer] {
     // English mode needs only en-US; the other languages are caught by the confidence check, not by a second recogniser.
     let wanted = mode == .english ? ["en-US"] : dictationLocales
     guard wanted.allSatisfy({ !missing.contains($0) }) else { return [] }
-    return wanted.compactMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
+    return wanted.compactMap { RecogniserPool.shared.recogniser($0) }
 }
 
 /// The mean confidence of the words. Zero when the recogniser reported none (partial results), which counts as unusable.
@@ -72,6 +100,7 @@ final class LiveDictation {
                 self?.queue.async {
                     guard let self else { return }
                     if let result { self.latest[index] = makeHeard(result, locale: locale) }
+                    if let error, !self.resolved { logRecognitionError(error, where: "hotkey", locale: locale) }
                     if error != nil || result?.isFinal == true { self.finished.insert(index) }
                     self.resolveIfDone()
                 }
@@ -79,7 +108,7 @@ final class LiveDictation {
         }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { cancel(); return false }
+        guard format.sampleRate > 0 else { NSLog("push to talk: the microphone gave no audio format; using the recording instead"); cancel(); return false }
         let requests = self.requests
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             for request in requests { request.append(buffer) }
@@ -88,6 +117,7 @@ final class LiveDictation {
         do {
             try engine.start()
         } catch {
+            NSLog("push to talk: live listening could not start (%@ %ld); using the recording instead", (error as NSError).domain, (error as NSError).code)
             cancel()
             return false
         }
@@ -159,7 +189,8 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
                     let task = recogniser.recognitionTask(with: request) { result, error in
                         if let result, result.isFinal {
                             if once.take() { continuation.resume(returning: makeHeard(result, locale: locale)) }
-                        } else if error != nil {
+                        } else if let error {
+                            logRecognitionError(error, where: "recording", locale: locale)
                             if once.take() { continuation.resume(returning: nil) }
                         }
                     }

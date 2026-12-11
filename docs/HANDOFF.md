@@ -12,6 +12,14 @@ Arabic and Turkish side by side). Short phrases finished in time; two sentences 
 (confidence 0) were in and nothing passed. The saved recording was never tried.
 Fix: the wait now grows with the recording (2 s + 0.4 s per second spoken, at most 8 s), and when the live result
 is still not usable the whole recording is recognised once on this Mac with the same rules before asking again.
+Second report (same day): it works twice, then from the third press on it keeps saying "say it again" even though
+the microphone hears you. Not reproduced here (no Mac). Changes aimed at it: one recogniser per language for the
+app's life instead of six new ones per press, the whole-recording fallback above (also covers live listening that
+fails to start), recogniser pool reset after a press where nothing at all came back, and recognition errors logged
+by domain and code only. If it still happens: open Console, filter on `push-to-talk`, press three times, and copy the
+"speech recognition failed" / "live listening could not start" lines. Quick test without the rebuild:
+`VOICE_APPLE_MODE=english` in `.env.local`, reopen Push to Talk; if the third press then works, the three languages
+side by side are the trigger.
 On the Mac: `packages/voice/helper/build.sh` (its `--self-test` is the first compile of this change), then quit
 Push to Talk from the menu bar and open it again.
 
