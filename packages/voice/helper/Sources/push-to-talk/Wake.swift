@@ -1,7 +1,7 @@
 import AVFoundation
 import Speech
 
-/// Listens for the wake phrase ("Hey bro" unless VOICE_WAKE_PHRASE says otherwise) and then records the question that follows, until you stop talking.
+/// Listens for the wake phrase ("Hey Vahide" unless VOICE_WAKE_PHRASE says otherwise) and then records the question that follows, until you stop talking.
 ///
 /// The phrase is recognised on this Mac by Apple's on-device recogniser, and if on-device recognition is not
 /// available the listener refuses to start rather than use Apple's servers. Nothing is written to disk while it

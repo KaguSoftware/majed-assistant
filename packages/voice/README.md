@@ -14,9 +14,9 @@ See docs/PLAN.md for the full spec.
 
 A floating panel near the bottom of the screen shows what it is doing: Listening (with a bar that follows your voice), Transcribing, Thinking (with what it heard), Speaking (with the sentence being said), or what went wrong. It never takes the keyboard or the mouse, and it hides when the assistant is done. A short sound marks the start and end of listening.
 
-### "Hey bro"
+### "Hey Vahide"
 
-The helper can also listen for a wake phrase, so no key is needed: say "Hey bro" and ask, in one breath or after a pause. It records until you stop talking, then answers like a push-to-talk question. The question can be in English, Arabic or Turkish; the phrase itself is said as in English. It is off until you turn it on.
+The helper can also listen for a wake phrase, so no key is needed: say "Hey Vahide" and ask, in one breath or after a pause. It records until you stop talking, then answers like a push-to-talk question. The question can be in English, Arabic or Turkish. Say the name the Turkish way ("va-hee-deh"): Apple's English recogniser wrote it correctly that way in a test on 11 Dec, but heard English pronunciations as "Play hide" or "Hey Van Hyde", which do not wake it. It is off until you turn it on.
 
 - Anyone in the room, or a video or call on the speakers, can say the phrase, so wake questions are kept apart from hotkey questions:
   - They have their own conversation and never join the hotkey's.
@@ -26,8 +26,8 @@ The helper can also listen for a wake phrase, so no key is needed: say "Hey bro"
 - The recording starts just before the phrase (up to 4 seconds before when the recogniser gives no timing), so only the words after the phrase in Apple's result are sent. The phrase must be in Apple's English result with every word of it at or above `VOICE_APPLE_MIN_CONFIDENCE` (0.8 by default). If it is not, nothing is sent and the panel says the phrase was heard but no question was caught.
 - While it is on, the microphone is open all the time, so macOS shows its orange microphone dot. Nothing is written to disk while it waits, but the last 15 seconds of audio sit in memory, because the recogniser can report the phrase seconds after it was said.
 - It stops listening for the phrase while the assistant is thinking or speaking, so it cannot wake itself. The hotkey still cuts in at any time. Changing the microphone mid-question drops the question and says so.
-- The phrase only counts as "hey" (or how the recognisers mishear it, such as "hay") followed by the name. "Ok bro", "yo bro", "hi bro" or "hello bro" do not wake it.
-- Turn it on or off with "Listen for “Hey Bro”" in the helper's menu; the choice is remembered and wins over `.env.local`. With no choice saved, `VOICE_WAKE=on` in `.env.local` turns it on at start. `VOICE_WAKE_PHRASE` changes the phrase.
+- The phrase only counts as "hey" (or how the recognisers mishear it, such as "hay") followed by the name. "Vahide" alone, or "ok", "yo", "hi", "hello" or "play" before it, does not wake it.
+- Turn it on or off with "Listen for “Hey Vahide”" in the helper's menu; the choice is remembered and wins over `.env.local`. With no choice saved, `VOICE_WAKE=on` in `.env.local` turns it on at start. `VOICE_WAKE_PHRASE` changes the phrase.
 - The first time, macOS asks to allow Speech Recognition for Push to Talk.
 
 ### Live conversation
@@ -59,7 +59,7 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 | `BRAIN_PORT` | `8787` | The brain's port. |
 | `VOICE_WAKE` | `off` | `on` makes the helper start out listening for the wake phrase. The menu item's saved choice overrides it. |
 | `VOICE_WAKE_TOOLS` | `web_search,web_fetch` | The tools a question asked with the wake phrase may use and still have its answer read out. Comma-separated tool names; an entry ending in `_` or `*` is a prefix, so `web_search,web_fetch,calendar_` adds the calendar. **Anything on this list can be heard by anyone who says the phrase**, including a video or a call on your speakers, so only add tools whose answers you are happy for the room to hear. |
-| `VOICE_WAKE_PHRASE` | `hey bro` | The wake phrase. "Hey bro" is everyday speech, so it can wake by accident; set something rarer (such as `hey kagu`) if it does. |
+| `VOICE_WAKE_PHRASE` | `hey vahide` | The wake phrase (it was `hey bro` until 11 Dec; set that to bring it back). |
 | `VOICE_HUD` | `on` | The floating status panel. `off` leaves only the menu bar icon. |
 | `VOICE_SOUNDS` | `on` | The short sounds when listening starts and stops. `off` silences them. |
 | `VOICE_EN`, `VOICE_AR`, `VOICE_TR` | `Jamie`, `Majed`, `Yelda` | The voice for each language, for the Mac helper, the phone path and the live conversation (the brain and the live voice worker read the same settings). The Premium version of the voice is used if downloaded, then Enhanced, then compact; a voice that is not installed at all falls back to Samantha (English) or the system voice. A full voice identifier also works. `pnpm run doctor` warns when a Premium version is missing. |
