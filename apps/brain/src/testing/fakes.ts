@@ -230,6 +230,8 @@ export interface TestBrainOptions {
   memoryCheck?: BrainDeps["memoryCheck"];
   /** The people directory. Without it nobody is looked up. */
   people?: BrainDeps["people"];
+  /** Words speech mishears. Without them nothing is replaced. */
+  terms?: BrainDeps["terms"];
   /** The Qwen tag the brain runs, pulled in the fake Ollama too. Default qwen3:8b. */
   qwenModel?: string;
   /** The thinking model swapped in for reasoning questions, pulled in the fake Ollama too. Default none. */
@@ -276,6 +278,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     qwenNumCtx: 8192,
     ...(options.memoryCheck ? { memoryCheck: options.memoryCheck } : {}),
     ...(options.people ? { people: options.people } : {}),
+    ...(options.terms ? { terms: options.terms } : {}),
     now,
   });
   mcpApp = createMcpApp(brain.gateway, mcpRuns);

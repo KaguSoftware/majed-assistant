@@ -1,0 +1,14 @@
+{
+  "terms": [
+    {
+      "term": "Kagu OS",
+      "means": "The Kagu team's internal app, where client projects, tasks, milestones and payments are managed and where this assistant's panel lives. When Majed says the Kagu app or the company app, he means this",
+      "heardAs": ["cargo OS", "Google OS", "kago OS", "kaguos"],
+      "repo": "kagu-os"
+    },
+    {
+      "term": "KAGU",
+      "means": "Majed's company, Kagu Software (formerly Kagu Web Studio). Speech-to-text often writes it as \"cargo\" or \"Google\": when he says \"my company cargo\", he means KAGU"
+    }
+  ]
+}

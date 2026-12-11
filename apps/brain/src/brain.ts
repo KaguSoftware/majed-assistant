@@ -28,6 +28,7 @@ import { OllamaError, type OllamaClient } from "./ollama.js";
 import { hasNoThinking, MAX_TOOL_CALLS, ollamaTools, runQwenTurn } from "./qwen-loop.js";
 import { buildTurnContext } from "./context-packet.js";
 import type { Person, PeopleSource } from "./people.js";
+import { fixHeardTerms, type Term } from "./terms.js";
 import { needsReasoning, route, shouldThink } from "./router.js";
 import { recordSpoken, type SpokenResult } from "./spoken.js";
 import { asksWhatsNew } from "./time-words.js";
@@ -138,6 +139,8 @@ export interface BrainDeps {
   memoryCheck?: (model: string) => Promise<MemoryVerdict>;
   /** The people directory for the context packet. Without it nobody is looked up. */
   people?: PeopleSource;
+  /** Words speech mishears ("cargo OS" for Kagu OS), fixed in what the model is sent. The system prompt already has them. */
+  terms?: readonly Term[];
   now?: () => Date;
 }
 
@@ -241,7 +244,9 @@ export class Brain {
     const { store, cloud } = this.deps;
     const started = Date.now();
     const createdAt = this.now().toISOString();
-    const routed = route(request.message);
+    const heard = route(request.message);
+    // "cargo OS" from speech is Kagu OS (11 Dec). Only what the model gets; the stored request stays as written.
+    const routed = { ...heard, text: fixHeardTerms(heard.text, this.deps.terms ?? []) };
     const turnId = randomUUID();
     // What was streamed so far, kept as the answer if the caller goes away mid-answer.
     // A tool call or draft between model rounds starts a new paragraph, so the rounds' text does not run together.
