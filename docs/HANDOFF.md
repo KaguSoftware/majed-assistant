@@ -28,6 +28,11 @@ the window first (`fitToContext` in `qwen-loop.ts`): the longest tool results ar
 earlier turns; the question and system prompt are never cut. The prompt no longer has a one-word "drafted" to copy,
 and a bare "drafted" with no draft gets the spoken correction. If summaries come out thin, try `QWEN_NUM_CTX=32768`
 in `.env.local` (more memory for the KV cache; `pnpm run doctor` shows the need).
+Follow-up the same day (my call): long tool results are no longer cut blind. Each result over about 1,500 tokens is
+first cleaned up on its own, in a separate Qwen call with no tools: only clearly unnecessary parts go (markup, footers,
+signatures, quoted replies, tracking links, unrelated items), every fact and id stays. The cleaned result is still
+wrapped as outside data. The main answer is built from those, so the six morning sources fit together. Cutting
+(`fitToContext`) is now only the last safety net. This adds one short local call per long result.
 On the Mac: `git pull`, then restart the brain.
 
 ### WhatsApp "sent for approval" with an empty approvals tab (fixed 11 Dec)
