@@ -96,15 +96,40 @@ func appleConfidenceProblem(_ text: String?) -> String? {
     return "VOICE_APPLE_MIN_CONFIDENCE \"\(text)\" is not a number from 0.5 to 1; using \(defaultEnglishConfidence)"
 }
 
-/// The English recogniser's result when it can be trusted: en-US, a final result, at least 3 words, every word at
-/// least 0.5, and an average that is above zero (partial results report zero) and at or above the minimum.
-/// Otherwise nil, and you are asked to say it again.
+/// A long message is held to a looser bar. With every word at 0.5 or more, one mumbled word threw away a whole
+/// message: on 11 Dec a 24-second, 55-word question averaged 0.48 with one word at 0.03, and was asked again. The
+/// strict rule is for short phrases, where a misread of Turkish or Arabic ("sugar on yeah") hides in a few words.
+let longMessageWords = 12
+let longMessageConfidence: Float = 0.4
+/// At least this share of a long message's words must carry a score; an utterance Apple never scored counts as 0.
+let longMessageScoredShare: Float = 0.5
+
+/// The English recogniser's result when it can be trusted (`englishVerdict` says "used"). Otherwise nil, and you are
+/// asked to say it again.
 func trustedEnglish(_ candidates: [Heard], minimum: Float = defaultEnglishConfidence) -> Heard? {
-    candidates.first { heard in
-        heard.locale == "en-US" && heard.isFinal && heard.confidence > 0 && heard.confidence >= minimum
-            && !heard.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && heard.words.count >= minimumEnglishWords && (heard.words.min() ?? 0) >= minimumWordConfidence
+    candidates.first { englishVerdict($0, minimum: minimum) == "used" }
+}
+
+/// The English-only rule, with the reason when it says no. Every result: en-US, final, not empty, at least 3 words.
+/// Short (under 12 words): every word at least 0.5 and an average at or above the minimum. Long: at least half the
+/// words scored, and those average at least 0.4.
+func englishVerdict(_ heard: Heard, minimum: Float = defaultEnglishConfidence) -> String {
+    if heard.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "empty" }
+    if heard.locale != "en-US" { return "not en-US" }
+    if !heard.isFinal { return "not final" }
+    if heard.words.count < minimumEnglishWords { return "\(heard.words.count) words, needs \(minimumEnglishWords)" }
+    let scored = heard.words.filter { $0 > 0 }
+    if scored.isEmpty { return "every word scored 0" }
+    if heard.words.count >= longMessageWords {
+        let share = Float(scored.count) / Float(heard.words.count)
+        if share < longMessageScoredShare { return "long message: only \(Int(share * 100))% of words scored, needs \(Int(longMessageScoredShare * 100))%" }
+        let average = scored.reduce(0, +) / Float(scored.count)
+        if average < longMessageConfidence { return "long message: average \(rounded(average)), needs \(rounded(longMessageConfidence))" }
+        return "used"
     }
+    if let lowest = heard.words.min(), lowest < minimumWordConfidence { return "a word scored \(rounded(lowest)), needs \(rounded(minimumWordConfidence))" }
+    if heard.confidence < minimum { return "average \(rounded(heard.confidence)), needs \(rounded(minimum))" }
+    return "used"
 }
 
 /// Puts a long question back together. Apple's on-device recogniser treats each pause as the end of an utterance:
@@ -150,7 +175,10 @@ struct UtteranceJoiner {
             return only
         }
         let words = used.flatMap { $0.words }
-        let confidence = words.isEmpty || words.contains(0) ? 0 : words.reduce(0, +) / Float(words.count)
+        // The mean of the scored words. An unscored utterance keeps its zeros in `words`, so the short-message rule
+        // (every word at least 0.5) still refuses it, and a long message needs most of its words scored.
+        let scored = words.filter { $0 > 0 }
+        let confidence = scored.isEmpty ? 0 : scored.reduce(0, +) / Float(scored.count)
         return Heard(text: used.map { $0.text }.joined(separator: " "), confidence: confidence, locale: locale, isFinal: isFinal, words: words, parts: used.flatMap { $0.parts })
     }
 }
@@ -163,13 +191,7 @@ func recognitionVerdict(_ heard: Heard?, mode: AppleMode, minimum: Float = defau
     if mode == .all {
         return heard.confidence >= minimumConfidence ? "used" : "confidence \(rounded(heard.confidence)) below \(rounded(minimumConfidence))"
     }
-    if heard.locale != "en-US" { return "not en-US" }
-    if !heard.isFinal { return "not final" }
-    if heard.confidence <= 0 { return "every word scored 0" }
-    if heard.words.count < minimumEnglishWords { return "\(heard.words.count) words, needs \(minimumEnglishWords)" }
-    if let lowest = heard.words.min(), lowest < minimumWordConfidence { return "a word scored \(rounded(lowest)), needs \(rounded(minimumWordConfidence))" }
-    if heard.confidence < minimum { return "average \(rounded(heard.confidence)), needs \(rounded(minimum))" }
-    return "used"
+    return englishVerdict(heard, minimum: minimum)
 }
 
 /// One line about one result for the log: words, average and lowest confidence, final or not, and the verdict.

@@ -17,6 +17,9 @@ test clip now comes back whole (38 words, average 0.97). Also: a question that f
 "I didn't catch that" over the next press or switches the wake listener back on in the middle of it, and every
 press logs why its result was or was not used (counts, confidences, loudness and error codes only, never words):
 `log show --last 10m --predicate 'subsystem == "com.majed.assistant.push-to-talk"'`.
+Then a 24-second, 55-word question came through whole but was still asked again: one word scored 0.03 and the
+English rule wanted every word at 0.5. Messages of 12 words or more now pass with an average of 0.4 over the scored
+words (at least half scored); shorter ones keep the strict rule. Whisper stays off for the hotkey: too slow.
 
 ### Wake phrase stays "Hey bro" (11 Dec, my call)
 

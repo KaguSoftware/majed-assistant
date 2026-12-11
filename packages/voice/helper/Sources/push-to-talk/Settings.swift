@@ -755,6 +755,18 @@ func runSelfTest() -> Bool {
     _ = pausedAtEnd.add(said("what is on my calendar", 0.95, from: 0.2))
     let afterPause = pausedAtEnd.add(said("", 0, final: true))
     check("long question: an empty final result after a pause keeps the words said before it", afterPause.text == "what is on my calendar" && afterPause.isFinal && trustedEnglish([afterPause]) != nil)
+    func message(_ count: Int, _ confidence: Float, weakest: Float? = nil, unscored: Int = 0) -> Heard {
+        var words = Array(repeating: confidence, count: count)
+        if let weakest { words[0] = weakest }
+        for i in 0..<unscored { words[count - 1 - i] = 0 }
+        let scored = words.filter { $0 > 0 }
+        return Heard(text: Array(repeating: "word", count: count).joined(separator: " "), confidence: scored.isEmpty ? 0 : scored.reduce(0, +) / Float(scored.count), locale: "en-US", isFinal: true, words: words)
+    }
+    check("long message: 55 words averaging 0.48 with one word at 0.03 (11 Dec) is used, not asked again", trustedEnglish([message(55, 0.49, weakest: 0.03)]) != nil)
+    check("long message: an average under 0.4 is still asked again", recognitionVerdict(message(30, 0.35), mode: .english) == "long message: average 0.35, needs 0.40")
+    check("long message: mostly unscored words are asked again", recognitionVerdict(message(20, 0.9, unscored: 15), mode: .english).hasPrefix("long message: only 25%"))
+    check("long message: one unscored utterance in a long joined message does not throw the rest away", trustedEnglish([message(57, 0.8, unscored: 10)]) != nil)
+    check("short message: one weak word still asks again below 12 words", trustedEnglish([message(11, 0.95, weakest: 0.3)]) == nil && trustedEnglish([message(12, 0.95, weakest: 0.3)]) != nil)
     var unscoredMiddle = UtteranceJoiner()
     _ = unscoredMiddle.add(said("hello there friend", 0))
     let stillPartial = unscoredMiddle.add(said("hello there friend", 0))
