@@ -118,6 +118,14 @@ func chooseApple(_ candidates: [Heard], mode: AppleMode, minimum: Float = defaul
 /// The engine name in the timing report: which recogniser answered.
 func engineName(mode: AppleMode) -> String { mode == .english ? "apple_english" : "apple" }
 
+/// How long to wait, after the hotkey is let go, for the live recognisers' final results. A fixed two seconds was
+/// enough for a short phrase, but a question of two sentences (three recognisers side by side in `all` mode) often
+/// finished later, only partial results were in, and you were asked to say it again. Grows with the recording: two
+/// seconds plus 0.4 s per second spoken, at most eight. Whatever is still missing then comes from the whole recording.
+func liveWaitSeconds(recordSeconds: TimeInterval) -> TimeInterval {
+    min(8, 2 + max(0, recordSeconds) * 0.4)
+}
+
 /// Below this, the recogniser is guessing (wrong language, noise) and you are asked to say it again.
 let minimumConfidence: Float = 0.45
 

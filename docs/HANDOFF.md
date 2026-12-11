@@ -3,6 +3,18 @@
 The running notes between sessions: what changed last, what is waiting on me, and what was decided. Read this
 with the build order table in `docs/PLAN.md` at the start of a session. Newest entry first; keep each entry short.
 
+## 11 Dec 2026
+
+### Push-to-talk asked to "say it again" after two sentences (fixed, Swift written without a compiler)
+
+Cause: after the hotkey was let go, the helper waited a fixed 2 seconds for Apple's live recognisers (English,
+Arabic and Turkish side by side). Short phrases finished in time; two sentences did not, so only partial results
+(confidence 0) were in and nothing passed. The saved recording was never tried.
+Fix: the wait now grows with the recording (2 s + 0.4 s per second spoken, at most 8 s), and when the live result
+is still not usable the whole recording is recognised once on this Mac with the same rules before asking again.
+On the Mac: `packages/voice/helper/build.sh` (its `--self-test` is the first compile of this change), then quit
+Push to Talk from the menu bar and open it again.
+
 ## 10 Dec 2026
 
 ### Waiting on me, on the Mac (in this order)

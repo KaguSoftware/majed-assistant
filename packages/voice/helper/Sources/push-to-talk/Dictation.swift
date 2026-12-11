@@ -94,8 +94,9 @@ final class LiveDictation {
         return true
     }
 
-    /// Stops listening and waits (at most two seconds) for the recognisers to finish. Nil means nothing usable was heard.
-    func finish() async -> Heard? {
+    /// Stops listening and waits (at most `wait` seconds, see `liveWaitSeconds`) for the recognisers to finish.
+    /// Nil means nothing usable was heard in time; the caller then recognises the whole recording.
+    func finish(wait: TimeInterval) async -> Heard? {
         stopEngine()
         return await withCheckedContinuation { continuation in
             queue.async {
@@ -103,7 +104,7 @@ final class LiveDictation {
                 self.ending = true
                 self.resolveIfDone()
             }
-            queue.asyncAfter(deadline: .now() + 2) { self.resolve() }
+            queue.asyncAfter(deadline: .now() + wait) { self.resolve() }
         }
     }
 

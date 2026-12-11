@@ -581,7 +581,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             var recognitionSeconds: TimeInterval = 0
             if let live {
                 let began = ProcessInfo.processInfo.systemUptime
-                recognised = await live.finish()
+                recognised = await live.finish(wait: liveWaitSeconds(recordSeconds: length))
                 recognitionSeconds = ProcessInfo.processInfo.systemUptime - began
             }
             // A new press during the wait took over: this question is dropped, and its timer must not replace the new one.
@@ -620,6 +620,13 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             } else if let recognised {
                 spoken = recognised.text
                 log.add("apple", seconds: recognitionSeconds)
+            } else {
+                // The live recognisers had nothing usable in time (a longer question often finishes after the wait):
+                // recognise the whole recording once, on this Mac, with the same rules, before asking to say it again.
+                let began = uptime()
+                let results = await recogniseRecording(audio, mode: settings.appleMode, limit: 15)
+                log.add("apple", seconds: recognitionSeconds + uptime() - began)
+                spoken = chooseApple(results, mode: settings.appleMode, minimum: settings.appleMinConfidence)?.text
             }
             guard let transcript = spoken else {
                 didNotCatch()
