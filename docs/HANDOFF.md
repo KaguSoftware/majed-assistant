@@ -5,6 +5,19 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 11 Dec 2026
 
+### Open branches brought onto main, CI green again
+
+- `wip/kaguos-ground-truth`: the Kagu OS status ground truth (status-03 to -05) is on main as it was, still without
+  tests. It only runs when `evals/local/snapshot/kaguos.json` exists and is marked draft.
+- `lane/live-conversation` (PR #12): its live-talk handoff text in `packages/voice-live/README.md` is on main, now
+  pointing at the merged KaguOS PR #1. Its PLAN.md change (live conversation back to In progress) was not taken:
+  that button has since been merged, so the lane stays Done.
+- `assistant/fix-the-model-so-it-no-d00886` (PR #9): nothing to take; main already has /no_think, the think-tag
+  filter and both prompt lines, in a newer form.
+- CI had failed on main since the group send (b8b0278): the helper safety test banned `AXUIElementSetAttributeValue`,
+  which the group search needs. The ban now holds everywhere except `openGroup`, where the five allowed calls are
+  pinned (search text, focus, row select, message field). AppleScript and synthetic key presses stay banned everywhere.
+- Waiting on me: close PRs #9 and #12 and delete the three branches, if happy.
 ### WhatsApp "sent for approval" with an empty approvals tab (fixed 11 Dec)
 
 The model said it had sent the message for approval without having made a draft (no tool call, or the draft was
