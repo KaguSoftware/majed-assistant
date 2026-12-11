@@ -366,6 +366,21 @@ describe("qwen loop: long tool results", () => {
     expect(ollama.requests).toHaveLength(2);
   });
 
+  it("fit to context: returns when tool results are already cut to the floor and it is still over (brain froze on 11 Dec)", () => {
+    // A cut result is 600 characters plus the "[Cut here...]" note, longer than the 600 floor, so it was cut
+    // again forever and the whole brain stopped answering.
+    const messages: OllamaMessage[] = [
+      { role: "system", content: "S".repeat(30_000) },
+      { role: "user", content: "what's up with my projects?" },
+      { role: "tool", tool_name: "kaguos_projects", content: "P".repeat(5_000) },
+    ];
+    const started = Date.now();
+    fitToContext(messages, 8192, 0);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(messages[1]?.content).toBe("what's up with my projects?");
+    expect(messages[2]?.content.length).toBeLessThan(800);
+  });
+
   it("fit to context: cuts the longest tool results and never the question", () => {
     const messages: OllamaMessage[] = [
       { role: "system", content: "SYSTEM" },
