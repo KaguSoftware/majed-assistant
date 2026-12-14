@@ -182,7 +182,7 @@ func speechLanguage(_ text: String) -> String {
     return "en"
 }
 
-let defaultWakePhrase = "hey bro"
+let defaultWakePhrase = "hey habibi"
 
 /// The words of a phrase or transcript: lowercase, letters and digits only.
 func wakeWords(_ text: String) -> [String] {
@@ -195,7 +195,11 @@ func wakeWords(_ text: String) -> [String] {
 let wakeOpeners: [String] = ["hey", "hay", "hei", "heyy"]
 
 /// How the recognisers also write the name. "Hey bro" comes back as "Hey bruh" or "Hey brah" often enough to count.
-private let nameSpellings: [String: Set<String>] = ["bro": ["bro", "bruh", "brah"]]
+/// "Habibi" is an Arabic word, so the English recogniser spells it several ways.
+private let nameSpellings: [String: Set<String>] = [
+    "bro": ["bro", "bruh", "brah"],
+    "habibi": ["habibi", "habeebi", "habibie", "habibe", "habeeby", "habiby", "habibey", "habbibi"],
+]
 
 /// True when a transcript holds the wake phrase. For a phrase that starts with "hey", any of the usual mishearings of "hey" count,
 /// but the name must be there and must follow it directly: "my bro called" does not wake it.
@@ -230,6 +234,7 @@ func textAfterWakePhrase(_ text: String, phrase: String = defaultWakePhrase) -> 
     let arabicName: String?
     switch name {
     case "bro": latinName = "(?:bro|broh|bruh|brah)"; arabicName = "(?:برو|بروه|براه)"
+    case "habibi": latinName = "(?:h+a+b+(?:i|ee|e)+b+(?:i|y|ie|ey|e)+)"; arabicName = "(?:حبيبي|حبيبى|هبيبي)"
     case "kagu": latinName = "(?:kagu|[kcgq]h?a+[gkcq]+[aou]+h?)"; arabicName = "(?:كاجو|كاغو|كاقو|كاكو)"
     default: latinName = NSRegularExpression.escapedPattern(for: name); arabicName = nil
     }
@@ -425,7 +430,7 @@ struct Settings {
     var hud: Bool = true
     /** Listening for the wake phrase. Off unless VOICE_WAKE=on; the menu item switches it either way and is remembered. */
     var wake: Bool = false
-    /** What to say to wake it. VOICE_WAKE_PHRASE, default "hey bro". */
+    /** What to say to wake it. VOICE_WAKE_PHRASE, default "hey habibi". */
     var wakePhrase: String = defaultWakePhrase
     /** The tools a wake-started answer may use and still be spoken. VOICE_WAKE_TOOLS, default web search and web fetch. */
     var wakeTools: [String] = defaultWakeTools
@@ -596,11 +601,16 @@ func runSelfTest() -> Bool {
     check("wake: the phrase in the middle of other speech wakes it", heardWakePhrase("so anyway hey bro what time is it", phrase: "hey bro"))
     check("wake: the name without hey does not wake it", !heardWakePhrase("my bro called and said bro you there", phrase: "hey bro"))
     check("wake: similar sounding words do not wake it", !heardWakePhrase("hey brother how are you", phrase: "hey bro") && !heardWakePhrase("hey broccoli is on the list", phrase: "hey bro") && !heardWakePhrase("hey bra shop", phrase: "hey bro"))
+    check("wake: \"Hey Habibi\" wakes it, however the name is spelled", heardWakePhrase("Hey Habibi what time is it") && heardWakePhrase("hey habeebi", phrase: "hey habibi") && heardWakePhrase("Hay habiby what is on tomorrow", phrase: "hey habibi"))
+    check("wake: habibi without hey does not wake it", !heardWakePhrase("ya habibi come here", phrase: "hey habibi") && !heardWakePhrase("habibi you look great", phrase: "hey habibi"))
+    check("wake question: \"Hey Habibi\" is taken off the front in English and in Arabic letters", textAfterWakePhrase("Hey, Habibi. What time is it?", phrase: "hey habibi") == "What time is it?" && textAfterWakePhrase("Hey habeebi what time is it", phrase: "hey habibi") == "what time is it" && textAfterWakePhrase("هاي حبيبي، كم الساعة؟", phrase: "hey habibi") == "كم الساعة؟")
+    check("wake question: Arabic حبيبي on its own sends nothing", textAfterWakePhrase("حبيبي وينك", phrase: "hey habibi") == nil && textAfterWakePhrase("يا حبيبي", phrase: "hey habibi") == nil)
+    check("wake: the old \"hey bro\" phrase still works when set", heardWakePhrase("Hey bro what time is it", phrase: "hey bro"))
     check("wake: the old phrase still works when set", heardWakePhrase("Hey Kagu what time is it", phrase: "hey kagu") && !heardWakePhrase("I work at Kagu Software", phrase: "hey kagu"))
     check("wake: a custom phrase is matched word for word", heardWakePhrase("okay computer what's up", phrase: "computer") && !heardWakePhrase("okay commuter", phrase: "computer"))
     check("wake: VOICE_WAKE=off starts with it off and VOICE_WAKE_PHRASE changes the phrase", {
         let s = Settings.from(environment: ["VOICE_WAKE": "off", "VOICE_WAKE_PHRASE": "Hey, Jarvis!"], file: [:], envFile: nil)
-        return !s.wake && s.wakePhrase == "hey jarvis" && empty.wakePhrase == "hey bro"
+        return !s.wake && s.wakePhrase == "hey jarvis" && empty.wakePhrase == "hey habibi"
     }())
 
     check("wake question: the phrase is taken off the front of an English question", textAfterWakePhrase("Hey bro, what is on my calendar tomorrow?", phrase: "hey bro") == "what is on my calendar tomorrow?")

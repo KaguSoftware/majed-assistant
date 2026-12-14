@@ -3,6 +3,19 @@
 The running notes between sessions: what changed last, what is waiting on me, and what was decided. Read this
 with the build order table in `docs/PLAN.md` at the start of a session. Newest entry first; keep each entry short.
 
+## 14 Dec 2026
+
+### The assistant is now called Habibi; the wake phrase is "Hey Habibi" (branch `feat/habibi-name`)
+
+- Default wake phrase changed from "hey bro" to "hey habibi". Spellings the recognisers use (habeebi, habiby, habibie,
+  and حبيبي after هاي in Whisper's Arabic) all count. "Habibi" alone or "ya habibi" never wakes it.
+- The system prompt and the brain's fallback prompt now tell the assistant its name is Habibi.
+- Swift changed without a compiler (cloud session): the next `build.sh` is the first test. New checks are in
+  `Settings.swift` next to the old wake tests. TypeScript tests pass.
+
+Waiting on me: merge, then `packages/voice/helper/build.sh` and run its checks, restart the helper and the brain.
+If `.env.local` sets `VOICE_WAKE_PHRASE=hey bro`, remove that line, or the old phrase stays.
+
 ## 11 Dec 2026
 
 ### The Kagu OS code task never went out (fixed 11 Dec, branch `fix/kaguos-terms`)

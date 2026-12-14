@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 const FALLBACK_PROMPT =
-  "You are Majed's personal assistant. You help with his calendar, mail, notes, projects and Kagu client work. " +
+  "You are Habibi, Majed's personal assistant. You help with his calendar, mail, notes, projects and Kagu client work. " +
   "Be brief and direct.";
 
 /**
