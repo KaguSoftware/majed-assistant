@@ -105,7 +105,7 @@ export function isUnsureApprovalLine(answer: string | null): boolean {
 
 /** The line in the language of the approval words themselves: Arabic script, a Turkish approval or filler word, or English. */
 export function inApprovalLanguage(message: string, lines: { en: string; tr: string; ar: string }): string {
-  if (/[؀-ۿ]/u.test(message)) return lines.ar;
+  if (/[\u0600-\u06FF]/u.test(message)) return lines.ar;
   if (/(?:^|[\s,.!])(?:onay|gönder|evet|tamam)/iu.test(message)) return lines.tr;
   return lines.en;
 }
