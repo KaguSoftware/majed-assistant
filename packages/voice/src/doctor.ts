@@ -134,20 +134,27 @@ export function createDoctorChecks(config: VoiceConfig, run: Run, helperBinary: 
         const parsed = parseRecognisers(stdout);
         if (!parsed) return warn("on-device recognition was not checked: the Mac helper gave an unexpected answer, so it needs rebuilding", rebuild);
         const { states, mode, minConfidence } = parsed;
+        // The hotkey has one key per language, and a language without an on-device model turns off only its own key.
+        // VOICE_APPLE_MODE and the all-three rule now belong to the wake phrase alone.
+        const keyNames = { "en-US": "English", "ar-SA": "Arabic", "tr-TR": "Turkish" } as const;
+        const keysOn = RECOGNISER_LANGUAGES.filter((language) => states[language] === "ok").map((language) => keyNames[language]);
+        const keysOff = RECOGNISER_LANGUAGES.filter((language) => states[language] === "missing").map((language) => keyNames[language]);
+        const keys = `Hotkey keys on: ${keysOn.join(", ") || "none"}${keysOff.length > 0 ? `; off: ${keysOff.join(", ")}` : ""}.`;
+        const addLanguages = "System Settings > Keyboard > Dictation > Languages: add the missing languages and let them download";
         if (mode === "english") {
           if (states["en-US"] === "missing") {
-            return fail("English-only mode is on, but English has no on-device recognition, so no voice question on the Mac can be recognised", "System Settings > Keyboard > Dictation > Languages: add English and let it download");
+            return fail(`English-only mode is on, but English has no on-device recognition, so the English key and the wake phrase recognise nothing. ${keys}`, addLanguages);
           }
           return warn(
-            `English-only mode is on (minimum confidence ${minConfidence ?? "default"}): English is recognised on this Mac, and Arabic and Turkish spoken through the hotkey rely on the confidence check: a low-confidence result is not used and you are asked to say it again`,
-            "set VOICE_APPLE_MODE=all once Arabic and Turkish dictation are downloaded, or raise VOICE_APPLE_MIN_CONFIDENCE if they are misread as English",
+            `English-only mode is on for the wake phrase (minimum confidence ${minConfidence ?? "default"}): Arabic and Turkish after it rely on the confidence check, so a low-confidence result is not used and you are asked to say it again. ${keys}`,
+            `${addLanguages} (turns on those keys); set VOICE_APPLE_MODE=all for the wake phrase once all three are there, or raise VOICE_APPLE_MIN_CONFIDENCE if they are misread as English`,
           );
         }
         const missing = RECOGNISER_LANGUAGES.filter((language) => states[language] === "missing");
-        if (missing.length === 0) return ok("all-languages mode: English, Arabic and Turkish are recognised on this Mac");
+        if (missing.length === 0) return ok("English, Arabic and Turkish are recognised on this Mac: all three hotkey keys and the wake phrase work");
         return fail(
-          `no on-device recognition for ${missing.join(", ")}; no voice question on the Mac is recognised until all three languages are there (or VOICE_APPLE_MODE=english is set)`,
-          "System Settings > Keyboard > Dictation > Languages: add the missing languages and let them download",
+          `no on-device recognition for ${missing.join(", ")}. ${keys} The wake phrase recognises nothing until all three are there (or VOICE_APPLE_MODE=english is set)`,
+          addLanguages,
         );
       },
     },

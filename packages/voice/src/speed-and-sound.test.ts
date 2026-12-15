@@ -341,6 +341,27 @@ describe("doctor: on-device recognition", () => {
     expect(result.detail.length).toBeLessThanOrEqual(300);
     expect(result.fix).toContain("Keyboard > Dictation > Languages");
   });
+  it("doctor: a missing language turns off only its own hotkey key, and the wake phrase needs all three in all mode", async () => {
+    const result = await check("en-US ok\nar-SA missing\ntr-TR ok\nmode all\n");
+    expect(result.detail).toContain("Hotkey keys on: English, Turkish; off: Arabic");
+    expect(result.detail).toMatch(/wake phrase recognises nothing until all three/);
+    expect(result.detail).not.toMatch(/no voice question on the Mac is recognised/);
+    expect(result.detail.length).toBeLessThanOrEqual(300);
+  });
+  it("doctor: english mode names the wake phrase, not the hotkey, as what relies on the confidence check", async () => {
+    const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
+    expect(result.detail).toMatch(/for the wake phrase/);
+    expect(result.detail).toContain("Hotkey keys on: English; off: Arabic, Turkish");
+    expect(result.fix).toContain("VOICE_APPLE_MODE=all");
+    expect(result.fix).toContain("Keyboard > Dictation > Languages");
+  });
+  it("doctor: english mode with English missing still leaves a downloaded Arabic or Turkish key on", async () => {
+    const result = await check("en-US missing\nar-SA ok\ntr-TR missing\nmode english\n");
+    expect(result.detail).toContain("Hotkey keys on: Arabic; off: English, Turkish");
+  });
+  it("doctor: ok says all three hotkey keys and the wake phrase work", async () => {
+    expect((await check("en-US ok\nar-SA ok\ntr-TR ok\n")).detail).toMatch(/all three hotkey keys and the wake phrase/);
+  });
   it("doctor: english mode with English available warns that Arabic and Turkish rely on the confidence fallback", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
     expect(result.status).toBe("skip");
