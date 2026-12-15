@@ -5,6 +5,61 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 15 Dec 2026
 
+### The updater never ran: it called pnpm's own `update` (branch `fix/updater-command`)
+
+- The updater agent ran `pnpm --silent --filter brain update`. `update` is a built-in pnpm command, so pnpm updated the
+  brain's dependencies instead of running the package's `update` script. Seen in a scratch copy: the same command with
+  `--dry-run` answers "Unknown option: 'dry-run'" and prints pnpm's own update help.
+- What that did to the live clone: the uncommitted bump of hono (4.13.27), @hono/node-server (2.1.13) and tsx (4.23.16)
+  in `apps/brain/package.json` and `pnpm-lock.yaml`, which I never asked for, and a stuck process. The real updater has
+  never run, so `data/updater.log` has only warnings. With the tree dirty it would have skipped anyway.
+- Fixed: the plist now runs `pnpm --silent --filter brain run update`. I picked `run` over renaming the script because
+  it is a one-word change and nothing else calls the script. A new test reads every launchd plist and fails when a
+  pnpm built-in is called without `run`. No other agent has this problem. Also covered by tests: the updater skips a
+  tree with local changes, it only ever runs `pnpm install --frozen-lockfile` and `pnpm run autostart`, and every step
+  has a timeout.
+- Not checked on the Mac: the installed plist and the real launchd run.
+
+Waiting on me, in this order. Stop the broken agent and any stuck run:
+
+```sh
+launchctl bootout gui/$(id -u)/com.majed.assistant.updater
+pgrep -fl 'filter brain update'
+pkill -f 'filter brain update'
+```
+
+Look at what the bump changed:
+
+```sh
+cd ~/Developer/repos/majed-assistant && git status --short && git diff --stat
+```
+
+Keep the bump (hono, @hono/node-server, tsx):
+
+```sh
+cd ~/Developer/repos/majed-assistant && pnpm install --frozen-lockfile --offline && pnpm test && git add apps/brain/package.json pnpm-lock.yaml && git -c core.hooksPath=.githooks commit -m "chore: bump hono, @hono/node-server and tsx"
+```
+
+Or drop it:
+
+```sh
+cd ~/Developer/repos/majed-assistant && git restore apps/brain/package.json pnpm-lock.yaml && pnpm install --frozen-lockfile --offline
+```
+
+Then merge `fix/updater-command` into main, pull it into the live clone, and install the fixed plist:
+
+```sh
+cd ~/Developer/repos/majed-assistant && git pull && pnpm run autostart
+```
+
+See it working (a "skipped:" line or step lines; no more pnpm update output):
+
+```sh
+sleep 330; tail -n 20 ~/Developer/repos/majed-assistant/data/updater.log
+```
+
+If I kept the bump, it must be pushed to GitHub too, or the updater skips with "not on GitHub".
+
 ### Live talk has a mute button on the Mac (branch `assistant/live-talk-mute-button-886111`)
 
 - The live conversation panel has a Mute button. Muted, no audio reaches voice detection or Whisper, half-said words are
@@ -92,6 +147,7 @@ what the change needs: `pnpm install` for a new lockfile, `build.sh` for each Sw
 is reopened), and a restart of the brain and the live services. Never pulls with local changes, on another branch, or
 over local commits. A notification says when it updated or failed; details in `data/updater.log`.
 `pnpm --filter brain update --dry-run` shows what it would do.
+(15 Dec: wrong. That runs pnpm's own `update`, not the script, and it bumped dependencies. Use `pnpm --filter brain run update --dry-run`.)
 
 Push-to-talk heard nothing after the rebuild (11 Dec): the ad-hoc signature changed, and macOS silently refuses an
 app whose old microphone and speech entries no longer match. All three helpers now sign through `helpers/sign.sh`:
