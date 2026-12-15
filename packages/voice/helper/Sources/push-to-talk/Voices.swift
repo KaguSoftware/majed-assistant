@@ -118,7 +118,7 @@ func pickHotkeyHeard(live: Heard?, whole: Heard?) -> Heard? {
 }
 
 /// How sure the recogniser was of a question: carried to the one place the helper sends a question
-/// (`PushToTalk.answer`). Not sent to the brain yet; see `BrainApi.chat`.
+/// (`PushToTalk.answer`) and sent to the brain as the `recognition` field (`recognitionField`).
 struct QuestionCertainty: Equatable {
     var unsure: Bool
     /// The mean word confidence, 0 to 1.
@@ -153,9 +153,11 @@ struct QuestionCertainty: Equatable {
 /// The `recognition` field of the `/v1/chat` body: `{"unsure": Bool, "average": 0...1, "words": Int}`. The average is
 /// rounded to 3 decimals and kept between 0 and 1.
 func recognitionField(_ certainty: QuestionCertainty) -> [String: Any] {
+    // No number at all (NaN) is never sure: 0 and unsure.
+    let known = certainty.average.isFinite
     // A decimal, so the JSON says 0.812 and not 0.81200000000000006.
-    let average = NSDecimalNumber(string: String(format: "%.3f", Double(max(0, min(1, certainty.average)))), locale: Locale(identifier: "en_US_POSIX"))
-    return ["unsure": certainty.unsure, "average": average, "words": max(0, certainty.words)]
+    let average = NSDecimalNumber(string: String(format: "%.3f", known ? Double(max(0, min(1, certainty.average))) : 0), locale: Locale(identifier: "en_US_POSIX"))
+    return ["unsure": certainty.unsure || !known, "average": average, "words": max(0, certainty.words)]
 }
 
 /// The `/v1/chat` body. `recognition` is set for every hotkey, wake and corrected question; nil (`--ask`) leaves it
@@ -170,20 +172,30 @@ func chatBody(message: String, conversationId: String?, voice: String?, certaint
 
 // ── Spoken approval, as the brain matches it ────────────────────────────────
 // A copy of `isApprovalCommand` in apps/brain/src/voice-approval.ts (main, 15 Dec): the same words, lead words,
-// anchoring, punctuation, 60-character limit and case-insensitivity. It is kept in step BY HAND: when the brain's
+// anchoring, punctuation, 60-character limit and case-insensitivity. JavaScript's `\s` and `trim()` are not ICU's:
+// they include U+FEFF and leave out U+0085, so `jsSpace` spells JavaScript's set out. It is kept in step BY HAND: when the brain's
 // lists change, change these too (the self-checks hold the brain's own test table).
 
 /// Words that mean "send it" (the brain's YES).
 let approvalWords = #"(?:approved?|confirm(?:ed)?|go ahead|do it|send it|send|onaylıyorum|onayla|onaylandı|onaylı|gönder|موافق|ارسل|أرسل|ابعت|ابعث|ابعتها|ارسلها)"#
 /// Leading filler that may come before the approval word, never on its own (the brain's LEAD).
 let approvalLeadWords = #"(?:yes|yeah|yep|ok(?:ay)?|sure|please|bro|man|then|now|evet|tamam|ايوه|نعم|تمام|yalla|يلا)"#
+/// JavaScript's `\s`: tab, vertical tab, form feed, U+FEFF, every space separator, and the line terminators.
+private let jsSpace = #"\t\x{0B}\f\x{FEFF}\p{Zs}\n\r\x{2028}\x{2029}"#
+/// The same set for trimming, as JavaScript's `trim()`.
+private let jsTrimSet: CharacterSet = {
+    // Every space separator (Zs: space, no-break space, U+1680, U+2000 to U+200A, U+202F, U+205F, U+3000), plus these.
+    var set = CharacterSet(charactersIn: "\t\u{0B}\u{0C}\u{FEFF}\n\r\u{2028}\u{2029}")
+    for value: UInt32 in [0x20, 0xA0, 0x1680, 0x202F, 0x205F, 0x3000] + Array(0x2000...0x200A) { set.insert(Unicode.Scalar(value)!) }
+    return set
+}()
 private let approvalPattern = try! NSRegularExpression(
-    pattern: #"^(?:\#(approvalLeadWords)[\s,.!]+)*\#(approvalWords)(?:[\s,.!]+(?:\#(approvalWords)|\#(approvalLeadWords)|it|that|this|the message|now|please))*[\s.!]*$"#,
+    pattern: #"^(?:\#(approvalLeadWords)[\#(jsSpace),.!]+)*\#(approvalWords)(?:[\#(jsSpace),.!]+(?:\#(approvalWords)|\#(approvalLeadWords)|it|that|this|the message|now|please))*[\#(jsSpace).!]*$"#,
     options: [.caseInsensitive])
 
 /// True when the brain would take this text as a spoken approval.
 func looksLikeApproval(_ message: String) -> Bool {
-    let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = message.trimmingCharacters(in: jsTrimSet)
     // JavaScript's length counts UTF-16 units.
     guard !text.isEmpty, text.utf16.count <= 60 else { return false }
     return approvalPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
@@ -217,13 +229,47 @@ func heldApprovalLines(_ language: DictationLanguage, heard: String) -> (title: 
 /// A hotkey press or release while a recording runs.
 enum HotkeyEvent { case press, release }
 
-/// Whether a key event ends the running recording. Its own key's release always does. Any other language key's
-/// release, or any key pressed again, ends it once it has run for more than a second: a key-up can be lost (on `main`
-/// any release ended it), and a stuck recording would hold the microphone until the 115 s limit. Within the first
-/// second they are ignored, so brushing a second key while starting does not cut the question off.
-func hotkeyEventEndsRecording(_ event: HotkeyEvent, key: DictationLanguage, recording: DictationLanguage, heldFor: TimeInterval) -> Bool {
-    if event == .release && key == recording { return true }
-    return heldFor > 1
+/// What a key event does to the running recording.
+enum RecordingEventAction: Equatable {
+    case ignore
+    /// End it and ask the question.
+    case send
+    /// End it and throw it away: a question cut short by a second key must not go out.
+    case discard
+}
+
+/// The panel's line when another language key stopped a question.
+let stoppedByAnotherKey = "Stopped. Hold one key and ask again."
+
+/// Its own key's release always ends and sends it. Within the first second every other event is ignored, so brushing
+/// a second key while starting does not cut the question off. After that, a lost key-up ends and sends it (any
+/// release, as on `main`, or its own key pressed again), and a stuck recording cannot hold the microphone until the
+/// 115 s limit; another language key pressed mid-question stops it and sends nothing.
+func hotkeyEventAction(_ event: HotkeyEvent, key: DictationLanguage, recording: DictationLanguage, heldFor: TimeInterval) -> RecordingEventAction {
+    if event == .release && key == recording { return .send }
+    guard heldFor > 1 else { return .ignore }
+    if event == .press && key != recording { return .discard }
+    return .send
+}
+
+/// What a finished hotkey press does once its recognition is in.
+enum FinishedPress: Equatable {
+    /// Nothing at all: no panel, no speech, no menu change, nothing sent.
+    case nothing
+    case askAgain
+    case holdBack(String)
+    case send(String, unsure: Bool)
+}
+
+/// Only a press that is still the current one acts. A cancelled press, or one a newer press replaced (its slow
+/// whole-recording pass finished while the next question was being recorded), does nothing at all: a held-back
+/// notice spoken then would land on the new recording.
+func finishedPressAction(_ outcome: HotkeyOutcome, cancelled: Bool, superseded: Bool) -> FinishedPress {
+    if cancelled || superseded { return .nothing }
+    switch outcome {
+    case .askAgain: return .askAgain
+    case .use(let text, let unsure): return holdsBackApproval(outcome) ? .holdBack(text) : .send(text, unsure: unsure)
+    }
 }
 
 /// The panel's words when a language key has no recogniser on this Mac, or nil when it has one.

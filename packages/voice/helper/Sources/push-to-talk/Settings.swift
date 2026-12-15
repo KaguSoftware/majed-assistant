@@ -1204,9 +1204,10 @@ func runSelfTest() -> Bool {
     check("second try: the older engine's partial result runs the whole recording, which wins if it heard anything", needsWholeRecording(oldPartial, engine: .old) && pickHotkeyHeard(live: oldPartial, whole: whole) == whole)
     check("second try: the partial is used only when the whole recording comes back empty", pickHotkeyHeard(live: oldPartial, whole: nil) == oldPartial && pickHotkeyHeard(live: oldPartial, whole: testHeard(text: "", confidence: 0, locale: "ar-SA")) == oldPartial)
     check("second try: a final result, or the new engine's answer even unfinalised, needs no second try", !needsWholeRecording(whole, engine: .old) && !needsWholeRecording(testHeard(text: "Push it", confidence: 0.8, locale: "en-US", isFinal: false), engine: .new))
-    check("key-up guard: its own key's release always ends the recording", hotkeyEventEndsRecording(.release, key: .ar, recording: .ar, heldFor: 0.2) && hotkeyEventEndsRecording(.release, key: .en, recording: .en, heldFor: 30))
-    check("key-up guard: another key, or a press, within the first second is ignored", !hotkeyEventEndsRecording(.release, key: .tr, recording: .en, heldFor: 0.5) && !hotkeyEventEndsRecording(.press, key: .ar, recording: .en, heldFor: 0.9) && !hotkeyEventEndsRecording(.press, key: .en, recording: .en, heldFor: 1))
-    check("key-up guard: after a second any language key's release or press ends it (a lost key-up)", hotkeyEventEndsRecording(.release, key: .tr, recording: .en, heldFor: 1.5) && hotkeyEventEndsRecording(.press, key: .en, recording: .en, heldFor: 4) && hotkeyEventEndsRecording(.press, key: .ar, recording: .tr, heldFor: 2))
+    check("key-up guard: its own key's release always ends the recording and sends it", hotkeyEventAction(.release, key: .ar, recording: .ar, heldFor: 0.2) == .send && hotkeyEventAction(.release, key: .en, recording: .en, heldFor: 30) == .send)
+    check("key-up guard: another key, or a press, within the first second is ignored", hotkeyEventAction(.release, key: .tr, recording: .en, heldFor: 0.5) == .ignore && hotkeyEventAction(.press, key: .ar, recording: .en, heldFor: 0.9) == .ignore && hotkeyEventAction(.press, key: .en, recording: .en, heldFor: 1) == .ignore)
+    check("key-up guard: after a second a lost key-up (any release, or its own key pressed again) ends and sends it", hotkeyEventAction(.release, key: .tr, recording: .en, heldFor: 1.5) == .send && hotkeyEventAction(.press, key: .en, recording: .en, heldFor: 4) == .send)
+    check("key-up guard: another language key pressed mid-question stops it and sends nothing", hotkeyEventAction(.press, key: .ar, recording: .tr, heldFor: 2) == .discard && hotkeyEventAction(.press, key: .en, recording: .ar, heldFor: 30) == .discard && stoppedByAnotherKey == "Stopped. Hold one key and ask again.")
     check("missing language: the panel says so and how to fix it, or that it is downloading", {
         let added = missingLanguagePanel(.ar, engine: .missing, downloading: false, key: "⌃⌥A")
         let loading = missingLanguagePanel(.tr, engine: .missing, downloading: true, key: "⌃⌥T")
@@ -1228,11 +1229,24 @@ func runSelfTest() -> Bool {
     check("chat body: without a certainty (--ask) there is no recognition field, as on main", json(chatBody(message: "hi", conversationId: nil, voice: nil, certainty: nil)) == #"{"message":"hi"}"#)
     check("chat body: the average stays between 0 and 1", (recognitionField(QuestionCertainty(unsure: true, average: 1.7, words: -2))["average"] as? NSDecimalNumber) == 1 && (recognitionField(QuestionCertainty(unsure: true, average: 1.7, words: -2))["words"] as? Int) == 0)
 
+    check("chat body: a NaN average is sent as 0 and unsure, never as sure", {
+        let field = recognitionField(QuestionCertainty(unsure: false, average: .nan, words: 3))
+        return (field["average"] as? NSDecimalNumber) == 0 && (field["unsure"] as? Bool) == true && json(chatBody(message: "x", conversationId: nil, voice: nil, certainty: QuestionCertainty(unsure: false, average: .nan, words: 1))) == #"{"message":"x","recognition":{"average":0,"unsure":true,"words":1}}"#
+    }())
+
+    // ── A finished press acts only if it is still the current one ──
+
+    let sureAsk = HotkeyOutcome.use("what is on my calendar", unsure: false)
+    let unsureApproval = HotkeyOutcome.use("send it", unsure: true)
+    check("finished press: a current press sends, holds back an unsure approval, or asks again", finishedPressAction(sureAsk, cancelled: false, superseded: false) == .send("what is on my calendar", unsure: false) && finishedPressAction(unsureApproval, cancelled: false, superseded: false) == .holdBack("send it") && finishedPressAction(.askAgain, cancelled: false, superseded: false) == .askAgain)
+    check("finished press: a cancelled press does nothing at all, not even the held-back notice", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, cancelled: true, superseded: false) == .nothing })
+    check("finished press: a press a newer one replaced does nothing at all", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, cancelled: false, superseded: true) == .nothing })
+
     // The brain's own table (apps/brain/src/voice-approval.safety.test.ts), plus Majed's cases.
-    for text in ["approved", "Approved.", "approve", "yes send it", "send it", "go ahead", "okay approved", "send it bro", "onayla", "gönder", "evet gönder", "ارسل", "موافق", "  SEND IT!  ", "tamam onaylıyorum", "yalla ابعتها"] {
+    for text in ["approved", "Approved.", "approve", "yes send it", "send it", "go ahead", "okay approved", "send it bro", "onayla", "gönder", "evet gönder", "ارسل", "موافق", "  SEND IT!  ", "tamam onaylıyorum", "yalla ابعتها", "send\u{FEFF}it", "approved\u{FEFF}", "yes\u{FEFF}send it", "\u{FEFF}approved", "send\u{2028}it"] {
         check("approval match: \"\(text)\" is an approval, as the brain says", looksLikeApproval(text))
     }
-    for text in ["yes", "ok", "send it to Sara instead", "send a message to Ali", "approved, but change the time to 5", "what did I approve yesterday", "", "don't send it", "open a PR on Kagu OS", "please", String(repeating: "send it ", count: 8)] {
+    for text in ["yes", "ok", "send it to Sara instead", "send a message to Ali", "approved, but change the time to 5", "what did I approve yesterday", "", "don't send it", "open a PR on Kagu OS", "please", String(repeating: "send it ", count: 8), "send\u{0085}it"] {
         check("approval match: \"\(text)\" is not an approval, as the brain says", !looksLikeApproval(text))
     }
     check("held approval: an unsure \"send it\" (from a clipped \"don't send it\") is held back", holdsBackApproval(hotkeyOutcome(testHeard(text: "send it", confidence: 0.3, locale: "en-US"))))
