@@ -6,7 +6,7 @@ import { z } from "zod";
 /** Something that turns a WAV file into whisper's JSON result and stays loaded between calls. */
 export interface WhisperEngine {
   /** Language is a code like "en", or "auto". Throws if the engine is not usable, so the caller can fall back. */
-  infer(wavPath: string, language: string): Promise<{ language: string; text: string; durationMs: number }>;
+  infer(wavPath: string, language: string, prompt?: string): Promise<{ language: string; text: string; durationMs: number }>;
   close(): void;
 }
 
@@ -100,7 +100,7 @@ export function createWhisperServer(command: string, model: string, deps: Whispe
   }
 
   return {
-    async infer(wavPath, language) {
+    async infer(wavPath, language, prompt) {
       if (broken) throw new Error("whisper-server is not installed");
       if (failedAt && Date.now() - failedAt < 60_000) throw new Error("whisper-server failed to start a moment ago");
       ready ??= start().catch((error) => {
@@ -114,6 +114,8 @@ export function createWhisperServer(command: string, model: string, deps: Whispe
       form.set("response_format", "verbose_json");
       form.set("language", language);
       form.set("temperature", "0.0");
+      // A plain form field: never part of a command line or URL. Absent when there is no prompt, so the request is unchanged.
+      if (prompt) form.set("prompt", prompt);
       const signal = AbortSignal.timeout(inferenceMs);
       let body: unknown;
       try {
