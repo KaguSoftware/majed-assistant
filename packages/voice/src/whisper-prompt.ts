@@ -15,8 +15,10 @@ export interface WhisperPromptOptions {
  * An estimate of Whisper's token count with no tokenizer, not a bound. Lowercase ASCII letters and spaces cost 0.5,
  * every other ASCII character (uppercase, digits, punctuation) costs 1, and any other code point costs its UTF-8
  * byte count (the tokenizer is byte-level; Arabic, Turkish letters, emoji and CJK measured at 1.5 to 3 tokens per
- * code point). Measured against Whisper's tokenizer the worst case is about 1.45x the estimate, for lowercase
- * gibberish, and the 150 cap keeps that under the 223-token window. The ", " between terms and the prefix are
+ * code point). Measured against Whisper's tokenizer the worst case for realistic text is about 1.45x the estimate and the 150 cap keeps that
+ * under the 223-token window. The worst measured case overall is about 1.67x, for gibberish made of rare letters
+ * (230 real tokens at the 150 cap): not a realistic vocabulary, and on overflow Whisper keeps the end, where the
+ * most important terms sit. Realistic sets measured at most 130 real tokens at the cap. The ", " between terms and the prefix are
  * not included here: `whisperPrompt` adds them. The builder and `sanitizePrompt` both use this one estimator.
  */
 export function estimateTokens(text: string): number {
@@ -114,25 +116,28 @@ const normalise = (s: string) => s.normalize("NFC").toLowerCase().replace(/[^\p{
 
 /**
  * True when a transcript is Whisper repeating the prompt back (common on silence) rather than something said.
- * An echo is only (1) a transcript that starts with the word "glossary" and whose rest is made only of glossary
- * terms, or (2) two or more pieces that are all glossary terms and form a contiguous run of the prompt's term
- * list in the prompt's own order. A single term said alone, or terms in another order, is real speech.
- * Empty or punctuation-only text counts as no speech.
+ * Everything is compared after normalising (lowercase, all punctuation to spaces). With an optional leading
+ * "glossary" removed, the rest is an echo when it equals a contiguous run of the prompt's terms in the prompt's
+ * own order: 2 or more terms, or 1 or more when the "glossary" prefix was present; or when such a run is
+ * repeated back to back (the repetition loop). A single term said alone, the same term repeated, terms in
+ * another order and sentences are speech. Not caught, by choice: misspelled echoes and echoes with a tail such
+ * as "Thank you." Empty or punctuation-only text counts as no speech.
  */
 export function isPromptEcho(transcript: string, prompt: string): boolean {
   const heard = normalise(transcript);
   if (!heard) return true;
   const terms = prompt.replace(/^Glossary:\s*/i, "").replace(/\.\s*$/, "").split(",").map(normalise).filter(Boolean);
-  const known = new Set(terms);
-  const piecesOf = (text: string) => text.split(/[,;.:]+/).map(normalise).filter(Boolean);
-  if (/^\s*glossary\b/i.test(transcript)) {
-    const rest = transcript.replace(/^\s*glossary\b/i, "");
-    if (/^[\s:,;.\-]*$/.test(rest) || piecesOf(rest).every((piece) => known.has(piece))) return true;
-  }
-  const pieces = piecesOf(transcript);
-  if (pieces.length < 2 || !pieces.every((piece) => known.has(piece))) return false;
-  for (let i = 0; i + pieces.length <= terms.length; i++) {
-    if (pieces.every((piece, j) => terms[i + j] === piece)) return true;
+  const prefixed = /^\s*glossary\b/i.test(transcript);
+  const rest = prefixed ? normalise(transcript.replace(/^\s*glossary\b/i, "")) : heard;
+  if (!rest) return true;
+  const minRun = prefixed ? 1 : 2;
+  for (let i = 0; i < terms.length; i++) {
+    for (let j = i + minRun; j <= terms.length; j++) {
+      const run = terms.slice(i, j).join(" ");
+      if (rest === run) return true;
+      const copies = Math.round((rest.length + 1) / (run.length + 1));
+      if (copies >= 2 && rest === Array(copies).fill(run).join(" ")) return true;
+    }
   }
   return false;
 }

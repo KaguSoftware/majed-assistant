@@ -168,7 +168,7 @@ describe("whisper prompt: estimate, budget, cut order, cleaning", () => {
     expect(estimateTokens("🚀")).toBe(4);
     expect(estimateTokens("日本")).toBe(6);
   });
-  it("whisper prompt: Arabic terms at the largest budget: the estimate times the measured 1.65 stays under 223", () => {
+  it("whisper prompt: Arabic terms at the largest budget: code points x 1.65 and estimate x 1.45 both stay under 223", () => {
     const arabic = Array.from({ length: 100 }, (_, i) => `مرحبا${"ب".repeat(i % 7)}${i}`);
     const prompt = whisperPrompt(arabic, { budget: 10_000 }) as string;
     // Measured: Arabic ran at 1.65 tokens per code point at worst; the estimate charges 2 per code point.
@@ -204,6 +204,22 @@ describe("whisper prompt: estimate, budget, cut order, cleaning", () => {
     expect(whisperPrompt(["İzmir", "Izmir", "izmir"])).toBe("Glossary: Izmir, İzmir.");
   });
   const prompt3 = "Glossary: PR, GitHub, Kagu OS.";
+  const dotted = "Glossary: Node.js, feat: mute button for live talk, whisper.cpp, GitHub, Kagu OS.";
+  it("whisper prompt echo: a verbatim prompt with dotted or colon terms is an echo", () => {
+    expect(isPromptEcho(dotted, dotted)).toBe(true);
+    expect(isPromptEcho(dotted.replace("Glossary: ", ""), dotted)).toBe(true);
+    expect(isPromptEcho("Node.js, feat: mute button for live talk", dotted)).toBe(true);
+  });
+  it("whisper prompt echo: the no-punctuation and dash-separated forms are echoes", () => {
+    expect(isPromptEcho("Glossary PR GitHub Kagu OS", prompt3)).toBe(true);
+    expect(isPromptEcho("PR - GitHub - Kagu OS", prompt3)).toBe(true);
+  });
+  it("whisper prompt echo: the whole prompt repeated back to back is an echo", () => {
+    expect(isPromptEcho("PR, GitHub, Kagu OS. PR, GitHub, Kagu OS.", prompt3)).toBe(true);
+  });
+  it("whisper prompt echo: the same single term repeated, a prefixed non-term sentence and a real sentence are speech", () => {
+    for (const said of ["Kagu OS. Kagu OS.", "Open a PR on Kagu OS", "Glossary of terms for the meeting", "Kagu OS, GitHub, PR", "GitHub"]) expect(isPromptEcho(said, prompt3), said).toBe(false);
+  });
   it("whisper prompt echo: one term alone, or terms in reverse prompt order, are speech", () => {
     for (const said of ["GitHub.", "Kagu OS", "PR?", "Kagu OS, GitHub.", "PR, Kagu OS"]) expect(isPromptEcho(said, prompt3), said).toBe(false);
   });
@@ -242,8 +258,11 @@ describe("whisper prompt: one estimator for builder and sanitiser", () => {
     expect(estimateTokens("ABCD")).toBe(4);
     expect(estimateTokens("a1-2")).toBe(4);
   });
-  it("whisper prompt: the largest budget keeps lowercase gibberish and mixed-case ids under 223 at the measured 1.45x", () => {
-    const consonants = Array.from({ length: 40 }, (_, i) => "bcdfghjklmnpqrstvwxz".repeat(3).slice(i % 7, 60));
+  it("whisper prompt: estimate x 1.45 stays under 223 for lowercase gibberish and mixed-case ids at the largest budget (checks the estimate, not a tokenizer)", () => {
+    let seed = 12345;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+    const letters = "bcdfghjklmnpqrstvwxzqxjz";
+    const consonants = Array.from({ length: 40 }, () => Array.from({ length: 60 }, () => letters[next() % letters.length]).join(""));
     const mixed = Array.from({ length: 40 }, (_, i) => `aB3dE5gH7j${i}`);
     for (const terms of [consonants, mixed]) {
       const prompt = whisperPrompt(terms, { budget: 10_000 }) as string;
