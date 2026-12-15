@@ -72,6 +72,8 @@ async function readJsonAtMost(request: Request, limit: number): Promise<unknown>
 
 export interface VoiceEngines {
   transcribe: Transcriber;
+  /** The Whisper glossary for this clip, from the vocabulary file. Never throws; undefined means no prompt. */
+  glossary?: () => Promise<string | undefined>;
   speak: Synthesizer;
 }
 
@@ -104,7 +106,8 @@ export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: 
         const hint = hintParam === null ? undefined : LanguageSchema.safeParse(hintParam);
         if (hint && !hint.success) return json(422, "unsupported_language", "language must be en, ar or tr.");
         const timer = new StepTimer();
-        const transcript = await timer.time("total", () => engines.transcribe(audio, hint?.data, timer));
+        const glossary = await engines.glossary?.().catch(() => undefined);
+        const transcript = await timer.time("total", () => engines.transcribe(audio, hint?.data, timer, glossary));
         logTimings(log, "phone transcribe", timer.steps());
         return Response.json(TranscribeResponseSchema.parse(transcript));
       }),
