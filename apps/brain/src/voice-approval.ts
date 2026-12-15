@@ -13,9 +13,10 @@
  *   - the turn right before it, in the same conversation, made exactly one draft, still pending;
  *   - that draft is less than VOICE_APPROVAL_WINDOW_MS old;
  *   - the recogniser was sure of the words (see isUnsureRecognition). An unsure approval never approves and never
- *     reaches a model, on any route. If a draft really waits it says UNSURE_APPROVAL and the turn is skipped when
- *     the next approval looks for "the turn right before", so a clear retry finds the same draft; if not, it gives
- *     the same answer a clear approval would.
+ *     reaches a model, on any route. If a draft really waits it says UNSURE_APPROVAL and this brain run skips that
+ *     turn when the next approval looks for "the turn right before", so a clear retry finds the same draft; if not,
+ *     it gives the same answer a clear approval would. Only refusals made by this run are skipped, never a stored
+ *     answer that reads like one (a model can repeat the line word for word).
  * Anything else goes to the model as usual, which cannot approve.
  */
 
@@ -84,14 +85,24 @@ export const UNSURE_APPROVAL = {
   ar: "لست متأكدًا من أنني سمعت موافقتك. لم يُنفَّذ أي شيء، والمسودة ما زالت بانتظارك. قلها مرة أخرى بوضوح.",
 } as const;
 
-/** All three, to recognise a stored refusal after a restart. */
+/**
+ * A clear approval after a restart, when the turn before it reads like an unsure refusal from before the restart. The
+ * refusal is not trusted from its stored text (a model can repeat it), so nothing is approved; this only says why.
+ */
+export const RESTARTED_SINCE_REFUSAL = {
+  en: "I restarted since I asked you to repeat it, so I can't match this to the draft. Nothing was approved. It's still waiting in your approvals.",
+  tr: "Senden tekrar etmeni istedikten sonra yeniden başladım, bu yüzden bunu taslakla eşleştiremiyorum. Hiçbir şey onaylanmadı. Taslak onaylarında bekliyor.",
+  ar: "أُعيد تشغيلي بعد أن طلبت منك التكرار، لذلك لا أستطيع ربط هذا بالمسودة. لم يُنفَّذ أي شيء. المسودة ما زالت في قائمة الموافقات.",
+} as const;
+
+/** True when a stored answer is one of the three unsure lines. Used only to pick a truthful message, never to approve. */
 export function isUnsureApprovalLine(answer: string | null): boolean {
   return answer !== null && (Object.values(UNSURE_APPROVAL) as string[]).includes(answer);
 }
 
-/** The language of the approval words themselves: Arabic script, a Turkish approval or filler word, or English. */
-export function unsureApprovalLine(message: string): string {
-  if (/[؀-ۿ]/u.test(message)) return UNSURE_APPROVAL.ar;
-  if (/(?:^|[\s,.!])(?:onay|gönder|evet|tamam)/iu.test(message)) return UNSURE_APPROVAL.tr;
-  return UNSURE_APPROVAL.en;
+/** The line in the language of the approval words themselves: Arabic script, a Turkish approval or filler word, or English. */
+export function inApprovalLanguage(message: string, lines: { en: string; tr: string; ar: string }): string {
+  if (/[؀-ۿ]/u.test(message)) return lines.ar;
+  if (/(?:^|[\s,.!])(?:onay|gönder|evet|tamam)/iu.test(message)) return lines.tr;
+  return lines.en;
 }

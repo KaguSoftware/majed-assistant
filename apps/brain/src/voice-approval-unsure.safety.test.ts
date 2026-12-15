@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { testBrain, type ScriptedReply } from "./testing/fakes.js";
-import { NOTHING_TO_APPROVE, UNSURE_APPROVAL, UNSURE_AVERAGE } from "./voice-approval.js";
+import { NOTHING_TO_APPROVE, RESTARTED_SINCE_REFUSAL, UNSURE_APPROVAL, UNSURE_AVERAGE } from "./voice-approval.js";
 
 /** The turn that makes one pending draft: a mail to Ali. Two model calls. */
 const draftReply: ScriptedReply[] = [
@@ -314,26 +314,92 @@ describe("voice approval: unsure, whatever the route, at any time", () => {
     expect(await pending(t)).toHaveLength(1);
   });
 
-  it("voice approval: after a brain restart, a clear approval still finds the draft an unsure refusal left waiting", async () => {
-    const t = testBrain({ ollama: [...draftReply] });
+  it("voice approval: after a brain restart, a clear approval says it cannot match the refusal and approves nothing", async () => {
+    const c = clock();
+    const t = testBrain({ ollama: [...draftReply], now: c.now });
     const first = await t.chat("tell Ali I'm on my way", { voice: "continue" });
     await t.chat("send it", { voice: "continue", recognition: UNSURE });
-    const restarted = testBrain({ store: t.store });
+    c.advance(1_000);
+    const restarted = testBrain({ store: t.store, now: c.now });
     const turn = await restarted.chat("approved", { voice: "continue", recognition: SURE });
     expect(turn.finished?.conversationId).toBe(first.finished?.conversationId);
-    expect(turn.finished?.answer).toBe("Done: Mail to ali@example.com.");
-    expect(restarted.sent).toEqual([{ to: "ali@example.com", text: "on my way" }]);
+    expect(turn.finished?.answer).toBe(RESTARTED_SINCE_REFUSAL.en);
+    expect(restarted.sent).toEqual([]);
+    expect(await pending(restarted)).toHaveLength(1);
   });
 
-  it("safety: after a restart, a typed 'approved' answered by the model is not skipped as a refusal", async () => {
-    const t = testBrain({ ollama: [...draftReply, { content: "Okay." }] });
+  it("voice approval: after a restart with the draft no longer pending, a clear approval says nothing is waiting", async () => {
+    const c = clock();
+    const t = testBrain({ ollama: [...draftReply], now: c.now });
     const first = await t.chat("tell Ali I'm on my way", { voice: "continue" });
-    const conversationId = first.finished!.conversationId;
-    await t.chat("approved", { conversationId });
-    const restarted = testBrain({ store: t.store });
+    await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    expect((await t.call("POST", `/v1/drafts/${first.drafts[0]!.id}/cancel`, {})).status).toBe(200);
+    c.advance(1_000);
+    const restarted = testBrain({ store: t.store, now: c.now });
     const turn = await restarted.chat("approved", { voice: "continue", recognition: SURE });
     expect(turn.finished?.answer).toBe(NOTHING_TO_APPROVE);
     expect(restarted.sent).toEqual([]);
+  });
+
+  it("voice approval: with no restart, a clear 'approved' straight after an unsure refusal still approves", async () => {
+    const t = testBrain({ ollama: [...draftReply] });
+    const first = await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    const turn = await t.chat("approved", { voice: "continue" });
+    expect(turn.finished?.answer).toBe("Done: Mail to ali@example.com.");
+    expect((await t.call("GET", `/v1/drafts/${first.drafts[0]!.id}`)).json.draft.status).toBe("executed");
+  });
+});
+
+describe("safety: a model repeating the unsure line never opens a path to the draft", () => {
+  it("safety: a typed 'onayla' the model answers with the Turkish unsure line is not skipped, so the next clear approval approves nothing", async () => {
+    const t = testBrain({ ollama: [...draftReply, { content: UNSURE_APPROVAL.tr }] });
+    const first = await t.chat("Ali'ye yoldayım de", { voice: "continue" });
+    const conversationId = first.finished!.conversationId;
+    expect((await t.chat("evet onayla", { voice: "continue", recognition: UNSURE })).finished?.answer).toBe(UNSURE_APPROVAL.tr);
+    const typed = await t.chat("onayla", { conversationId });
+    expect(typed.finished?.answer).toBe(UNSURE_APPROVAL.tr);
+    const turn = await t.chat("onayla", { voice: "continue", recognition: SURE });
+    expect(turn.finished?.conversationId).toBe(conversationId);
+    // No restart happened, so main's line, not the restart line.
+    expect(turn.finished?.answer).toBe(NOTHING_TO_APPROVE);
+    expect(t.sent).toEqual([]);
+    expect(await pending(t)).toHaveLength(1);
+  });
+
+  it("safety: a typed 'approved' the model answers with the English unsure line, with draft news present, is not skipped", async () => {
+    const t = testBrain({
+      ollama: [
+        { toolCalls: [{ name: "dummy_add_note", arguments: { text: "milk" } }] },
+        { content: "Say approved to add it." },
+        ...draftReply,
+        { content: UNSURE_APPROVAL.en },
+      ],
+    });
+    const note = await t.chat("note milk", { voice: "continue" });
+    const conversationId = note.finished!.conversationId;
+    const mail = await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    expect((await t.chat("send it", { voice: "continue", recognition: UNSURE })).finished?.answer).toBe(UNSURE_APPROVAL.en);
+    // A decided draft since the last turn: the next model turn gets the news note, which turns off the claim correction.
+    expect((await t.call("POST", `/v1/drafts/${note.drafts[0]!.id}/cancel`, {})).status).toBe(200);
+    const typed = await t.chat("approved", { conversationId });
+    expect(JSON.stringify(t.ollama.requests.at(-1)?.messages.at(-1))).toContain("was cancelled by Majed");
+    expect(typed.finished?.answer).toBe(UNSURE_APPROVAL.en);
+    await t.chat("approved", { voice: "continue", recognition: SURE });
+    expect(t.sent).toEqual([]);
+    expect((await t.call("GET", `/v1/drafts/${mail.drafts[0]!.id}`)).json.draft.status).toBe("pending");
+  });
+
+  it("safety: a clear voice 'ask Claude, approved' that Claude answers with the English unsure line is not skipped", async () => {
+    const t = testBrain({ ollama: [...draftReply], claude: [{ answer: UNSURE_APPROVAL.en }] });
+    await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    expect((await t.chat("send it", { voice: "continue", recognition: UNSURE })).finished?.answer).toBe(UNSURE_APPROVAL.en);
+    const viaClaude = await t.chat("ask Claude, approved", { voice: "continue", recognition: SURE });
+    expect(t.claude.runs).toHaveLength(1);
+    expect(viaClaude.finished?.answer).toBe(UNSURE_APPROVAL.en);
+    await t.chat("approved", { voice: "continue", recognition: SURE });
+    expect(t.sent).toEqual([]);
+    expect(await pending(t)).toHaveLength(1);
   });
 });
 
