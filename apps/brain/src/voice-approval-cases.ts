@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { isApprovalCommand } from "./voice-approval.js";
+import { APPROVAL_LEAD, APPROVAL_TAIL, APPROVAL_YES, isApprovalCommand } from "./voice-approval.js";
 
 /**
  * The approval matcher's behaviour as a fixture both sides check. The brain's `isApprovalCommand` decides every case
@@ -22,16 +22,75 @@ export const ApprovalCasesSchema = z
   .strict();
 export type ApprovalCases = z.infer<typeof ApprovalCasesSchema>;
 
-/** The approval words written out, with their optional endings (approve/approved, confirm/confirmed). */
-const YES = ["approved", "approve", "confirm", "confirmed", "go ahead", "do it", "send it", "send", "onaylıyorum", "onayla", "onaylandı", "onaylı", "gönder", "موافق", "ارسل", "أرسل", "ابعت", "ابعث", "ابعتها", "ارسلها"];
-/** The lead words written out (ok/okay). */
-const LEAD = ["yes", "yeah", "yep", "ok", "okay", "sure", "please", "bro", "man", "then", "now", "evet", "tamam", "ايوه", "نعم", "تمام", "yalla", "يلا"];
-/** What may follow the approval word. */
-const TAILS = ["it", "that", "this", "the message", "now", "please", "bro", "send it", "approved", "tamam", "يلا"];
-/** Separators: the matcher's own, JavaScript's other whitespace (U+FEFF, U+2028, U+3000, no-break space) and ones it refuses. */
-const SEPARATORS = [" ", ", ", ". ", "! ", "  ", "\t", "\n", " ", "﻿", " ", "　", " ", "\u0085", "​", "; ", " - ", "،", "?", "_", ""];
-const ENDINGS = ["", ".", "!", "!!", " .", "...", "?", "؟", ",", "﻿", "  "];
-const PADDING = ["", " ", "\t", "﻿", " ", " ", "\u0085", "​", "\n\n"];
+/**
+ * Every string a `(?:a|b|c)` group of the brain's pattern matches, in order: plain letters and spaces, `x?` and
+ * `(?:...)` (optional or not). Anything else (a character class, `+`, `*`, an escape, `.`) throws, so a new kind of
+ * pattern forces this generator to be updated rather than silently missing cases.
+ */
+export function expandAlternatives(group: string): string[] {
+  if (!group.startsWith("(?:") || !group.endsWith(")")) throw new Error(`not a (?:...) group: ${group}`);
+  let at = 3;
+  const parseAlternation = (): string[] => {
+    const out: string[] = [];
+    let current: string[] = [""];
+    while (at < group.length) {
+      const char = group[at]!;
+      if (char === "|") {
+        out.push(...current);
+        current = [""];
+        at += 1;
+        continue;
+      }
+      if (char === ")") {
+        out.push(...current);
+        return out;
+      }
+      let piece: string[];
+      if (group.startsWith("(?:", at)) {
+        at += 3;
+        piece = parseAlternation();
+        if (group[at] !== ")") throw new Error(`unclosed group in ${group}`);
+        at += 1;
+      } else if ("\\[]+*.^$(){}".includes(char)) {
+        throw new Error(`the approval words use "${char}", which the case generator does not expand: ${group}`);
+      } else {
+        piece = [char];
+        at += 1;
+      }
+      if (group[at] === "?") {
+        piece = ["", ...piece];
+        at += 1;
+      }
+      const pieces = piece;
+      current = current.flatMap((head) => pieces.map((tail) => head + tail));
+    }
+    throw new Error(`unclosed group in ${group}`);
+  };
+  const words = parseAlternation();
+  if (at !== group.length - 1) throw new Error(`text after the group in ${group}`);
+  return words;
+}
+
+/** The brain's three word lists, as its pattern holds them. */
+export interface ApprovalSources {
+  yes: string;
+  lead: string;
+  tail: string;
+}
+const BRAIN_SOURCES: ApprovalSources = { yes: APPROVAL_YES, lead: APPROVAL_LEAD, tail: APPROVAL_TAIL };
+
+/**
+ * Separators: the matcher's own; every kind of whitespace JavaScript's `\s` covers (tab, LF, VT, FF, CR, U+00A0,
+ * U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF); and ones it refuses (U+0085, U+200B,
+ * punctuation it does not allow).
+ */
+const SEPARATORS = [
+  " ", ", ", ". ", "! ", "  ", "\t", "\n", "\u000B", "\u000C", "\r", "\u00A0", "\uFEFF", "\u2028", "\u2029", "\u1680", "\u202F", "\u205F",
+  "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200A", "\u3000",
+  "\u0085", "\u200B", "; ", " - ", "،", "?", "_", "",
+];
+const ENDINGS = ["", ".", "!", "!!", " .", "...", "?", "؟", ",", "\uFEFF", " \u2028"];
+const PADDING = ["", " ", "\t", "\uFEFF", "\u00A0", "\u2028", "\u0085", "\u200B", "\n\n", "\u000B", "\r", "\u2029", "\u3000"];
 /** Things that look close and must be decided the same way. */
 const NEAR_MISSES = [
   "sends it", "sent", "approves", "approvedd", "aprove", "send it to Sara", "send it to Sara instead", "dont send it", "don't send it",
@@ -50,7 +109,7 @@ function casings(text: string): string[] {
 /** Arabic written other ways: hamza forms, a tatweel, a short-vowel mark. */
 function arabicForms(text: string): string[] {
   if (!/\p{Script=Arabic}/u.test(text)) return [];
-  return [text.replace(/ا/g, "أ"), text.replace(/أ/g, "إ"), text.replace(/أ/g, "ا"), text.replace(/(\p{Script=Arabic})/u, "$1ـ"), text.replace(/(\p{Script=Arabic})/u, "$1َ")];
+  return [text.replace(/ا/g, "أ"), text.replace(/أ/g, "إ"), text.replace(/أ/g, "ا"), text.replace(/(\p{Script=Arabic})/u, "$1\u0640"), text.replace(/(\p{Script=Arabic})/u, "$1\u064E")];
 }
 /** Precomposed and decomposed forms of the same text. */
 function normalForms(text: string): string[] {
@@ -74,8 +133,12 @@ function aroundTheLimit(): string[] {
   return out;
 }
 
-/** Every input, in a fixed order, without repeats. */
-export function approvalCaseInputs(): string[] {
+/** Every input, in a fixed order, without repeats. The words come from the brain's own pattern. */
+export function approvalCaseInputs(sources: ApprovalSources = BRAIN_SOURCES): string[] {
+  const YES = expandAlternatives(sources.yes);
+  const LEAD = expandAlternatives(sources.lead);
+  // The tail words, plus approval and lead words, which may also follow the approval word.
+  const TAILS = [...expandAlternatives(sources.tail), "bro", "send it", "approved", "tamam", "\u064A\u0644\u0627"];
   const inputs: string[] = [];
   const add = (text: string) => inputs.push(text);
   for (const yes of YES) {
@@ -96,6 +159,10 @@ export function approvalCaseInputs(): string[] {
   for (const lead of LEAD) {
     add(lead);
     for (const variant of casings(lead)) add(`${variant} send it`);
+  }
+  for (const tail of TAILS) {
+    add(tail);
+    for (const variant of casings(tail)) add(`send it ${variant}`);
   }
   for (const miss of NEAR_MISSES) {
     for (const variant of [...casings(miss), ...normalForms(miss), ...arabicForms(miss)]) add(variant);

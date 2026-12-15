@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { APPROVAL_LEAD, APPROVAL_YES } from "./voice-approval.js";
+import { APPROVAL_LEAD, APPROVAL_TAIL, APPROVAL_YES } from "./voice-approval.js";
 
 const SWIFT_FILE = fileURLToPath(new URL("../../../packages/voice/helper/Sources/push-to-talk/Voices.swift", import.meta.url));
 
@@ -44,6 +44,13 @@ describe("voice approval: the Swift helper's approval words match the brain's", 
   it("voice approval: the helper's approvalLeadWords hold the same words as APPROVAL_LEAD", () => {
     const swift = alternatives(swiftLiteral(source, "approvalLeadWords"));
     const brain = alternatives(APPROVAL_LEAD);
+    expect([...swift].filter((word) => !brain.has(word))).toEqual([]);
+    expect([...brain].filter((word) => !swift.has(word))).toEqual([]);
+  });
+
+  it("voice approval: the helper's approvalTailWords hold the same words as APPROVAL_TAIL", () => {
+    const swift = alternatives(swiftLiteral(source, "approvalTailWords"));
+    const brain = alternatives(APPROVAL_TAIL);
     expect([...swift].filter((word) => !brain.has(word))).toEqual([]);
     expect([...brain].filter((word) => !swift.has(word))).toEqual([]);
   });

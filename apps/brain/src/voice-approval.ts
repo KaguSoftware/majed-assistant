@@ -27,11 +27,14 @@ export const VOICE_APPROVAL_WINDOW_MS = 5 * 60_000;
 export const APPROVAL_YES = String.raw`(?:approved?|confirm(?:ed)?|go ahead|do it|send it|send|onaylıyorum|onayla|onaylandı|onaylı|gönder|موافق|ارسل|أرسل|ابعت|ابعث|ابعتها|ارسلها)`;
 /** Leading filler that may come before the approval word, never on its own. */
 export const APPROVAL_LEAD = String.raw`(?:yes|yeah|yep|ok(?:ay)?|sure|please|bro|man|then|now|evet|tamam|ايوه|نعم|تمام|yalla|يلا)`;
-/** One or two approval words, with filler, "please", "bro" and punctuation around them. */
-const APPROVAL = new RegExp(
-  String.raw`^(?:${APPROVAL_LEAD}[\s,.!]+)*${APPROVAL_YES}(?:[\s,.!]+(?:${APPROVAL_YES}|${APPROVAL_LEAD}|it|that|this|the message|now|please))*[\s.!]*$`,
-  "iu",
-);
+/** Words that may follow the approval word, besides another approval or lead word. */
+export const APPROVAL_TAIL = String.raw`(?:it|that|this|the message|now|please)`;
+/**
+ * One or two approval words, with filler, "please", "bro" and punctuation around them. The tail words go in without
+ * their own group, so the pattern is exactly what it was before APPROVAL_TAIL was named (a test pins it).
+ */
+export const APPROVAL_SOURCE = String.raw`^(?:${APPROVAL_LEAD}[\s,.!]+)*${APPROVAL_YES}(?:[\s,.!]+(?:${APPROVAL_YES}|${APPROVAL_LEAD}|${APPROVAL_TAIL.slice(3, -1)}))*[\s.!]*$`;
+const APPROVAL = new RegExp(APPROVAL_SOURCE, "iu");
 
 export function isApprovalCommand(message: string): boolean {
   const text = message.trim();

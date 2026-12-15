@@ -188,6 +188,9 @@ func chatBody(message: String, conversationId: String?, voice: String?, certaint
 let approvalWords = #"(?:approved?|confirm(?:ed)?|go ahead|do it|send it|send|onaylıyorum|onayla|onaylandı|onaylı|gönder|موافق|ارسل|أرسل|ابعت|ابعث|ابعتها|ارسلها)"#
 /// Leading filler that may come before the approval word, never on its own (the brain's LEAD).
 let approvalLeadWords = #"(?:yes|yeah|yep|ok(?:ay)?|sure|please|bro|man|then|now|evet|tamam|ايوه|نعم|تمام|yalla|يلا)"#
+/// Words that may follow the approval word, besides another approval or lead word (the brain's APPROVAL_TAIL). As a
+/// group of its own inside the alternation it matches exactly what the inline words did.
+let approvalTailWords = #"(?:it|that|this|the message|now|please)"#
 /// JavaScript's `\s`: tab, vertical tab, form feed, U+FEFF, every space separator, and the line terminators.
 private let jsSpace = #"\t\x{0B}\f\x{FEFF}\p{Zs}\n\r\x{2028}\x{2029}"#
 /// The same set for trimming, as JavaScript's `trim()`.
@@ -198,7 +201,7 @@ private let jsTrimSet: CharacterSet = {
     return set
 }()
 private let approvalPattern = try! NSRegularExpression(
-    pattern: #"^(?:\#(approvalLeadWords)[\#(jsSpace),.!]+)*\#(approvalWords)(?:[\#(jsSpace),.!]+(?:\#(approvalWords)|\#(approvalLeadWords)|it|that|this|the message|now|please))*[\#(jsSpace).!]*$"#,
+    pattern: #"^(?:\#(approvalLeadWords)[\#(jsSpace),.!]+)*\#(approvalWords)(?:[\#(jsSpace),.!]+(?:\#(approvalWords)|\#(approvalLeadWords)|\#(approvalTailWords)))*[\#(jsSpace).!]*$"#,
     options: [.caseInsensitive])
 
 /// True when the brain would take this text as a spoken approval.
