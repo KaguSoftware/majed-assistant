@@ -13,6 +13,7 @@ import * as silero from "@livekit/agents-plugin-silero";
 import { BrainLLM, BrainSTT, SayTTS, createSpokenReporter, loadLiveVoices, type LiveVoices } from "./adapters.js";
 import { createBrainClient } from "./brain.js";
 import { loadLiveConfig, loadLiveConfigWithKeys } from "./config.js";
+import { MutableVAD, createMicMute, followMicMute } from "./mic-mute.js";
 
 /** Turn-taking settings, kept in one place so tests can check them. */
 export const SESSION_OPTIONS = {
@@ -53,8 +54,9 @@ export default defineAgent({
     const config = loadLiveConfig(process.env);
     const brain = createBrainClient(config.brainUrl, config.brainToken);
     const model = new BrainLLM(brain);
+    const vad = new MutableVAD(ctx.proc.userData.vad as silero.VAD);
     const session = new voice.AgentSession({
-      vad: ctx.proc.userData.vad as silero.VAD,
+      vad,
       stt: new BrainSTT(brain),
       llm: model,
       tts: new SayTTS(systemRun, ctx.proc.userData.voices as LiveVoices),
@@ -64,6 +66,7 @@ export default defineAgent({
     const reportSpoken = createSpokenReporter(model, brain, (line) => console.warn(line));
     session.on(voice.AgentSessionEventTypes.ConversationItemAdded, (event) => void reportSpoken(event.item));
     await session.start({ agent: new voice.Agent({ instructions: "" }), room: ctx.room });
+    followMicMute(ctx.room, createMicMute(session, vad));
     await ctx.connect();
   },
 });

@@ -3,6 +3,19 @@
 The running notes between sessions: what changed last, what is waiting on me, and what was decided. Read this
 with the build order table in `docs/PLAN.md` at the start of a session. Newest entry first; keep each entry short.
 
+## 15 Dec 2026
+
+### Live talk has a mute button on the Mac (branch `assistant/live-talk-mute-button-886111`)
+
+- The live conversation panel has a Mute button. Muted, no audio reaches voice detection or Whisper, half-said words are
+  dropped, and the answer keeps playing. Details in `packages/voice-live/README.md`, "Muting the microphone".
+- Not run yet: the tests and the typecheck could not run where this was written (no installed packages).
+
+Waiting on me: `pnpm install --frozen-lockfile --offline`, `pnpm test` and `pnpm -r typecheck` before merging. After
+merging, `pnpm --filter @assistant/voice-live run services:install` restarts the page server and the worker. Then try it:
+mute halfway through a sentence, mute during an answer, unmute and ask something.
+Still needed in KaguOS: the same toggle in `src/components/assistant/live-talk-button.tsx`. The worker already handles it.
+
 ## 14 Dec 2026
 
 ### The assistant is now called Habibi; the wake phrase is "Hey Habibi" (branch `feat/habibi-name`)

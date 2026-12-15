@@ -39,6 +39,12 @@ export const PAGE = `<!doctype html>
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
   main { text-align: center; padding: 16px; max-width: 28rem; }
   button { font: inherit; font-size: 1.1rem; padding: .8rem 1.6rem; border-radius: 999px; border: 1px solid; cursor: pointer; }
+  #mute { display: inline-flex; align-items: center; gap: .45em; margin-left: .4rem; }
+  #mute[hidden] { display: none; }
+  #mute svg { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #mute .slash { display: none; }
+  #mute[aria-pressed="true"] { background: #c62a2f; border-color: #c62a2f; color: #fff; }
+  #mute[aria-pressed="true"] .slash { display: inline; }
   #state { margin-top: 1rem; min-height: 1.5em; opacity: .8; }
   body.embedded h1 { display: none; }
   body.embedded main { padding: 8px; }
@@ -48,7 +54,11 @@ export const PAGE = `<!doctype html>
 <body><main>
   <h1>Live voice</h1>
   <button id="go">Start talking</button>
-  <p id="state">Not connected</p>
+  <button id="mute" type="button" aria-label="Mute microphone" aria-pressed="false" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 3l16 18"/></svg>
+    <span id="muteLabel">Mute</span>
+  </button>
+  <p id="state" role="status">Not connected</p>
 </main>
 <script src="/livekit-client.js"></script>
 <script>
@@ -57,12 +67,37 @@ export const PAGE = `<!doctype html>
   const embedded = new URLSearchParams(location.search).get("embedded") === "1" && !!helper;
   if (embedded) document.body.classList.add("embedded");
   const tell = (s, detail) => { if (helper) helper.postMessage(detail ? { state: s, detail: String(detail).slice(0, 300) } : { state: s }); };
-  const show = (text, s, detail) => { state.textContent = text; tell(s, detail); };
-  let room, joinTimer;
+  const mute = document.getElementById("mute"), muteLabel = document.getElementById("muteLabel");
+  let room, joinTimer, muted = false, current = { text: "Not connected" };
+  // While muted the page must not say "Listening": it is not.
+  const draw = () => { state.textContent = muted && current.s === "listening" ? "Muted, not listening" : current.text; };
+  const show = (text, s, detail) => { current = { text, s }; draw(); tell(s, detail); };
+  const setMuted = (value) => {
+    muted = value;
+    mute.setAttribute("aria-pressed", String(muted)); muteLabel.textContent = muted ? "Muted" : "Mute";
+    draw();
+  };
+  // Muting the track silences it here, so nothing said near the Mac leaves this page, and tells the worker, which
+  // drops what it half heard. The answer keeps playing: only the microphone is touched.
+  async function toggleMute() {
+    const r = room, value = !muted;
+    if (!r) return;
+    mute.disabled = true;
+    try {
+      await r.localParticipant.setMicrophoneEnabled(!value);
+      if (room === r) setMuted(value);
+    } catch (e) {
+      if (room === r) state.textContent = (value ? "Could not mute: " : "Could not unmute: ") + e.message;
+    } finally {
+      if (room === r) mute.disabled = false;
+    }
+  }
   // Ends the conversation. With a reason, the helper hears "problem" (and why) before anything closes;
   // without one, "ended". In the helper the button stays off afterwards: only the helper starts a conversation.
   async function stopLive(reason) {
     clearTimeout(joinTimer);
+    // The next conversation starts unmuted.
+    mute.hidden = true; mute.disabled = false; setMuted(false);
     if (reason) show(reason, "problem", reason);
     const r = room; room = undefined;
     if (r) await r.disconnect();
@@ -93,7 +128,7 @@ export const PAGE = `<!doctype html>
       await r.localParticipant.setMicrophoneEnabled(true);
       await r.startAudio();
       if (room !== r) return;
-      go.textContent = "Stop"; go.disabled = false; show("Listening", "listening");
+      go.textContent = "Stop"; go.disabled = false; mute.hidden = false; show("Listening", "listening");
       if (r.remoteParticipants.size === 0) {
         joinTimer = setTimeout(() => {
           if (room === r && r.remoteParticipants.size === 0) stopLive("The live voice worker did not join. Run pnpm run doctor.");
@@ -104,7 +139,8 @@ export const PAGE = `<!doctype html>
     }
   }
   window.stopLive = () => stopLive();
-  go.onclick = () => (room ? stopLive() : startLive());
+  mute.onclick = () => toggleMute();
+  go.onclick =() => (room ? stopLive() : startLive());
   if (embedded) startLive();
 </script></body></html>`;
 
