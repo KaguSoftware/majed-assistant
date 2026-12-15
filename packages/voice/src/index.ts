@@ -20,6 +20,7 @@ export * from "./speak.js";
 export * from "./transcribe.js";
 export * from "./timing.js";
 export * from "./voices.js";
+export * from "./whisper-prompt.js";
 export { createWhisperServer, type WhisperEngine } from "./whisper-server.js";
 export { createDoctorChecks } from "./doctor.js";
 export { systemRun, type Run } from "./run.js";
