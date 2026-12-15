@@ -177,7 +177,7 @@ export function markdownReport(out: BakeoffOutput, meta: ReportMeta): string {
       const loaded = note ? (/(\d+) terms$/.exec(note)?.[1] ?? "n/a") : "not reported";
       lines.push(`| ${e.id} | ${e.vocabulary!.given} | ${e.vocabulary!.used} | ${e.vocabulary!.answersGiven} | ${e.vocabulary!.answersUsed} | ${e.vocabulary!.basis} | ${loaded} |`);
     }
-    lines.push(``, `"measured" = found by running whisper-cli itself (it keeps the last 224 tokens of a longer prompt; the window comes from the `N runs` count on its `prompt time` line); "estimate" = a conservative guess used only when that line could not be read; "exact" = the engine takes the whole list.`);
+    lines.push(``, `"measured" = found by running whisper-cli itself (it keeps the last 224 tokens of a longer prompt; the window comes from the N runs count on its prompt time line); "estimate" = a conservative guess used only when that line could not be read; "exact" = the engine takes the whole list.`);
   }
   for (const [lang, title] of [["en", "English"], ["ar", "Arabic"], ["tr", "Turkish"]] as const) {
     const rows = out.rows.filter((r) => r.lang === lang);
