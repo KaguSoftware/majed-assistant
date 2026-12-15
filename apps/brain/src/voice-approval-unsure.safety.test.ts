@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { testBrain, type ScriptedReply } from "./testing/fakes.js";
-import { UNSURE_APPROVAL, UNSURE_AVERAGE } from "./voice-approval.js";
+import { NOTHING_TO_APPROVE, UNSURE_APPROVAL, UNSURE_AVERAGE } from "./voice-approval.js";
 
 /** The turn that makes one pending draft: a mail to Ali. Two model calls. */
 const draftReply: ScriptedReply[] = [
@@ -136,10 +136,18 @@ describe("voice approval: an unsure recognition never approves", () => {
     expect(t.sent).toEqual([{ to: "ali@example.com", text: "on my way" }]);
   });
 
-  it("voice approval: the unsure line says it is my approval that was not heard, that nothing was approved, and to say it again", () => {
+  it("voice approval: the unsure line says, in each language, that my approval was not heard, nothing was approved, the draft waits, and to say it again", () => {
     expect(UNSURE_APPROVAL.en).toBe("I'm not sure I heard your approval. Nothing was approved; the draft is still waiting. Say it again clearly.");
-    expect(UNSURE_APPROVAL.tr).toMatch(/onay/i);
-    expect(UNSURE_APPROVAL.ar).toMatch(/موافقت/u);
+    expect(UNSURE_APPROVAL.tr).toBe("Onayını doğru duyduğumdan emin değilim. Hiçbir şey onaylanmadı, taslak hâlâ bekliyor. Lütfen net bir şekilde tekrar söyle.");
+    expect(UNSURE_APPROVAL.ar).toBe("لست متأكدًا من أنني سمعت موافقتك. لم يُنفَّذ أي شيء، والمسودة ما زالت بانتظارك. قلها مرة أخرى بوضوح.");
+    const parts = {
+      en: { heard: "not sure I heard your approval", nothing: "Nothing was approved", waits: "the draft is still waiting", again: "Say it again" },
+      tr: { heard: "Onayını doğru duyduğumdan emin değilim", nothing: "Hiçbir şey onaylanmadı", waits: "taslak hâlâ bekliyor", again: "tekrar söyle" },
+      ar: { heard: "سمعت موافقتك", nothing: "لم يُنفَّذ أي شيء", waits: "المسودة ما زالت بانتظارك", again: "قلها مرة أخرى" },
+    } as const;
+    for (const lang of ["en", "tr", "ar"] as const) {
+      for (const phrase of Object.values(parts[lang])) expect(UNSURE_APPROVAL[lang], `${lang}: ${phrase}`).toContain(phrase);
+    }
   });
 
   it("safety: the wake phrase still never approves, with or without the recognition field", async () => {
@@ -165,12 +173,167 @@ describe("voice approval: an unsure recognition never approves", () => {
   });
 
   it("privacy: the refusal sends nothing new to Supabase", async () => {
-    const t = testBrain({ ollama: [...draftReply] });
-    await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    // A dummy note, not mail: a mail draft makes the conversation private, and private rows carry no text at all.
+    const t = testBrain({ ollama: [{ toolCalls: [{ name: "dummy_add_note", arguments: { text: "milk" } }] }, { content: "Say approved." }] });
+    await t.chat("note milk", { voice: "continue" });
+    expect(await pending(t)).toHaveLength(1);
     const turn = await t.chat("send it", { voice: "continue", recognition: UNSURE });
     const rows = t.cloudRows.filter((r) => r.turn_id === turn.finished!.turnId);
     expect(rows.map((r) => r.kind).sort()).toEqual(["answer", "request"]);
-    for (const r of rows) expect(Object.keys(r.meta).filter((k) => /unsure|average|words|recogni/i.test(k))).toEqual([]);
+    // Exactly what main sends for any spoken-approval turn: the words said and the fixed answer, no recognition numbers.
+    expect(rows.find((r) => r.kind === "request")).toMatchObject({ text: "send it", private: false, tool: null, meta: { route_reason: "default", chars: 7 } });
+    expect(rows.find((r) => r.kind === "request")!.meta).toEqual({ route_reason: "default", chars: 7 });
+    expect(rows.find((r) => r.kind === "answer")).toMatchObject({ text: UNSURE_APPROVAL.en, private: false, tool: null });
+    expect(rows.find((r) => r.kind === "answer")!.meta).toEqual({
+      stop_reason: "answered",
+      tool_calls: 0,
+      duration_ms: expect.any(Number),
+      cost_usd: null,
+      chars: UNSURE_APPROVAL.en.length,
+    });
+    expect(JSON.stringify(t.cloudRows)).not.toMatch(/unsure|"average"|recognition/);
+  });
+});
+
+/** A clock the test moves by hand. */
+function clock(start = "2026-12-15T12:00:00.000Z") {
+  let at = Date.parse(start);
+  return { now: () => new Date(at), advance: (ms: number) => (at += ms) };
+}
+
+describe("voice approval: an unsure approval with nothing really waiting says what main says", () => {
+  it("voice approval: an unsure approval with nothing pending says nothing is waiting, not that a draft waits", async () => {
+    const t = testBrain({ ollama: [{ content: "It is 5 pm." }] });
+    await t.chat("what time is it", { voice: "continue" });
+    const turn = await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    expect(turn.finished?.answer).toBe(NOTHING_TO_APPROVE);
+    expect(t.sent).toEqual([]);
+    expect(t.logs).toEqual([]);
+  });
+
+  it("voice approval: an unsure approval as the first turn says nothing is waiting", async () => {
+    const t = testBrain();
+    const turn = await t.chat("send it", { voice: "new", recognition: UNSURE });
+    expect(turn.finished?.answer).toBe(NOTHING_TO_APPROVE);
+    expect(t.ollama.requests).toHaveLength(0);
+  });
+
+  it("voice approval: an unsure approval after a reply with two drafts gives the two-drafts line and approves nothing", async () => {
+    const t = testBrain({
+      ollama: [
+        {
+          toolCalls: [
+            { name: "mail_send", arguments: { to: "ali@example.com", text: "on my way" } },
+            { name: "mail_send", arguments: { to: "sara@example.com", text: "on my way" } },
+          ],
+        },
+        { content: "Two drafts." },
+      ],
+    });
+    await t.chat("tell Ali and Sara I'm on my way", { voice: "continue" });
+    expect(await pending(t)).toHaveLength(2);
+    const turn = await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    expect(turn.finished?.answer).toBe("My last reply made 2 drafts, so I can't tell which one you mean. Approve them in your approvals.");
+    expect(t.sent).toEqual([]);
+    expect(await pending(t)).toHaveLength(2);
+    expect(t.logs).toEqual([]);
+  });
+
+  it("voice approval: an unsure approval of a draft older than the window gives the too-old line and approves nothing", async () => {
+    const c = clock();
+    const t = testBrain({ ollama: [...draftReply], now: c.now });
+    await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    c.advance(6 * 60_000);
+    const turn = await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    expect(turn.finished?.answer).toBe("That draft is more than 5 minutes old, so I didn't send it. Approve it in your approvals, or ask me again.");
+    expect(t.sent).toEqual([]);
+    expect(await pending(t)).toHaveLength(1);
+    expect(t.logs).toEqual([]);
+  });
+
+  it("voice approval: an unsure approval of a draft already cancelled says nothing is waiting", async () => {
+    const t = testBrain({ ollama: [...draftReply] });
+    const first = await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    expect((await t.call("POST", `/v1/drafts/${first.drafts[0]!.id}/cancel`, {})).status).toBe(200);
+    const turn = await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    expect(turn.finished?.answer).toBe(NOTHING_TO_APPROVE);
+    expect(t.sent).toEqual([]);
+    expect(t.logs).toEqual([]);
+  });
+
+  it("safety: an unsure approval that found nothing waiting is not skipped by the next approval", async () => {
+    const t = testBrain({ ollama: [...draftReply] });
+    const first = await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    expect((await t.call("POST", `/v1/drafts/${first.drafts[0]!.id}/cancel`, {})).status).toBe(200);
+    await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    const turn = await t.chat("approved", { voice: "continue" });
+    expect(turn.finished?.answer).toBe(NOTHING_TO_APPROVE);
+    expect(t.sent).toEqual([]);
+  });
+});
+
+describe("voice approval: unsure, whatever the route, at any time", () => {
+  it("voice approval: an unsure 'ask Claude, send it' is refused before Claude runs", async () => {
+    const t = testBrain({ ollama: [...draftReply], claude: [{ answer: "Sent!" }] });
+    await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    const turn = await t.chat("ask Claude, send it", { voice: "continue", recognition: UNSURE });
+    expect(t.claude.runs).toHaveLength(0);
+    expect(turn.finished?.answer).toBe(UNSURE_APPROVAL.en);
+    expect(t.sent).toEqual([]);
+    expect(await pending(t)).toHaveLength(1);
+  });
+
+  it("voice approval: a refusal then a clear approval after the 5-minute window approves nothing", async () => {
+    const c = clock();
+    const t = testBrain({ ollama: [...draftReply], now: c.now });
+    await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    c.advance(60_000);
+    const refused = await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    expect(refused.finished?.answer).toBe(UNSURE_APPROVAL.en);
+    c.advance(5 * 60_000);
+    const late = await t.chat("approved", { voice: "continue", recognition: SURE });
+    expect(late.finished?.answer).toBe("That draft is more than 5 minutes old, so I didn't send it. Approve it in your approvals, or ask me again.");
+    expect(t.sent).toEqual([]);
+    expect(await pending(t)).toHaveLength(1);
+  });
+
+  it("voice approval: a refusal while a draft-making turn is still running approves nothing", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const t = testBrain({ ollama: [{ content: "Hi." }, draftReply[0]!, { content: "Say approved to send it.", wait: held }] });
+    await t.chat("hello", { voice: "continue" });
+    const running = t.chat("tell Ali I'm on my way", { voice: "continue" });
+    for (let i = 0; i < 200 && (await pending(t)).length === 0; i += 1) await new Promise((r) => setTimeout(r, 5));
+    expect(await pending(t)).toHaveLength(1);
+    // The draft-making turn has not finished, so it is not "the answer right before": nothing to approve, as on main.
+    const turn = await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    expect(turn.finished?.answer).toBe(NOTHING_TO_APPROVE);
+    release();
+    await running;
+    expect(t.sent).toEqual([]);
+    expect(await pending(t)).toHaveLength(1);
+  });
+
+  it("voice approval: after a brain restart, a clear approval still finds the draft an unsure refusal left waiting", async () => {
+    const t = testBrain({ ollama: [...draftReply] });
+    const first = await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    await t.chat("send it", { voice: "continue", recognition: UNSURE });
+    const restarted = testBrain({ store: t.store });
+    const turn = await restarted.chat("approved", { voice: "continue", recognition: SURE });
+    expect(turn.finished?.conversationId).toBe(first.finished?.conversationId);
+    expect(turn.finished?.answer).toBe("Done: Mail to ali@example.com.");
+    expect(restarted.sent).toEqual([{ to: "ali@example.com", text: "on my way" }]);
+  });
+
+  it("safety: after a restart, a typed 'approved' answered by the model is not skipped as a refusal", async () => {
+    const t = testBrain({ ollama: [...draftReply, { content: "Okay." }] });
+    const first = await t.chat("tell Ali I'm on my way", { voice: "continue" });
+    const conversationId = first.finished!.conversationId;
+    await t.chat("approved", { conversationId });
+    const restarted = testBrain({ store: t.store });
+    const turn = await restarted.chat("approved", { voice: "continue", recognition: SURE });
+    expect(turn.finished?.answer).toBe(NOTHING_TO_APPROVE);
+    expect(restarted.sent).toEqual([]);
   });
 });
 

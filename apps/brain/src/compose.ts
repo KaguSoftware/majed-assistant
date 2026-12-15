@@ -111,6 +111,7 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     thinkingLingerMs: config.qwenThinkingLingerMs,
     qwenNumCtx: config.qwenNumCtx,
     voiceContinueMs: config.voiceContinueMs,
+    log: (line) => host.log.warn(line),
     ...(people ? { people } : {}),
     terms,
     memoryCheck: async (model) => {

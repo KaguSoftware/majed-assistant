@@ -238,6 +238,8 @@ export interface TestBrainOptions {
   qwenThinkingModel?: string;
   /** How long the thinking model lingers after its answer. Default 0 here: the swap back starts straight away. */
   thinkingLingerMs?: number;
+  /** Reuse another test brain's local store, as a restarted brain would. Default a fresh in-memory one. */
+  store?: LocalStore;
 }
 
 export function testBrain(options: TestBrainOptions = {}) {
@@ -253,7 +255,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     },
   };
   const now = options.now ?? (() => new Date());
-  const store = new LocalStore(":memory:");
+  const store = options.store ?? new LocalStore(":memory:");
   const cloud = new CloudLog(store, sink, now);
   const mcpRuns = new McpRuns();
   const qwenModel = options.qwenModel ?? "qwen3:8b";

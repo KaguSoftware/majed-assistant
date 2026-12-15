@@ -12,9 +12,10 @@
  *     `voice`, and anyone in the room can say it, so a wake-phrase "approved" is never an approval;
  *   - the turn right before it, in the same conversation, made exactly one draft, still pending;
  *   - that draft is less than VOICE_APPROVAL_WINDOW_MS old;
- *   - the recogniser was sure of the words (see isUnsureRecognition). An unsure approval is refused with
- *     UNSURE_APPROVAL, never reaches a model, and leaves the draft pending; the turn is skipped when the next
- *     approval looks for "the turn right before", so a clear retry still finds the same draft.
+ *   - the recogniser was sure of the words (see isUnsureRecognition). An unsure approval never approves and never
+ *     reaches a model, on any route. If a draft really waits it says UNSURE_APPROVAL and the turn is skipped when
+ *     the next approval looks for "the turn right before", so a clear retry finds the same draft; if not, it gives
+ *     the same answer a clear approval would.
  * Anything else goes to the model as usual, which cannot approve.
  */
 
@@ -79,9 +80,14 @@ export function isUnsureRecognition(recognition: { unsure: boolean; average: num
  */
 export const UNSURE_APPROVAL = {
   en: "I'm not sure I heard your approval. Nothing was approved; the draft is still waiting. Say it again clearly.",
-  tr: "Onayını doğru duyduğumdan emin değilim. Hiçbir şey onaylanmadı, taslak hâlâ bekliyor. Lütfen tekrar ve net söyle.",
-  ar: "لست متأكدًا أنني سمعت موافقتك. لم تتم الموافقة على أي شيء، والمسودة ما زالت بانتظارك. قلها مرة أخرى بوضوح.",
+  tr: "Onayını doğru duyduğumdan emin değilim. Hiçbir şey onaylanmadı, taslak hâlâ bekliyor. Lütfen net bir şekilde tekrar söyle.",
+  ar: "لست متأكدًا من أنني سمعت موافقتك. لم يُنفَّذ أي شيء، والمسودة ما زالت بانتظارك. قلها مرة أخرى بوضوح.",
 } as const;
+
+/** All three, to recognise a stored refusal after a restart. */
+export function isUnsureApprovalLine(answer: string | null): boolean {
+  return answer !== null && (Object.values(UNSURE_APPROVAL) as string[]).includes(answer);
+}
 
 /** The language of the approval words themselves: Arabic script, a Turkish approval or filler word, or English. */
 export function unsureApprovalLine(message: string): string {
