@@ -437,7 +437,10 @@ final class NewEngine: @unchecked Sendable {
         Task {
             await AnalyzerDictation.installIfNeeded()
             // An Arabic or Turkish model already on this Mac (an earlier key press, or another app) is taken for this
-            // app now, which downloads nothing, so its key works on the first press, as the doctor says it does.
+            // app now, so its key works on the first press, as the doctor says it does. It only touches languages the
+            // system lists as installed, so it never starts a first download. But it goes through the same
+            // installation request as a key press, so if the system has an update of that model pending, the request
+            // can still download that update.
             let installed = await newEngineLocales().installed
             for language in [DictationLanguage.ar, .tr] where installed.contains(language.locale) {
                 await AnalyzerDictation.installIfNeeded(locale: Locale(identifier: language.locale))

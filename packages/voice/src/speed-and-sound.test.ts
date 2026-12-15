@@ -417,7 +417,10 @@ describe("doctor: on-device recognition", () => {
           const result = await check([...old, `mode ${mode}`, ...fresh].join("\n") + "\n");
           const keys = result.detail.match(/Hotkey keys on: ([^;.]*)/)?.[1] ?? "";
           // A key that works through either engine is listed as on, never as off.
-          expect(keys.split(", ").includes(name), result.detail).toBe(combo.works);
+          const on = keys.split(", ").map((key) => key.replace(/ \(needs the Speech Recognition permission\)$/, ""));
+          expect(on.includes(name), result.detail).toBe(combo.works);
+          // Only a key the older recogniser alone serves carries the permission note.
+          expect(keys.includes(`${name} (needs the Speech Recognition permission)`), result.detail).toBe(combo.name === "old ok");
           if (!combo.works) expect(result.detail).toMatch(new RegExp(`off: [^.]*${name}`));
           if (!combo.works && locale !== "en-US") expect(result.fix).toMatch(new RegExp(`press the ${name} key once`));
           if (!combo.works) expect(result.fix).toContain("Keyboard > Dictation");
@@ -452,6 +455,13 @@ describe("doctor: on-device recognition", () => {
     expect(result.detail).toContain("Hotkey keys on: English, Turkish");
     expect(result.detail).toMatch(/not known[^.]*Arabic/);
     expect(result.detail).not.toMatch(/off: [^.]*Arabic/);
+  });
+  it("doctor keys: a key only the older recogniser serves says it needs the Speech Recognition permission; a new-engine key does not", async () => {
+    const result = await check("en-US ok\nar-SA ok\ntr-TR missing\nmode english\nnew en-US ok\nnew ar-SA missing\nnew tr-TR ok\n");
+    expect(result.detail).toContain("Hotkey keys on: English, Arabic (needs the Speech Recognition permission), Turkish.");
+    // An older helper does not say which engine serves a key, so it gets no note.
+    const old = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
+    expect(old.detail).not.toContain("Speech Recognition permission");
   });
   it("doctor keys: a new-engine language the Mac does not support is off", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR ok\nmode english\nnew en-US ok\nnew ar-SA unsupported\nnew tr-TR ok\n");

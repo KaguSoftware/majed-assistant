@@ -158,7 +158,13 @@ export function createDoctorChecks(config: VoiceConfig, run: Run, helperBinary: 
           return newEngine ? "off" : "unknown";
         };
         const named = (wanted: "on" | "off" | "unknown") => RECOGNISER_LANGUAGES.filter((language) => keyState(language) === wanted).map((language) => keyNames[language]);
-        const [keysOn, keysOff, keysUnknown] = [named("on"), named("off"), named("unknown")];
+        // A key the older recogniser alone serves works only while Push to Talk has the Speech Recognition permission;
+        // the newer engine does not need it. An older helper does not say which engine serves a key, so no note then.
+        const onlyOlder = (language: Language) => states[language] === "ok" && newEngine !== undefined && newEngine[language] !== "ok";
+        const keysOn = RECOGNISER_LANGUAGES.filter((language) => keyState(language) === "on").map((language) =>
+          onlyOlder(language) ? `${keyNames[language]} (needs the Speech Recognition permission)` : keyNames[language],
+        );
+        const [keysOff, keysUnknown] = [named("off"), named("unknown")];
         const keys =
           `Hotkey keys on: ${keysOn.join(", ") || "none"}` +
           (keysOff.length > 0 ? `; off: ${keysOff.join(", ")}` : "") +
