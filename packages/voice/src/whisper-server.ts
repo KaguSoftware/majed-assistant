@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { z } from "zod";
+import { sanitizePrompt } from "./whisper-prompt.js";
 
 /** Something that turns a WAV file into whisper's JSON result and stays loaded between calls. */
 export interface WhisperEngine {
@@ -115,7 +116,8 @@ export function createWhisperServer(command: string, model: string, deps: Whispe
       form.set("language", language);
       form.set("temperature", "0.0");
       // A plain form field: never part of a command line or URL. Absent when there is no prompt, so the request is unchanged.
-      if (prompt) form.set("prompt", prompt);
+      const clean = sanitizePrompt(prompt);
+      if (clean) form.set("prompt", clean);
       const signal = AbortSignal.timeout(inferenceMs);
       let body: unknown;
       try {

@@ -7,6 +7,7 @@ import { LanguageSchema, type Language } from "./language.js";
 import type { Run } from "./run.js";
 import { StepTimer } from "./timing.js";
 import type { WhisperEngine } from "./whisper-server.js";
+import { isPromptEcho, sanitizePrompt } from "./whisper-prompt.js";
 
 export const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 export const MAX_AUDIO_SECONDS = 120;
@@ -60,11 +61,17 @@ export function createTranscriber(config: VoiceConfig, run: Run, engine?: Whispe
         throw new VoiceError("bad_audio", "That audio could not be read.");
       }
       if ((await stat(wav)).size > MAX_WAV_BYTES) throw new VoiceError("too_long", `Audio is longer than ${MAX_AUDIO_SECONDS} seconds.`);
-      const heard = await timer.time("whisper", () => runWhisper(config, run, engine, wav, join(dir, "out"), hint, prompt));
+      // The prompt is English glossary terms (nothing checks the script). It is sent only when the clip is asked for in English:
+      // with Arabic or Turkish, or auto-detect (a clip with no language hint), it could pull Whisper toward English.
+      // Whatever the caller passes is cleaned and capped here, so a raw string cannot break the argv or the form.
+      const usable = hint === "en" ? sanitizePrompt(prompt) : undefined;
+      const heard = await timer.time("whisper", () => runWhisper(config, run, engine, wav, join(dir, "out"), hint, usable));
       const language = LanguageSchema.safeParse(heard.language);
       if (!language.success) throw new VoiceError("unsupported_language", `Detected language "${heard.language}" is not English, Arabic or Turkish.`);
       const text = heard.text.replace(/\s+/g, " ").trim();
       if (!text) throw new VoiceError("no_speech", "No speech was found.");
+      // On a short or silent clip Whisper can answer with the prompt itself: that is no speech.
+      if (usable && isPromptEcho(text, usable)) throw new VoiceError("no_speech", "No speech was found.");
       return { text, language: language.data, durationMs: heard.durationMs };
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -78,10 +85,7 @@ interface Heard {
   durationMs: number;
 }
 
-async function runWhisper(config: VoiceConfig, run: Run, engine: WhisperEngine | undefined, wav: string, base: string, hint: Language | undefined, prompt: string | undefined): Promise<Heard> {
-  // The prompt is Latin-script English terms. It is sent only when the clip is asked for in English: with Arabic or
-  // Turkish, or auto-detect (which is what a clip with no language hint gets), it could pull Whisper toward English.
-  const usable = hint === "en" && prompt ? prompt : undefined;
+async function runWhisper(config: VoiceConfig, run: Run, engine: WhisperEngine | undefined, wav: string, base: string, hint: Language | undefined, usable: string | undefined): Promise<Heard> {
   if (engine) {
     try {
       return await engine.infer(wav, hint ?? "auto", usable);
