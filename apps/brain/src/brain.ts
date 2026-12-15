@@ -14,14 +14,22 @@ import {
   type ToolContext,
   type ToolPackage,
 } from "@assistant/mcp-server";
-import type { ChatEvent, ChatRequest, StopReason } from "./api.js";
+import type { ChatEvent, ChatRequest, Recognition, StopReason } from "./api.js";
 import { claudePrompt, type ClaudeCode } from "./claude-code.js";
 import { answerRow, claudeRunRow, draftRow, feedbackRow, requestRow, toolCallRow, type CloudLog } from "./cloud-log.js";
 import type { NamedResult } from "./doctor.js";
 import type { LocalStore, StoredTurn } from "./local-store.js";
 import { feedbackSavedAnswer, parseFeedbackCommand, type FeedbackCommand } from "./feedback-command.js";
 import { VOICE_CONTINUE_MS, isNewConversationCommand } from "./voice-session.js";
-import { claimsDraft, isApprovalCommand, NO_DRAFT_CORRECTION, NOTHING_TO_APPROVE, VOICE_APPROVAL_WINDOW_MS } from "./voice-approval.js";
+import {
+  claimsDraft,
+  isApprovalCommand,
+  isUnsureRecognition,
+  NO_DRAFT_CORRECTION,
+  NOTHING_TO_APPROVE,
+  unsureApprovalLine,
+  VOICE_APPROVAL_WINDOW_MS,
+} from "./voice-approval.js";
 import type { McpRuns } from "./mcp-http.js";
 import { isOffloadCommand, type MemoryVerdict } from "./model-memory.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
@@ -142,6 +150,8 @@ export interface BrainDeps {
   /** Words speech mishears ("cargo OS" for Kagu OS), fixed in what the model is sent. The system prompt already has them. */
   terms?: readonly Term[];
   now?: () => Date;
+  /** Where the brain's own operational lines go (codes and numbers only, never message text). Default stderr. */
+  log?: (line: string) => void;
 }
 
 type Emit = (event: ChatEvent) => void;
@@ -300,6 +310,8 @@ export class Brain {
     let feedback: FeedbackCommand | undefined;
     // Only push-to-talk and live talk send `voice`; the wake phrase does not, so it can never approve.
     const spokenApproval = request.voice !== undefined && caller.role === "owner" && isApprovalCommand(routed.text);
+    // An approval the recogniser was not sure of is refused here, before any model (15 Dec).
+    const unsureApproval = spokenApproval && isUnsureRecognition(request.recognition);
     try {
       outcome =
         routed.model === "qwen"
@@ -307,8 +319,10 @@ export class Brain {
             ? await this.offload()
             : request.voice && earlier.length === 0 && isNewConversationCommand(routed.text)
               ? { answer: "Okay, new conversation. What's up?", stopReason: "answered" as const }
+              : unsureApproval
+              ? this.refuseUnsureApproval(turnId, routed.text, request.recognition)
               : spokenApproval
-              ? await this.approveSpoken(caller, conversationId, earlier.at(-1))
+              ? await this.approveSpoken(caller, conversationId, this.approvalTarget(earlier))
               : (feedback = parseFeedbackCommand(routed.text))
               ? this.saveFeedbackCommand(caller, turnId, earlier.at(-1), feedback)
               : // Thinking depends on what the caller wrote, not on the note added above.
@@ -468,6 +482,34 @@ export class Brain {
       if (error instanceof ApprovalError) return answered(`I couldn't approve it: ${error.message}`);
       throw error;
     }
+  }
+
+  /**
+   * Turns whose spoken approval was refused as unsure, so the next approval looks past them to the draft. Kept in
+   * memory only: after a restart a retry finds nothing and says so, which never approves anything.
+   */
+  private readonly unsureRefusals = new Set<string>();
+
+  /** The turn a spoken approval answers: the one right before, skipping only turns refused as unsure. */
+  private approvalTarget(earlier: readonly StoredTurn[]): StoredTurn | undefined {
+    for (let i = earlier.length - 1; i >= 0; i -= 1) {
+      const turn = earlier[i]!;
+      if (!this.unsureRefusals.has(turn.id)) return turn;
+    }
+    return undefined;
+  }
+
+  /**
+   * An approval said by voice that the recogniser was not sure of: nothing is approved, nothing reaches a model,
+   * the draft stays pending. Logged with a code and the numbers only, never the words.
+   */
+  private refuseUnsureApproval(turnId: string, text: string, recognition: Recognition | undefined): { answer: string; stopReason: StopReason } {
+    this.unsureRefusals.add(turnId);
+    if (this.unsureRefusals.size > 1_000) this.unsureRefusals.delete(this.unsureRefusals.values().next().value!);
+    (this.deps.log ?? ((line) => console.warn(line)))(
+      `voice approval refused: code=unsure_recognition unsure=${recognition?.unsure} average=${recognition?.average} words=${recognition?.words} turn=${turnId}`,
+    );
+    return { answer: unsureApprovalLine(text), stopReason: "answered" };
   }
 
   /** "offload now": takes Qwen (and the thinking model, if it is in) out of memory at once. The next question loads it again. */

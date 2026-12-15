@@ -11,7 +11,10 @@
  *   - it came from push-to-talk or live talk (the request has `voice` set). The wake phrase does not send
  *     `voice`, and anyone in the room can say it, so a wake-phrase "approved" is never an approval;
  *   - the turn right before it, in the same conversation, made exactly one draft, still pending;
- *   - that draft is less than VOICE_APPROVAL_WINDOW_MS old.
+ *   - that draft is less than VOICE_APPROVAL_WINDOW_MS old;
+ *   - the recogniser was sure of the words (see isUnsureRecognition). An unsure approval is refused with
+ *     UNSURE_APPROVAL, never reaches a model, and leaves the draft pending; the turn is skipped when the next
+ *     approval looks for "the turn right before", so a clear retry still finds the same draft.
  * Anything else goes to the model as usual, which cannot approve.
  */
 
@@ -56,3 +59,33 @@ export const NO_DRAFT_CORRECTION =
   "Correction: I did not actually make a draft, so nothing is waiting in your approvals and nothing was sent. Ask me again.";
 
 export const NOTHING_TO_APPROVE = "There's nothing waiting for your approval right now, so nothing was sent.";
+
+/**
+ * The one threshold rule for a spoken approval (15 Dec, my call). A clipped "send it" from "don't send it" must
+ * never send. Refused when the helper says `unsure`, and also when the average word confidence is below
+ * UNSURE_AVERAGE even though `unsure` is false, so a helper bug cannot let a shaky approval through.
+ * 0.5 matches the helper's own "not sure" line. No `recognition` (the panel, the phone, live talk) is not unsure.
+ */
+export const UNSURE_AVERAGE = 0.5;
+
+export function isUnsureRecognition(recognition: { unsure: boolean; average: number } | undefined): boolean {
+  if (!recognition) return false;
+  return recognition.unsure || recognition.average < UNSURE_AVERAGE;
+}
+
+/**
+ * What I am told when my approval was not heard clearly: it is my approval that is in doubt, nothing ran, and the
+ * draft still waits for me to say it again. Fixed text, never from a model.
+ */
+export const UNSURE_APPROVAL = {
+  en: "I'm not sure I heard your approval. Nothing was approved; the draft is still waiting. Say it again clearly.",
+  tr: "Onayını doğru duyduğumdan emin değilim. Hiçbir şey onaylanmadı, taslak hâlâ bekliyor. Lütfen tekrar ve net söyle.",
+  ar: "لست متأكدًا أنني سمعت موافقتك. لم تتم الموافقة على أي شيء، والمسودة ما زالت بانتظارك. قلها مرة أخرى بوضوح.",
+} as const;
+
+/** The language of the approval words themselves: Arabic script, a Turkish approval or filler word, or English. */
+export function unsureApprovalLine(message: string): string {
+  if (/[؀-ۿ]/u.test(message)) return UNSURE_APPROVAL.ar;
+  if (/(?:^|[\s,.!])(?:onay|gönder|evet|tamam)/iu.test(message)) return UNSURE_APPROVAL.tr;
+  return UNSURE_APPROVAL.en;
+}
