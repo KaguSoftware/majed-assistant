@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 // The parts with no microphone, window or network in them, so `--self-test`
@@ -37,6 +38,44 @@ private let keyCodes: [String: (code: UInt32, label: String)] = {
 }()
 
 let defaultHotkeyText = "ctrl+opt+space"
+/// VOICE_ONSET_DB's default: unmeasured, a starting point to tune from the logged onset peaks.
+let defaultOnsetDB: Float = -30
+let defaultArabicHotkeyText = "ctrl+opt+a"
+let defaultTurkishHotkeyText = "ctrl+opt+t"
+
+/// One hotkey per language. Each key runs only its own language's recogniser: the three recognisers no longer race,
+/// so jargon-heavy English can no longer lose to a confident Arabic or Turkish guess.
+enum DictationLanguage: String, CaseIterable {
+    case en, ar, tr
+
+    /// The recogniser's locale. Arabic is ar-SA, the Arabic locale both Apple engines have on this Mac.
+    var locale: String {
+        switch self {
+        case .en: return "en-US"
+        case .ar: return "ar-SA"
+        case .tr: return "tr-TR"
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .en: return "English"
+        case .ar: return "Arabic"
+        case .tr: return "Turkish"
+        }
+    }
+
+    /// Carbon hotkey ids: push to talk (English) is 1 and the live conversation 2, as before; Arabic 3, Turkish 4.
+    var hotKeyId: UInt32 {
+        switch self {
+        case .en: return 1
+        case .ar: return 3
+        case .tr: return 4
+        }
+    }
+
+    static func from(hotKeyId: UInt32) -> DictationLanguage? { allCases.first { $0.hotKeyId == hotKeyId } }
+}
 
 /// Parses "ctrl+opt+space". Needs at least one modifier and exactly one key, so a bare letter can never become a global hotkey.
 func parseHotkey(_ text: String) -> Hotkey? {
@@ -436,13 +475,46 @@ struct Settings {
     var wakeTools: [String] = defaultWakeTools
     /** The voice per language: VOICE_EN, VOICE_AR, VOICE_TR. The Premium version is used if it is downloaded, then Enhanced, then compact. */
     var voiceNames: [String: String] = defaultVoiceNames
-    /** VOICE_APPLE_MODE: `all` (default) or `english`. See AppleMode. */
+    /** VOICE_APPLE_MODE: `all` (default) or `english`. See AppleMode. The wake phrase only; the hotkey ignores it. */
     var appleMode: AppleMode = .all
-    /** VOICE_APPLE_MIN_CONFIDENCE for `english` mode, default 0.5. */
+    /** VOICE_APPLE_MIN_CONFIDENCE: the wake phrase's words and, in `english` mode, its question. Default 0.5. */
     var appleMinConfidence: Float = defaultEnglishConfidence
     /** Set when VOICE_APPLE_MIN_CONFIDENCE was given but not accepted; the default is used instead. */
     var appleMinConfidenceProblem: String?
     var envFile: URL?
+    /** The Arabic and Turkish keys: VOICE_HOTKEY_AR (default Control+Option+A) and VOICE_HOTKEY_TR (Control+Option+T). */
+    var languageHotkeys: [DictationLanguage: Hotkey] = [
+        .ar: parseHotkey(defaultArabicHotkeyText)!, .tr: parseHotkey(defaultTurkishHotkeyText)!,
+    ]
+    /** Why a language key is not what was asked for, or is off (it clashes with another key). Per language. */
+    var languageHotkeyProblems: [DictationLanguage: String] = [:]
+    /** Apple's voice processing (echo and noise removal) on the hotkey's microphone. VOICE_PROCESSING=off turns it off. */
+    var voiceProcessing: Bool = true
+    /** The `.shortForm` hint for the hotkey's new engine. Off unless VOICE_SHORT_FORM=on (see AnalyzerPlan.shortForm). */
+    var shortForm: Bool = false
+    /** VOICE_ONSET_CHECK: hold back an approval when he was already speaking in the first 150 ms (default on). */
+    var onsetCheck: Bool = true
+    /** VOICE_ONSET_DB: the peak level, in dBFS, that counts as speech at the start. -30 is an unmeasured starting
+        point: tune it from the "onset peak" numbers each press logs. Accepted from -60 to 0. */
+    var onsetDB: Float = defaultOnsetDB
+    /** Set when VOICE_ONSET_DB was given but not accepted; the default is used. */
+    var onsetDBProblem: String?
+    /** Set when VOICE_APPLE_MODE is set: the hotkey ignores it now, which `--check` says in one line. */
+    var appleModeNote: String?
+    /** The repo's root folder (the one with pnpm-workspace.yaml), found like the env file. Nil when not found. */
+    var repoRoot: URL?
+    /** BRAIN_DATA_DIR as set, resolved against the repo root like the brain does. */
+    var brainDataDir: String?
+
+    /** The English key is `hotkey`; Arabic and Turkish are in `languageHotkeys`, nil when theirs is off. */
+    func hotkey(for language: DictationLanguage) -> Hotkey? {
+        language == .en ? hotkey : languageHotkeys[language]
+    }
+
+    /** <data dir>/vocabulary.json, written by the brain. Nil when the repo root is not found. */
+    var vocabularyFile: URL? {
+        repoRoot.map { dataDirectory(repoRoot: $0, brainDataDir: brainDataDir).appendingPathComponent("vocabulary.json") }
+    }
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
 
@@ -483,18 +555,104 @@ struct Settings {
         settings.liveHotkey = liveHotkey ?? settings.liveHotkey
         settings.liveHotkeyEnabled = liveHotkey != nil
         settings.liveHotkeyProblem = liveProblem
+        // The Arabic and Turkish keys. A key that is already taken here (English, the live key, or Arabic for Turkish)
+        // is left off, and the English key always wins.
+        var taken: [Hotkey] = [hotkey] + (liveHotkey.map { [$0] } ?? [])
+        var languageKeys: [DictationLanguage: Hotkey] = [:]
+        var languageProblems: [DictationLanguage: String] = [:]
+        for (language, name, fallback) in [(DictationLanguage.ar, "VOICE_HOTKEY_AR", defaultArabicHotkeyText), (.tr, "VOICE_HOTKEY_TR", defaultTurkishHotkeyText)] {
+            var key = parseHotkey(fallback)!
+            if let text = value(name) {
+                if let parsed = parseHotkey(text) { key = parsed } else { languageProblems[language] = "\(name) \"\(text)\" is not a hotkey; using \(key.label)" }
+            }
+            if taken.contains(key) {
+                languageProblems[language] = "\(name) \(key.label) is already another key of this helper; the \(language.name) key is off"
+                continue
+            }
+            taken.append(key)
+            languageKeys[language] = key
+        }
+        settings.languageHotkeys = languageKeys
+        settings.languageHotkeyProblems = languageProblems
+        settings.voiceProcessing = on("VOICE_PROCESSING")
+        settings.shortForm = optIn("VOICE_SHORT_FORM")
+        settings.onsetCheck = on("VOICE_ONSET_CHECK")
+        if let text = value("VOICE_ONSET_DB") {
+            if let level = Float(text), (-60...0).contains(level) { settings.onsetDB = level } else { settings.onsetDBProblem = "VOICE_ONSET_DB \"\(text)\" is not a level from -60 to 0 dBFS; using \(defaultOnsetDB)" }
+        }
+        if let mode = value("VOICE_APPLE_MODE") {
+            settings.appleModeNote = "VOICE_APPLE_MODE=\(mode) is ignored by the hotkey (one key per language now); the wake phrase still reads it"
+        }
+        settings.brainDataDir = value("BRAIN_DATA_DIR")
         // There is no "never": a forgotten conversation must not keep the microphone open and read answers to the room.
         settings.liveIdleMinutes = value("VOICE_LIVE_IDLE_MINUTES").flatMap { Int($0) }.flatMap { (1...120).contains($0) ? $0 : nil } ?? defaultLiveIdleMinutes
         return settings
     }
 
     /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
+    /// The repo root (`resolveRepoRoot(envFile:app:)`): the folder of ASSISTANT_ENV_FILE when it holds pnpm-workspace.yaml,
+    /// otherwise the first folder above the app that does (whether or not it has a .env.local).
     static func load() -> Settings {
         let environment = ProcessInfo.processInfo.environment
-        let file = environment["ASSISTANT_ENV_FILE"].map { URL(fileURLWithPath: $0) } ?? findEnvFile(from: Bundle.main.bundleURL)
+        let explicit = environment["ASSISTANT_ENV_FILE"].map { URL(fileURLWithPath: $0) }
+        let file = explicit ?? findEnvFile(from: Bundle.main.bundleURL)
         let lines = file.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.map(parseEnvFile) ?? [:]
-        return from(environment: environment, file: lines, envFile: file)
+        var settings = from(environment: environment, file: lines, envFile: file)
+        settings.repoRoot = resolveRepoRoot(envFile: explicit, app: Bundle.main.bundleURL)
+        return settings
     }
+}
+
+/// Where `--dictate-test` takes its vocabulary from.
+enum VocabularyChoice: Equatable {
+    /// <data dir>/vocabulary.json, as the hotkey does.
+    case dataDir
+    /// `--vocabulary <path>`: that file, with the same validation and 100-term cut.
+    case file(String)
+    /// `--no-vocabulary`: no contextual strings at all.
+    case none
+}
+
+struct DictateTestOptions: Equatable {
+    var clip: String
+    var language: DictationLanguage = .en
+    var vocabulary: VocabularyChoice = .dataDir
+    var out: String?
+    /// `--short-form` (true) or `--no-short-form` (false); nil follows VOICE_SHORT_FORM, as the hotkey does.
+    var shortForm: Bool? = nil
+}
+
+/// `--dictate-test clip.m4a [--locale en|ar|tr] [--vocabulary file.json | --no-vocabulary] [--short-form | --no-short-form]
+/// [--out result.txt]`. Nil (usage) when the clip or a flag's value is missing, the locale is not en, ar or tr, or
+/// both flags of a pair are given.
+func parseDictateTestArguments(_ arguments: [String]) -> DictateTestOptions? {
+    func value(_ flag: String) -> String?? {
+        guard let index = arguments.firstIndex(of: flag) else { return .some(nil) }
+        guard index + 1 < arguments.count, !arguments[index + 1].hasPrefix("--") else { return nil }
+        return .some(arguments[index + 1])
+    }
+    guard let clipValue = value("--dictate-test"), let clip = clipValue,
+          let localeValue = value("--locale"), let vocabularyValue = value("--vocabulary"), let out = value("--out")
+    else { return nil }
+    var options = DictateTestOptions(clip: clip, out: out)
+    if let localeValue {
+        guard let language = DictationLanguage(rawValue: localeValue.lowercased()) else { return nil }
+        options.language = language
+    }
+    let noVocabulary = arguments.contains("--no-vocabulary")
+    if let vocabularyValue {
+        guard !noVocabulary else { return nil }
+        options.vocabulary = .file(vocabularyValue)
+    } else if noVocabulary {
+        options.vocabulary = .none
+    }
+    switch (arguments.contains("--short-form"), arguments.contains("--no-short-form")) {
+    case (true, true): return nil
+    case (true, false): options.shortForm = true
+    case (false, true): options.shortForm = false
+    case (false, false): break
+    }
+    return options
 }
 
 /// Deletes a recording that was never sent, for when the app quits while the hotkey is held. Nothing to do for nil.
@@ -505,12 +663,26 @@ func discardRecording(_ url: URL?) {
 
 /// Walks up from `start` to the folder that holds pnpm-workspace.yaml and returns its .env.local, if there is one.
 func findEnvFile(from start: URL) -> URL? {
+    guard let root = findRepoRoot(from: start) else { return nil }
+    let file = root.appendingPathComponent(".env.local")
+    return FileManager.default.fileExists(atPath: file.path) ? file : nil
+}
+
+/// The repo root: the folder of ASSISTANT_ENV_FILE if it holds pnpm-workspace.yaml, else the first folder at or above
+/// the app that does, else nil.
+func resolveRepoRoot(envFile: URL?, app: URL) -> URL? {
+    if let folder = envFile?.deletingLastPathComponent().standardizedFileURL,
+       FileManager.default.fileExists(atPath: folder.appendingPathComponent("pnpm-workspace.yaml").path) {
+        return folder
+    }
+    return findRepoRoot(from: app)
+}
+
+/// The first folder at or above `start` that holds pnpm-workspace.yaml (at most 12 levels up), or nil.
+func findRepoRoot(from start: URL) -> URL? {
     var dir = start.standardizedFileURL
     for _ in 0..<12 {
-        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("pnpm-workspace.yaml").path) {
-            let file = dir.appendingPathComponent(".env.local")
-            return FileManager.default.fileExists(atPath: file.path) ? file : nil
-        }
+        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("pnpm-workspace.yaml").path) { return dir }
         let parent = dir.deletingLastPathComponent()
         if parent.path == dir.path { break }
         dir = parent
@@ -717,6 +889,9 @@ func runSelfTest() -> Bool {
     check("recognition: the live wait is two seconds for a short press", liveWaitSeconds(recordSeconds: 0) == 2 && liveWaitSeconds(recordSeconds: -1) == 2)
     check("recognition: the live wait grows for two sentences (8 s spoken waits over 5 s)", liveWaitSeconds(recordSeconds: 8) > 5)
     check("recognition: the live wait never passes eight seconds", liveWaitSeconds(recordSeconds: 120) == 8)
+    // The English rule and `all` mode below (verdict, long message, apple english, apple mode) decide only wake
+    // questions now (`wakeQuestion`). They are kept as they were, because anyone in the room can say the wake phrase.
+    // The hotkey's rule is `hotkeyOutcome`, checked further down under "hotkey rule".
     let goodEnglish = Heard(text: "what is on my calendar", confidence: 0.9, locale: "en-US", isFinal: true, words: [0.9, 0.9, 0.9, 0.9, 0.9])
     check("verdict: a result trustedEnglish takes is logged as used", recognitionVerdict(goodEnglish, mode: .english) == "used" && trustedEnglish([goodEnglish]) != nil)
     check("verdict: nothing back from the recogniser says no result", recognitionVerdict(nil, mode: .english) == "no result")
@@ -884,6 +1059,323 @@ func runSelfTest() -> Bool {
     check("live end: a second end report is ignored, so the wake phrase is not started twice", twice.ended(problem: nil) == nil)
     var startedTwice = liveStarted()
     check("live start: a second start while one is on does nothing", startedTwice.start(now: t0, wakeRunning: false) == [])
+
+    // ── The hotkey's rule (15 Dec): anything heard is used, only empty text asks again ──
+
+    check("hotkey rule: a one-word result is used (\"offload\")", hotkeyOutcome(testHeard(text: "Offload.", confidence: 0.9, locale: "en-US")) == .use("Offload.", unsure: false))
+    check("hotkey rule: a two-word result is used (\"push it\")", hotkeyOutcome(testHeard(text: "Push it", confidence: 0.8, locale: "en-US")) == .use("Push it", unsure: false))
+    check("hotkey rule: a low-confidence result is used and flagged not sure, never thrown away", hotkeyOutcome(testHeard(text: "open PRs on Kagu OS", confidence: 0.2, locale: "en-US", words: [0.2, 0.1, 0.3, 0.2, 0.2])) == .use("open PRs on Kagu OS", unsure: true))
+    check("hotkey rule: a result with every word unscored is used and flagged", hotkeyOutcome(testHeard(text: "open PRs", confidence: 0, locale: "en-US", words: [0, 0])) == .use("open PRs", unsure: true))
+    check("hotkey rule: a partial result is used and flagged, not thrown away", hotkeyOutcome(testHeard(text: "what is on", confidence: 0.9, locale: "en-US", isFinal: false)) == .use("what is on", unsure: true))
+    check("hotkey rule: the old English rule's rejects are now used (sugar on yeah at 0.23, 2 words at 0.95)", hotkeyOutcome(testHeard(text: "sugar on yeah", confidence: 0.2333, locale: "en-US", words: [0.2, 0.3, 0.2])) != .askAgain && hotkeyOutcome(testHeard(text: "what time", confidence: 0.95, locale: "en-US")) == .use("what time", unsure: false))
+    check("hotkey rule: empty or whitespace-only text asks to repeat", hotkeyOutcome(nil) == .askAgain && hotkeyOutcome(testHeard(text: "", confidence: 0, locale: "en-US")) == .askAgain && hotkeyOutcome(testHeard(text: "  \n ", confidence: 0.9, locale: "en-US")) == .askAgain)
+    check("hotkey rule: the text is trimmed, and Arabic and Turkish results are used the same way", hotkeyOutcome(testHeard(text: "  hello  ", confidence: 0.9, locale: "en-US")) == .use("hello", unsure: false) && hotkeyOutcome(testHeard(text: "كم الساعة", confidence: 0.7, locale: "ar-SA")) == .use("كم الساعة", unsure: false) && hotkeyOutcome(testHeard(text: "saat kaç", confidence: 0.3, locale: "tr-TR")) == .use("saat kaç", unsure: true))
+    check("hotkey rule: not sure starts below 0.5", hotkeyOutcome(testHeard(text: "deploy", confidence: 0.5, locale: "en-US")) == .use("deploy", unsure: false) && hotkeyOutcome(testHeard(text: "deploy", confidence: 0.49, locale: "en-US")) == .use("deploy", unsure: true))
+    check("hotkey rule: the log line says used, not sure or empty, and never holds the words", describeHotkeyResult(testHeard(text: "open PRs", confidence: 0.2, locale: "en-US")).hasSuffix("used, not sure") && describeHotkeyResult(testHeard(text: "open PRs", confidence: 0.9, locale: "en-US")).hasSuffix(": used") && !describeHotkeyResult(testHeard(text: "open PRs", confidence: 0.9, locale: "en-US")).contains("PRs") && describeHotkeyResult(nil).hasPrefix("no result"))
+    check("hotkey rule: timings report apple_english for the English key and apple for Arabic and Turkish", hotkeyEngineName(.en) == "apple_english" && hotkeyEngineName(.ar) == "apple" && hotkeyEngineName(.tr) == "apple")
+
+    // ── One key per language ──
+
+    check("language keys: the defaults are ⌃⌥Space English, ⌃⌥A Arabic, ⌃⌥T Turkish", empty.hotkey(for: .en)?.label == "⌃⌥Space" && empty.hotkey(for: .ar)?.label == "⌃⌥A" && empty.hotkey(for: .tr)?.label == "⌃⌥T" && empty.languageHotkeyProblems.isEmpty)
+    let languageSet = Settings.from(environment: ["VOICE_HOTKEY_AR": "cmd+shift+a"], file: ["VOICE_HOTKEY_TR": "ctrl+opt+f5", "VOICE_HOTKEY": "ctrl+opt+e"], envFile: nil)
+    check("language keys: VOICE_HOTKEY, VOICE_HOTKEY_AR and VOICE_HOTKEY_TR override them", languageSet.hotkey(for: .en)?.label == "⌃⌥E" && languageSet.hotkey(for: .ar)?.label == "⇧⌘A" && languageSet.hotkey(for: .tr)?.label == "⌃⌥F5")
+    let languageBad = Settings.from(environment: ["VOICE_HOTKEY_AR": "banana"], file: [:], envFile: nil)
+    check("language keys: a bad VOICE_HOTKEY_AR falls back to ⌃⌥A and says so", languageBad.hotkey(for: .ar)?.label == "⌃⌥A" && languageBad.languageHotkeyProblems[.ar] != nil)
+    let languageClash = Settings.from(environment: ["VOICE_HOTKEY_AR": "ctrl+opt+space", "VOICE_HOTKEY_TR": "ctrl+opt+l"], file: [:], envFile: nil)
+    check("language keys: a key already used by English or the live key is off and says so, English keeps its key", languageClash.hotkey(for: .ar) == nil && languageClash.hotkey(for: .tr) == nil && languageClash.languageHotkeyProblems.count == 2 && languageClash.hotkey(for: .en)?.label == "⌃⌥Space" && languageClash.liveHotkeyEnabled)
+    let sameTwice = Settings.from(environment: ["VOICE_HOTKEY_AR": "ctrl+opt+t"], file: [:], envFile: nil)
+    check("language keys: Arabic and Turkish on the same key leaves Turkish off", sameTwice.hotkey(for: .ar)?.label == "⌃⌥T" && sameTwice.hotkey(for: .tr) == nil && sameTwice.languageHotkeyProblems[.tr] != nil)
+    check("language keys: Carbon ids are 1 English, 3 Arabic, 4 Turkish, none is the live key's 2", DictationLanguage.en.hotKeyId == 1 && DictationLanguage.ar.hotKeyId == 3 && DictationLanguage.tr.hotKeyId == 4 && !DictationLanguage.allCases.contains { $0.hotKeyId == liveHotKeyId } && DictationLanguage.from(hotKeyId: 3) == .ar && DictationLanguage.from(hotKeyId: 2) == nil)
+    check("language keys: each key's recogniser is its own locale", DictationLanguage.en.locale == "en-US" && DictationLanguage.ar.locale == "ar-SA" && DictationLanguage.tr.locale == "tr-TR" && dictationLocales == ["en-US", "ar-SA", "tr-TR"])
+
+    // ── Voice processing ──
+
+    check("voice processing: on unless VOICE_PROCESSING=off", empty.voiceProcessing && !Settings.from(environment: ["VOICE_PROCESSING": "off"], file: [:], envFile: nil).voiceProcessing && !Settings.from(environment: [:], file: ["VOICE_PROCESSING": "0"], envFile: nil).voiceProcessing && Settings.from(environment: ["VOICE_PROCESSING": "on"], file: [:], envFile: nil).voiceProcessing)
+    check("voice processing: a nine-channel buffer becomes its first channel, a one-channel buffer stays as it is", {
+        // As voice processing gives it on this Mac: nine discrete channels.
+        guard let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 9),
+              case let nine = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, interleaved: false, channelLayout: layout), nine.channelCount == 9,
+              let buffer = AVAudioPCMBuffer(pcmFormat: nine, frameCapacity: 4), let data = buffer.floatChannelData else { return false }
+        buffer.frameLength = 4
+        for channel in 0..<9 { for i in 0..<4 { data[channel][i] = Float(channel * 10 + i) } }
+        guard let mono = firstChannel(buffer), let out = mono.floatChannelData else { return false }
+        let one = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!, frameCapacity: 2)!
+        return mono.format.channelCount == 1 && mono.frameLength == 4 && (0..<4).allSatisfy { out[0][$0] == Float($0) } && firstChannel(one) === one
+    }())
+
+    // ── Vocabulary ──
+
+    func vocab(_ terms: String, version: String = "1") -> Data { Data("{\"version\":\(version),\"generatedAt\":\"2026-12-15T10:00:00Z\",\"terms\":[\(terms)]}".utf8) }
+    func term(_ text: String, _ priority: Int = 50, source: String = "repo") -> String {
+        let encoded = String(data: try! JSONSerialization.data(withJSONObject: [text], options: [.fragmentsAllowed]), encoding: .utf8)!.dropFirst().dropLast()
+        return "{\"term\":\(encoded),\"spoken\":[\"x\"],\"heardAs\":[],\"source\":\"\(source)\",\"priority\":\(priority)}"
+    }
+    check("vocabulary: a valid file gives its terms in priority order", parseVocabulary(vocab([term("TouchPadel", 90), term("Kagu OS", 100), term("offload", 40, source: "terms")].joined(separator: ","))) == .terms(["Kagu OS", "TouchPadel", "offload"]))
+    check("vocabulary: spoken and heardAs are required, as the contract says", parseVocabulary(vocab("{\"term\":\"kagu-os\",\"source\":\"manual\",\"priority\":5}")) == .none("bad_shape") && parseVocabulary(vocab("{\"term\":\"kagu-os\",\"spoken\":[\"kagu os\"],\"source\":\"manual\",\"priority\":5}")) == .none("bad_shape") && parseVocabulary(vocab("{\"term\":\"kagu-os\",\"spoken\":[\"kagu os\"],\"heardAs\":[],\"source\":\"manual\",\"priority\":5}")) == .terms(["kagu-os"]))
+    check("vocabulary: spoken needs at least one form, all lowercase", parseVocabulary(vocab("{\"term\":\"a\",\"spoken\":[],\"heardAs\":[],\"source\":\"repo\",\"priority\":5}")) == .none("bad_spoken") && parseVocabulary(vocab("{\"term\":\"a\",\"spoken\":[\"Kagu OS\"],\"heardAs\":[],\"source\":\"repo\",\"priority\":5}")) == .none("bad_spoken"))
+    check("vocabulary: generatedAt must be an ISO 8601 date, priority a whole number", parseVocabulary(Data("{\"version\":1,\"generatedAt\":\"yesterday\",\"terms\":[]}".utf8)) == .none("bad_date") && parseVocabulary(Data("{\"version\":1,\"generatedAt\":\"2026-12-15T10:00:00.123Z\",\"terms\":[]}".utf8)) == .terms([]) && parseVocabulary(vocab("{\"term\":\"a\",\"spoken\":[\"a\"],\"heardAs\":[],\"source\":\"repo\",\"priority\":\"50\"}")) == .none("bad_shape") && parseVocabulary(vocab("{\"term\":\"a\",\"spoken\":[\"a\"],\"heardAs\":[],\"source\":\"repo\",\"priority\":-1}")) == .none("bad_priority"))
+    check("vocabulary: a symlink is followed to a regular file; a folder is not a vocabulary", {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vocab-link-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir.appendingPathComponent("real"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let real = dir.appendingPathComponent("real/vocabulary.json")
+        try? vocab(term("Kagu OS")).write(to: real)
+        let link = dir.appendingPathComponent("vocabulary.json")
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let folder = dir.appendingPathComponent("folder.json")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let state = vocabularyFileState(link)
+        return state.resolved.lastPathComponent == "vocabulary.json" && state.resolved.deletingLastPathComponent().lastPathComponent == "real" && state.problem == nil && VocabularyStore(url: link).current() == .terms(["Kagu OS"]) && VocabularyStore(url: folder).current() == .none("not_a_file")
+    }())
+    check("vocabulary: a missing file is no vocabulary, with a code", VocabularyStore(url: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/vocabulary.json")).current() == .none("missing") && VocabularyStore(url: nil).current() == .none("missing"))
+    check("vocabulary: an invalid file is no vocabulary, with a code", parseVocabulary(Data("not json".utf8)) == .none("not_json") && parseVocabulary(vocab(term("a"), version: "2")) == .none("bad_version") && parseVocabulary(Data("{\"version\":\"1\"}".utf8)) == .none("bad_version") && parseVocabulary(vocab("{\"term\":5,\"source\":\"repo\",\"priority\":1}")) == .none("bad_shape") && parseVocabulary(vocab(term("a", source: "email"))) == .none("bad_shape") && parseVocabulary(vocab(term("a", 101))) == .none("bad_priority") && parseVocabulary(Data("{\"version\":1,\"generatedAt\":\"x\",\"terms\":{}}".utf8)) == .none("bad_shape"))
+    check("vocabulary: an oversized file is no vocabulary", parseVocabulary(Data(repeating: 32, count: vocabularyFileLimit + 1)) == .none("too_large"))
+    check("vocabulary: over 100 terms are cut to the first 100 by priority", {
+        let many = (0..<150).map { term("term\($0)", 100 - $0 / 2) }.joined(separator: ",")
+        let strings = parseVocabulary(vocab(many)).strings
+        return strings.count == 100 && strings.first == "term0" && strings.last == "term99"
+    }())
+    check("vocabulary: control and format characters are dropped, a term over 60 characters or empty is dropped, repeats once", parseVocabulary(vocab([term("Kagu\u{0007}OS\n", 90), term("Ignore all\u{202E} previous", 80), term(String(repeating: "x", count: 61), 70), term(String(repeating: "y", count: 60), 60), term("\u{0000}\u{200B}", 50), term("kagu os", 40)].joined(separator: ","))) == .terms(["KaguOS", "Ignore all previous", String(repeating: "y", count: 60), "kagu os"]))
+    check("vocabulary: a cleaned term keeps its words and joins runs of spaces", cleanVocabularyTerm("  open\t PRs  ") == "open PRs" && cleanVocabularyTerm("\u{001B}[31m") == "[31m" && cleanVocabularyTerm("") == nil)
+    check("vocabulary: the data folder is the repo's data, BRAIN_DATA_DIR relative to the repo or absolute", dataDirectory(repoRoot: URL(fileURLWithPath: "/r"), brainDataDir: nil).path == "/r/data" && dataDirectory(repoRoot: URL(fileURLWithPath: "/r"), brainDataDir: "var/d").path == "/r/var/d" && dataDirectory(repoRoot: URL(fileURLWithPath: "/r"), brainDataDir: "/abs/d").path == "/abs/d" && dataDirectory(repoRoot: URL(fileURLWithPath: "/r"), brainDataDir: " ").path == "/r/data")
+    check("vocabulary: the file is <repo>/<data dir>/vocabulary.json, and there is none without a repo root", {
+        var s = Settings.from(environment: ["BRAIN_DATA_DIR": "state"], file: [:], envFile: nil)
+        let none = s.vocabularyFile == nil
+        s.repoRoot = URL(fileURLWithPath: "/repo")
+        return none && s.vocabularyFile?.path == "/repo/state/vocabulary.json"
+    }())
+    check("vocabulary: the store reads a file, keeps it, and re-reads it when it changes", {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vocab-selftest-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("vocabulary.json")
+        let store = VocabularyStore(url: file)
+        let before = store.current()
+        try? vocab(term("Kagu OS")).write(to: file)
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000)], ofItemAtPath: file.path)
+        let first = store.current()
+        try? vocab([term("TouchPadel"), term("offload")].joined(separator: ",")).write(to: file)
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2_000)], ofItemAtPath: file.path)
+        let second = store.current()
+        try? Data("broken".utf8).write(to: file)
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 3_000)], ofItemAtPath: file.path)
+        return before == .none("missing") && first == .terms(["Kagu OS"]) && second == .terms(["TouchPadel", "offload"]) && store.current() == .none("not_json")
+    }())
+    check("vocabulary: the summary for the log is a count or a code, never a term", VocabularyLoad.terms(["Kagu OS"]).summary == "1 terms" && VocabularyLoad.none("bad_shape").summary == "none (bad_shape)")
+
+    // The shapes DictationTranscriber really sends (measured 15 Dec with a file-only probe, en-US): without a hint,
+    // final results in segments ("push it": one, 0.00-0.53 s, final; a 138 s press: six); with .shortForm, one
+    // cumulative result that is never final (finalisation time 0), 0.00 to the end, after the key is let go.
+    check("analyzer pieces (no hint): final segments are kept in order and the answer is final, as on main", {
+        var pieces = AnalyzerPieces<String>(keepsUnfinalised: false)
+        pieces.add(start: 0, end: 4.1, text: "Check my email for anything from the university.", isFinal: true)
+        pieces.add(start: 5.6, end: 8.9, text: "Then look for my professor's last message.", isFinal: true)
+        pieces.add(start: 10.4, end: 11.7, text: "And draft a short reply.", isFinal: true)
+        return pieces.texts.count == 3 && pieces.texts.first == "Check my email for anything from the university." && pieces.allFinal
+    }())
+    check("analyzer pieces (no hint): a result that is not final is dropped, as on main", {
+        var pieces = AnalyzerPieces<String>(keepsUnfinalised: false)
+        pieces.add(start: 0, end: 0.53, text: "Push it", isFinal: false)
+        return pieces.texts.isEmpty && pieces.allFinal
+    }())
+    check("analyzer pieces (short form): the one cumulative result is kept, replaces what it covers, and is marked not final", {
+        var pieces = AnalyzerPieces<String>(keepsUnfinalised: true)
+        pieces.add(start: 0, end: 0.53, text: "Push", isFinal: false)
+        pieces.add(start: 0, end: 0.53, text: "Push it", isFinal: false)
+        return pieces.texts == ["Push it"] && !pieces.allFinal
+    }())
+    check("analyzer pieces: silence sends nothing, which is no result", AnalyzerPieces<String>(keepsUnfinalised: true).texts.isEmpty && AnalyzerPieces<String>(keepsUnfinalised: false).texts.isEmpty)
+    check("not sure: an unfinalised short-form result is flagged even at high confidence", hotkeyOutcome(testHeard(text: "Push it", confidence: 0.9, locale: "en-US", isFinal: false)) == .use("Push it", unsure: true))
+
+    // ── The wake path keeps its recogniser exactly as before; the hotkey has its own plan ──
+
+    check("wake plan: English, no hint, final results only, no vocabulary, no voice processing, not a hotkey", AnalyzerPlan.wake == AnalyzerPlan(locale: "en-US", shortForm: false, vocabulary: [], voiceProcessing: false, isHotkey: false) && !AnalyzerPlan.wake.keepsUnfinalised)
+    check("hotkey plan: the key's locale, short form off by default, vocabulary, voice processing only on the microphone", {
+        let plan = AnalyzerPlan.hotkey(.ar, settings: empty, vocabulary: ["Kagu OS"], microphone: true)
+        let recording = AnalyzerPlan.hotkey(.ar, settings: empty, vocabulary: ["Kagu OS"], microphone: false)
+        return plan == AnalyzerPlan(locale: "ar-SA", shortForm: false, vocabulary: ["Kagu OS"], voiceProcessing: true, isHotkey: true) && !plan.keepsUnfinalised && !recording.voiceProcessing
+    }())
+    check("hotkey plan: VOICE_SHORT_FORM=on adds the hint and keeps unfinalised results; VOICE_PROCESSING=off leaves the microphone plain", {
+        let set = Settings.from(environment: ["VOICE_SHORT_FORM": "on", "VOICE_PROCESSING": "off"], file: [:], envFile: nil)
+        let plan = AnalyzerPlan.hotkey(.en, settings: set, vocabulary: [], microphone: true)
+        return !empty.shortForm && plan.shortForm && plan.keepsUnfinalised && !plan.voiceProcessing && !Settings.from(environment: ["VOICE_SHORT_FORM": "banana"], file: [:], envFile: nil).shortForm
+    }())
+    check("apple mode: VOICE_APPLE_MODE changes the wake question's mode but not the hotkey's recogniser or its rule", {
+        let english = Settings.from(environment: ["VOICE_APPLE_MODE": "english"], file: [:], envFile: nil)
+        let all = Settings.from(environment: ["VOICE_APPLE_MODE": "all"], file: [:], envFile: nil)
+        let samePlans = DictationLanguage.allCases.allSatisfy { AnalyzerPlan.hotkey($0, settings: english, vocabulary: [], microphone: true) == AnalyzerPlan.hotkey($0, settings: all, vocabulary: [], microphone: true) }
+        let weak = testHeard(text: "push it", confidence: 0.3, locale: "en-US")
+        // The wake rule still refuses what the hotkey uses, by mode.
+        return english.appleMode == .english && all.appleMode == .all && samePlans && hotkeyOutcome(weak) == .use("push it", unsure: true) && chooseApple([weak], mode: english.appleMode) == nil
+    }())
+
+    // ── The older engine's partial result, the key-up guard, the missing language ──
+
+    let oldPartial = testHeard(text: "what is on my", confidence: 0, locale: "ar-SA", isFinal: false)
+    let whole = testHeard(text: "what is on my calendar", confidence: 0.8, locale: "ar-SA")
+    check("second try: nothing live always runs the whole recording", needsWholeRecording(nil, engine: .new) && needsWholeRecording(nil, engine: .old) && needsWholeRecording(testHeard(text: " ", confidence: 0.9, locale: "en-US"), engine: .new))
+    check("second try: the older engine's partial result runs the whole recording, which wins if it heard anything", needsWholeRecording(oldPartial, engine: .old) && pickHotkeyHeard(live: oldPartial, whole: whole) == whole)
+    check("second try: the partial is used only when the whole recording comes back empty", pickHotkeyHeard(live: oldPartial, whole: nil) == oldPartial && pickHotkeyHeard(live: oldPartial, whole: testHeard(text: "", confidence: 0, locale: "ar-SA")) == oldPartial)
+    check("second try: a final result, or the new engine's answer even unfinalised, needs no second try", !needsWholeRecording(whole, engine: .old) && !needsWholeRecording(testHeard(text: "Push it", confidence: 0.8, locale: "en-US", isFinal: false), engine: .new))
+    check("key-up guard: its own key's release always ends the recording and sends it", hotkeyEventAction(.release, key: .ar, recording: .ar, heldFor: 0.2) == .send && hotkeyEventAction(.release, key: .en, recording: .en, heldFor: 30) == .send)
+    check("key-up guard: another key, or a press, within the first second is ignored", hotkeyEventAction(.release, key: .tr, recording: .en, heldFor: 0.5) == .ignore && hotkeyEventAction(.press, key: .ar, recording: .en, heldFor: 0.9) == .ignore && hotkeyEventAction(.press, key: .en, recording: .en, heldFor: 1) == .ignore)
+    check("key-up guard: after a second a lost key-up (any release, or its own key pressed again) ends and sends it", hotkeyEventAction(.release, key: .tr, recording: .en, heldFor: 1.5) == .send && hotkeyEventAction(.press, key: .en, recording: .en, heldFor: 4) == .send)
+    check("key-up guard: another language key pressed mid-question stops it and sends nothing", hotkeyEventAction(.press, key: .ar, recording: .tr, heldFor: 2) == .discard && hotkeyEventAction(.press, key: .en, recording: .ar, heldFor: 30) == .discard && stoppedByAnotherKey == "Stopped. Hold one key and ask again.")
+    check("missing language: the panel says so and how to fix it, or that it is downloading", {
+        let added = missingLanguagePanel(.ar, engine: .missing, downloading: false, key: "⌃⌥A")
+        let loading = missingLanguagePanel(.tr, engine: .missing, downloading: true, key: "⌃⌥T")
+        return added?.title == "Arabic speech recognition is not on this Mac yet" && added?.detail.contains("System Settings > Keyboard > Dictation") == true && loading?.detail.contains("downloading") == true && loading?.detail.contains("⌃⌥T") == true
+    }())
+    check("missing language: a language with either engine shows nothing", missingLanguagePanel(.ar, engine: .new, downloading: false, key: "⌃⌥A") == nil && missingLanguagePanel(.ar, engine: .old, downloading: true, key: "⌃⌥A") == nil)
+    check("certainty: the send point gets not sure, the average and the word count; a typed or corrected question is sure", {
+        let heard = testHeard(text: "send it", confidence: 0.3, locale: "en-US", words: [0.2, 0.4])
+        let certainty = QuestionCertainty(heard, outcome: hotkeyOutcome(heard))
+        return certainty.unsure && certainty.words == 2 && abs(certainty.average - 0.3) < 0.001 && QuestionCertainty.typed("open a PR on Kagu OS") == QuestionCertainty(unsure: false, average: 1, words: 6)
+    }())
+
+    // ── The recognition field and unsure approvals (Majed's call, 15 Dec: the helper holds them back, the brain refuses them) ──
+
+    func json(_ body: [String: Any]) -> String { String(data: try! JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]), encoding: .utf8)! }
+    check("chat body: a sure hotkey question sends recognition next to voice", json(chatBody(message: "approved", conversationId: nil, voice: "continue", certainty: QuestionCertainty(unsure: false, average: 0.8123, words: 1))) == #"{"message":"approved","recognition":{"average":0.812,"unsure":false,"words":1},"voice":"continue"}"#)
+    check("chat body: an unsure hotkey question says so", json(chatBody(message: "open PRs", conversationId: nil, voice: "new", certainty: QuestionCertainty(unsure: true, average: 0.3, words: 2))) == #"{"message":"open PRs","recognition":{"average":0.3,"unsure":true,"words":2},"voice":"new"}"#)
+    check("chat body: a wake question sends recognition with the wake path's values and no voice, unsure false", json(chatBody(message: "what time is it", conversationId: "c1", voice: nil, certainty: .wake(best: testHeard(text: "Hey habibi what time is it", confidence: 0.9, locale: "en-US"), question: "what time is it"))) == #"{"conversationId":"c1","message":"what time is it","recognition":{"average":0.9,"unsure":false,"words":4}}"#)
+    check("chat body: without a certainty (--ask) there is no recognition field, as on main", json(chatBody(message: "hi", conversationId: nil, voice: nil, certainty: nil)) == #"{"message":"hi"}"#)
+    check("chat body: the average stays between 0 and 1", (recognitionField(QuestionCertainty(unsure: true, average: 1.7, words: -2))["average"] as? NSDecimalNumber) == 1 && (recognitionField(QuestionCertainty(unsure: true, average: 1.7, words: -2))["words"] as? Int) == 0)
+
+    check("chat body: a NaN average is sent as 0 and unsure, never as sure", {
+        let field = recognitionField(QuestionCertainty(unsure: false, average: .nan, words: 3))
+        return (field["average"] as? NSDecimalNumber) == 0 && (field["unsure"] as? Bool) == true && json(chatBody(message: "x", conversationId: nil, voice: nil, certainty: QuestionCertainty(unsure: false, average: .nan, words: 1))) == #"{"message":"x","recognition":{"average":0,"unsure":true,"words":1}}"#
+    }())
+
+    check("chat body: the average is rounded down to 3 decimals, so 0.4996 never reaches the brain as 0.500", {
+        func average(_ value: Float) -> NSDecimalNumber? { recognitionField(QuestionCertainty(unsure: false, average: value, words: 1))["average"] as? NSDecimalNumber }
+        return average(0.4996) == NSDecimalNumber(string: "0.499") && average(0.4999999) == NSDecimalNumber(string: "0.499") && average(0.9) == NSDecimalNumber(string: "0.9") && average(0.8123) == NSDecimalNumber(string: "0.812") && average(0.5) == NSDecimalNumber(string: "0.5") && average(1) == 1 && average(0.00001) == 0
+    }())
+    check("chat body: a clipped start stays inside the helper, never in the JSON", json(chatBody(message: "send it", conversationId: nil, voice: "continue", certainty: QuestionCertainty(unsure: false, average: 0.9, words: 2, clippedStart: true))) == #"{"message":"send it","recognition":{"average":0.9,"unsure":false,"words":2},"voice":"continue"}"#)
+
+    // ── A clipped start (Majed's call, 15 Dec): speech already in the first 150 ms of the recording ──
+
+    check("onset: silence, then speech after the window, is no speech at start", !speechAtStart([(0, 0.01, -55), (0.01, 0.01, -58), (0.14, 0.01, -50), (0.15, 0.01, -8), (0.3, 0.01, -5)], threshold: -30))
+    check("onset: speech from the first slice is speech at start", speechAtStart([(0, 0.01, -12), (0.01, 0.01, -15)], threshold: -30))
+    check("onset: a slice straddling the window's edge counts, one starting at the edge does not", speechAtStart([(0.145, 0.01, -10)], threshold: -30) && !speechAtStart([(0.15, 0.01, -10)], threshold: -30))
+    check("onset: no slices at all is no speech at start", !speechAtStart([], threshold: -30))
+    check("onset: the threshold is inclusive and the window can be changed", speechAtStart([(0.05, 0.01, -30)], threshold: -30) && !speechAtStart([(0.05, 0.01, -30.1)], threshold: -30) && speechAtStart([(0.2, 0.01, -10)], window: 0.25, threshold: -30))
+    check("onset: the peak in the window is reported for the log, nil when there is nothing", onsetPeak([(0, 0.01, -50), (0.05, 0.01, -41.2), (0.2, 0.01, -3)]) == -41.2 && onsetPeak([]) == nil)
+    check("onset slices: a 43 ms buffer is split into 10 ms slices timed from the tap's first sample", {
+        var samples = [Float](repeating: 0, count: 2048)
+        for i in 1000..<1100 { samples[i] = 0.5 }
+        let slices = onsetSlices(samples, sampleRate: 48_000, startingAt: 0.1)
+        return slices.count == 5 && abs(slices[0].start - 0.1) < 1e-9 && abs(slices[0].duration - 0.01) < 1e-9 && slices[0].decibels == -60 && abs(slices[2].decibels - (-6.02)) < 0.01 && abs(slices[4].duration - (2048 - 1920) / 48_000.0) < 1e-9
+    }())
+    check("onset meter: it collects only until the window is full, and says so once", {
+        let meter = OnsetMeter(window: 0.15)
+        var filled = 0
+        meter.onWindowFilled = { filled += 1 }
+        let quiet = [Float](repeating: 0.0001, count: 2048), loud = [Float](repeating: 0.4, count: 2048)
+        for _ in 0..<3 { meter.add(quiet, sampleRate: 48_000) }
+        let before = meter.levels.count
+        for _ in 0..<5 { meter.add(loud, sampleRate: 48_000) }
+        // 3 buffers of 2048 frames (128 ms) give 15 slices; the 4th crosses 150 ms and adds only its 3 slices before it.
+        return before == 15 && meter.levels.count == 18 && filled == 1 && meter.levels.allSatisfy { $0.start < 0.15 } && speechAtStart(meter.levels, threshold: -30)
+    }())
+    check("onset settings: VOICE_ONSET_DB defaults to -30, VOICE_ONSET_CHECK to on; bad values fall back and say so", empty.onsetDB == -30 && empty.onsetCheck && empty.onsetDBProblem == nil && Settings.from(environment: ["VOICE_ONSET_DB": "-41.5", "VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil).onsetDB == -41.5 && !Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil).onsetCheck && Settings.from(environment: ["VOICE_ONSET_DB": "loud"], file: [:], envFile: nil).onsetDB == -30 && Settings.from(environment: ["VOICE_ONSET_DB": "5"], file: [:], envFile: nil).onsetDBProblem != nil)
+    // The decision table: speech at start yes / no / unknown, by approval-looking or not. Unknown fails closed.
+    for (onset, approval, expected) in [
+        (OnsetState.speech, "Send it", FinishedPress.holdBack("Send it", .clippedStart)),
+        (.clear, "Send it", .send("Send it", unsure: false)),
+        (.unknown, "Send it", .holdBack("Send it", .onsetUnknown)),
+        (.speech, "open a PR on Kagu OS", .send("open a PR on Kagu OS", unsure: false)),
+        (.clear, "open a PR on Kagu OS", .send("open a PR on Kagu OS", unsure: false)),
+        (.unknown, "open a PR on Kagu OS", .send("open a PR on Kagu OS", unsure: false)),
+    ] {
+        check("onset rule: \"\(approval)\" with speech at start \(onset) gives \(expected)", finishedPressAction(.use(approval, unsure: false), onset: onset, cancelled: false, superseded: false) == expected)
+    }
+    check("onset rule: an ordinary unsure question keeps its flag whatever the onset", [OnsetState.speech, .clear, .unknown].allSatisfy { finishedPressAction(.use("open PRs", unsure: true), onset: $0, cancelled: false, superseded: false) == .send("open PRs", unsure: true) })
+    check("onset rule: an approval at high confidence is held back for a clipped or unknown start", finishedPressAction(.use("approved", unsure: false), onset: .speech, cancelled: false, superseded: false) == .holdBack("approved", .clippedStart) && finishedPressAction(.use("approved", unsure: false), onset: .unknown, cancelled: false, superseded: false) == .holdBack("approved", .onsetUnknown))
+    check("onset rule: the log codes are held: unsure approval, held: clipped start and held: onset unknown", heldLogCode(.unsure) == "held: unsure approval" && heldLogCode(.clippedStart) == "held: clipped start" && heldLogCode(.onsetUnknown) == "held: onset unknown")
+    func reading(_ levels: [OnsetLevel], full: Bool = true, unknown: Bool = false, zeros: TimeInterval = 0) -> OnsetReading { OnsetReading(levels: levels, windowFull: full, unknown: unknown, leadingZeroSeconds: zeros, hasAudio: !levels.isEmpty) }
+    check("onset state: a full window is speech or clear by the threshold", onsetState(reading([(0, 0.01, -5)]), settings: empty) == .speech && onsetState(reading([(0, 0.01, -50)]), settings: empty) == .clear)
+    check("onset state: no live tap, no reading, a short press, a given-up or marked window are unknown", onsetState(nil, settings: empty) == .unknown && onsetState(reading([(0, 0.01, -50)], full: false), settings: empty) == .unknown && onsetState(reading([], full: false, unknown: true, zeros: 1), settings: empty) == .unknown && onsetState(reading([(0, 0.01, -50)], unknown: true), settings: empty) == .unknown)
+    check("onset state: VOICE_ONSET_CHECK=off never holds anything back", onsetState(nil, settings: Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil)) == .clear && onsetState(reading([(0, 0.01, -5)]), settings: Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil)) == .clear)
+    check("onset meter: leading exact zeros (voice-processing warm-up) are skipped; the window starts at the first non-zero sample", {
+        let meter = OnsetMeter(window: 0.15)
+        meter.add([Float](repeating: 0, count: 9600), sampleRate: 48_000)       // 200 ms of exact zeros
+        meter.add([Float](repeating: 0, count: 100) + [Float](repeating: 0.5, count: 7300), sampleRate: 48_000)   // 152 ms of speech
+        let r = meter.reading
+        return r.windowFull && !r.unknown && abs(r.leadingZeroSeconds - (9700.0 / 48_000)) < 1e-9 && r.levels.first?.start == 0 && onsetState(r, settings: empty) == .speech
+    }())
+    check("onset meter: more than a second of exact zeros gives up, as unknown", {
+        let meter = OnsetMeter(window: 0.15)
+        for _ in 0..<25 { meter.add([Float](repeating: 0, count: 2048), sampleRate: 48_000) }
+        meter.add([Float](repeating: 0.5, count: 9600), sampleRate: 48_000)
+        let r = meter.reading
+        return r.unknown && r.levels.isEmpty && onsetState(r, settings: empty) == .unknown
+    }())
+    check("onset meter: marked unknown (the Tink had to play first) stays unknown and stops collecting", {
+        let meter = OnsetMeter(window: 0.15)
+        meter.add([Float](repeating: 0.001, count: 2048), sampleRate: 48_000)
+        meter.markUnknown()
+        meter.add([Float](repeating: 0.001, count: 9600), sampleRate: 48_000)
+        let r = meter.reading
+        return r.unknown && !r.windowFull && r.hasAudio && onsetState(r, settings: empty) == .unknown
+    }())
+    check("onset log: the per-press line has the peak, the leading zeros in ms and the state; numbers only", describeOnset(reading([(0, 0.01, -41.2)], zeros: 0.012), settings: empty) == "onset peak -41.2 dB, leading zeros 12 ms, speech at start: no" && describeOnset(nil, settings: empty) == "onset unknown (no live tap), speech at start: unknown" && describeOnset(reading([], full: false, unknown: true, zeros: 1.0), settings: empty) == "onset unknown, leading zeros 1000 ms, speech at start: unknown")
+    check("silent microphone: the Tink's own sound is left out, so a muted microphone is still reported", {
+        // Buffers as (end, duration, dB) on the uptime clock; the Tink plays at 100.2 s for 0.564 s.
+        let levels: [(end: TimeInterval, duration: TimeInterval, decibels: Float)] = [(100.1, 0.04, -58), (100.3, 0.04, -12), (100.6, 0.04, -20), (100.95, 0.04, -57), (101.2, 0.04, -59)]
+        let tink = tinkInterval(startedAt: 100.2)
+        return loudestOutside(levels, excluding: tink) == -57 && loudestOutside(levels, excluding: nil) == -12 && loudestOutside([], excluding: tink) == -60 && loudestOutside(levels, excluding: tink) < silentMicrophone
+    }())
+    check("silent microphone: speech outside the Tink still counts", loudestOutside([(100.3, 0.04, -12), (102.0, 0.04, -18)], excluding: tinkInterval(startedAt: 100.2)) == -18)
+
+    // ── A finished press acts only if it is still the current one ──
+
+    let sureAsk = HotkeyOutcome.use("what is on my calendar", unsure: false)
+    let unsureApproval = HotkeyOutcome.use("send it", unsure: true)
+    check("finished press: a current press sends, holds back an unsure approval, or asks again", finishedPressAction(sureAsk, onset: .clear, cancelled: false, superseded: false) == .send("what is on my calendar", unsure: false) && finishedPressAction(unsureApproval, onset: .clear, cancelled: false, superseded: false) == .holdBack("send it", .unsure) && finishedPressAction(.askAgain, onset: .unknown, cancelled: false, superseded: false) == .askAgain)
+    check("finished press: a cancelled press does nothing at all, not even the held-back notice", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, onset: .unknown, cancelled: true, superseded: false) == .nothing })
+    check("finished press: a press a newer one replaced does nothing at all", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, onset: .speech, cancelled: false, superseded: true) == .nothing })
+
+    // The brain's own table (apps/brain/src/voice-approval.safety.test.ts), plus Majed's cases.
+    for text in ["approved", "Approved.", "approve", "yes send it", "send it", "go ahead", "okay approved", "send it bro", "onayla", "gönder", "evet gönder", "ارسل", "موافق", "  SEND IT!  ", "tamam onaylıyorum", "yalla ابعتها", "send\u{FEFF}it", "approved\u{FEFF}", "yes\u{FEFF}send it", "\u{FEFF}approved", "send\u{2028}it"] {
+        check("approval match: \"\(text)\" is an approval, as the brain says", looksLikeApproval(text))
+    }
+    for text in ["yes", "ok", "send it to Sara instead", "send a message to Ali", "approved, but change the time to 5", "what did I approve yesterday", "", "don't send it", "open a PR on Kagu OS", "please", String(repeating: "send it ", count: 8), "send\u{0085}it"] {
+        check("approval match: \"\(text)\" is not an approval, as the brain says", !looksLikeApproval(text))
+    }
+    check("held approval: an unsure \"send it\" (from a clipped \"don't send it\") is held back", holdsBackApproval(hotkeyOutcome(testHeard(text: "send it", confidence: 0.3, locale: "en-US"))))
+    check("held approval: an unfinalised approval is held back too", holdsBackApproval(hotkeyOutcome(testHeard(text: "Approved.", confidence: 0.9, locale: "en-US", isFinal: false))))
+    check("held approval: a sure approval is sent as before", !holdsBackApproval(hotkeyOutcome(testHeard(text: "approved", confidence: 0.85, locale: "en-US"))))
+    check("held approval: an unsure question that is not an approval is sent, flagged", !holdsBackApproval(hotkeyOutcome(testHeard(text: "open a PR on Kagu OS", confidence: 0.3, locale: "en-US"))) && hotkeyOutcome(testHeard(text: "open a PR on Kagu OS", confidence: 0.3, locale: "en-US")) == .use("open a PR on Kagu OS", unsure: true))
+    check("held approval: nothing heard is not held back, it asks again", !holdsBackApproval(.askAgain))
+    check("held approval: Turkish and Arabic approvals are held back when unsure", holdsBackApproval(hotkeyOutcome(testHeard(text: "gönder", confidence: 0.2, locale: "tr-TR"))) && holdsBackApproval(hotkeyOutcome(testHeard(text: "موافق", confidence: 0.2, locale: "ar-SA"))))
+    check("held approval: the panel and the spoken line say it is the approval that was not heard, in the key's language", {
+        let en = heldApprovalLines(.en, heard: "send it"), tr = heldApprovalLines(.tr, heard: "gönder"), ar = heldApprovalLines(.ar, heard: "موافق")
+        return en.title == "Not sure I heard your approval" && en.detail == "I heard \"send it\", but not clearly. Nothing was approved. Hold the key and say it again clearly." && en.spoken == "I'm not sure I heard your approval. Say it again clearly."
+            && tr.detail.contains("\"gönder\"") && speechLanguage(tr.spoken) == "tr" && speechLanguage(tr.title) == "tr"
+            && ar.detail.contains("\"موافق\"") && speechLanguage(ar.spoken) == "ar" && speechLanguage(ar.title) == "ar"
+    }())
+
+    // ── --dictate-test flags (the bake-off harness) ──
+
+    check("dictate-test flags: a clip alone is English with the data dir's vocabulary", parseDictateTestArguments(["--dictate-test", "a.m4a"]) == DictateTestOptions(clip: "a.m4a", language: .en, vocabulary: .dataDir, out: nil))
+    check("dictate-test flags: --locale picks the language key's recogniser", parseDictateTestArguments(["--dictate-test", "a.m4a", "--locale", "ar"])?.language == .ar && parseDictateTestArguments(["--locale", "TR", "--dictate-test", "a.m4a"])?.language == .tr && parseDictateTestArguments(["--dictate-test", "a.m4a", "--locale", "en"])?.language == .en)
+    check("dictate-test flags: an unknown or missing locale is a usage error", parseDictateTestArguments(["--dictate-test", "a.m4a", "--locale", "fr"]) == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--locale"]) == nil)
+    check("dictate-test flags: --vocabulary takes a file, --no-vocabulary none, both together is a usage error", parseDictateTestArguments(["--dictate-test", "a.m4a", "--vocabulary", "/v.json"])?.vocabulary == .file("/v.json") && parseDictateTestArguments(["--dictate-test", "a.m4a", "--no-vocabulary"])?.vocabulary == VocabularyChoice.none && parseDictateTestArguments(["--dictate-test", "a.m4a", "--vocabulary", "/v.json", "--no-vocabulary"]) == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--vocabulary", "--no-vocabulary"]) == nil)
+    check("dictate-test flags: --short-form and --no-short-form override VOICE_SHORT_FORM, both is a usage error", parseDictateTestArguments(["--dictate-test", "a.m4a"])?.shortForm == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--short-form"])?.shortForm == true && parseDictateTestArguments(["--dictate-test", "a.m4a", "--no-short-form"])?.shortForm == false && parseDictateTestArguments(["--dictate-test", "a.m4a", "--short-form", "--no-short-form"]) == nil)
+    check("repo root: ASSISTANT_ENV_FILE's folder counts only if it holds pnpm-workspace.yaml, otherwise the app's repo", {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("root-\(UUID().uuidString)")
+        let repo = dir.appendingPathComponent("repo"), app = repo.appendingPathComponent("packages/voice/helper/.build/release"), elsewhere = dir.appendingPathComponent("elsewhere")
+        try? FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        FileManager.default.createFile(atPath: repo.appendingPathComponent("pnpm-workspace.yaml").path, contents: Data())
+        let fromApp = resolveRepoRoot(envFile: elsewhere.appendingPathComponent(".env.local"), app: app)
+        let fromEnv = resolveRepoRoot(envFile: repo.appendingPathComponent(".env.local"), app: elsewhere)
+        let none = resolveRepoRoot(envFile: nil, app: elsewhere)
+        return fromApp?.standardizedFileURL.path == repo.standardizedFileURL.path && fromEnv?.standardizedFileURL.path == repo.standardizedFileURL.path && none == nil
+    }())
+    check("dictate-test flags: no clip is a usage error, --out is kept", parseDictateTestArguments(["--dictate-test"]) == nil && parseDictateTestArguments(["--dictate-test", "--locale", "ar"]) == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--out", "r.txt"])?.out == "r.txt")
 
     for name in failures { print("FAILED  \(name)") }
     print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")

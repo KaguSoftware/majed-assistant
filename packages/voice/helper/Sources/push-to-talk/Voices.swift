@@ -63,9 +63,270 @@ struct Heard: Equatable {
     var parts: [Part] = []
 }
 
-/// VOICE_APPLE_MODE. `all`: Apple's recognisers run only when English, Arabic and Turkish all work on-device, and the
-/// most confident language wins. `english`: only the English recogniser runs, and its answer is used only when it is
-/// trustworthy (`trustedEnglish`); anything else is not used and the assistant asks again.
+// ── The hotkey's rule ───────────────────────────────────────────────────────
+
+/// Below this average word confidence a hotkey result is still used, but the panel marks it "not sure" and offers
+/// to correct it. It never decides whether the text is used: only the wake phrase has a confidence rule.
+let unsureConfidence: Float = 0.5
+
+/// What a hotkey press's text becomes. Only one person holds the key, so nothing they said is thrown away: on 15 Dec
+/// the old English rule (3 words or more, an average of 0.5) deleted "push it", "offload" and "open PRs", and
+/// jargon, which scores low, most of all. Only empty text asks again.
+enum HotkeyOutcome: Equatable {
+    /// Nothing was heard (no result, or only spaces): asked to say it again.
+    case askAgain
+    /// The text is used. `unsure`: a low average or a result that was never finalised, shown so it can be corrected.
+    case use(String, unsure: Bool)
+}
+
+func hotkeyOutcome(_ heard: Heard?, unsureBelow: Float = unsureConfidence) -> HotkeyOutcome {
+    guard let heard else { return .askAgain }
+    let text = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.isEmpty { return .askAgain }
+    return .use(text, unsure: !heard.isFinal || heard.confidence < unsureBelow)
+}
+
+/// The outcome in the log's words: "used", "used, not sure" or "empty". Never the text.
+func hotkeyVerdict(_ outcome: HotkeyOutcome) -> String {
+    switch outcome {
+    case .askAgain: return "empty, asked to say it again"
+    case .use(_, let unsure): return unsure ? "used, not sure" : "used"
+    }
+}
+
+/// One line about one hotkey result for the log: locale, words, average and lowest confidence, and the outcome.
+func describeHotkeyResult(_ heard: Heard?) -> String {
+    let verdict = hotkeyVerdict(hotkeyOutcome(heard))
+    guard let heard else { return "no result: \(verdict)" }
+    return "\(heard.locale) \(heard.isFinal ? "final" : "partial"), \(heard.words.count) words, average \(rounded(heard.confidence)), lowest \(rounded(heard.words.min() ?? 0)): \(verdict)"
+}
+
+/// Whether the hotkey's second try (the whole recording) runs after listening live. It runs when nothing came live,
+/// and when the older engine ran out of time with only a partial result (the Arabic and Turkish keys use it until
+/// their new-engine model is in). The new engine's results are complete once it answers, even when `.shortForm`
+/// leaves them unfinalised, so they never need it.
+func needsWholeRecording(_ live: Heard?, engine: HotkeyEngine) -> Bool {
+    guard let live, !live.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+    return engine == .old && !live.isFinal
+}
+
+/// What the hotkey acts on after the second try: the whole recording's text, or the live partial if that came back
+/// empty.
+func pickHotkeyHeard(live: Heard?, whole: Heard?) -> Heard? {
+    if let whole, !whole.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return whole }
+    return live
+}
+
+/// How sure the recogniser was of a question: carried to the one place the helper sends a question
+/// (`PushToTalk.answer`) and sent to the brain as the `recognition` field (`recognitionField`).
+struct QuestionCertainty: Equatable {
+    var unsure: Bool
+    /// The mean word confidence, 0 to 1.
+    var average: Float
+    var words: Int
+    /// He was already speaking in the first 150 ms (the start may be cut off). For the helper's own decision only:
+    /// never in the JSON, since the brain's `recognition` object is strict.
+    var clippedStart: Bool
+
+    init(unsure: Bool, average: Float, words: Int, clippedStart: Bool = false) {
+        self.unsure = unsure
+        self.average = average
+        self.words = words
+        self.clippedStart = clippedStart
+    }
+
+    /// From a hotkey result and its outcome.
+    init(_ heard: Heard?, outcome: HotkeyOutcome, clippedStart: Bool = false) {
+        var doubt = false
+        if case .use(_, let unsure) = outcome { doubt = unsure }
+        self.init(unsure: doubt, average: heard?.confidence ?? 0, words: heard?.words.count ?? 0, clippedStart: clippedStart)
+    }
+
+    /// A typed or corrected question: sure, its own words.
+    static func typed(_ text: String) -> QuestionCertainty {
+        QuestionCertainty(unsure: false, average: 1, words: text.split(whereSeparator: { $0.isWhitespace }).count)
+    }
+
+    /// A wake question, from what the wake path already has: the result its rule chose and the question's words.
+    /// The wake rule has already refused anything unclear, so it is never unsure here. No wake rule changes.
+    static func wake(best: Heard?, question: String) -> QuestionCertainty {
+        QuestionCertainty(unsure: false, average: best?.confidence ?? 0, words: question.split(whereSeparator: { $0.isWhitespace }).count)
+    }
+}
+
+/// The `recognition` field of the `/v1/chat` body: `{"unsure": Bool, "average": 0...1, "words": Int}`. The average is
+/// kept between 0 and 1 and rounded DOWN to 3 decimals, so 0.4996 goes out as 0.499 and never passes the brain's
+/// `< 0.5` check as 0.500. `clippedStart` is not sent.
+func recognitionField(_ certainty: QuestionCertainty) -> [String: Any] {
+    // No number at all (NaN) is never sure: 0 and unsure.
+    let known = certainty.average.isFinite
+    // From the Float's shortest decimal form ("0.9", not 0.89999997...), then cut to 3 decimals. A decimal, so the
+    // JSON says 0.812 and not 0.81200000000000006.
+    let clamped = known ? max(0, min(1, certainty.average)) : 0
+    let down = NSDecimalNumberHandler(roundingMode: .down, scale: 3, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)
+    let average = NSDecimalNumber(string: "\(clamped)", locale: Locale(identifier: "en_US_POSIX")).rounding(accordingToBehavior: down)
+    return ["unsure": certainty.unsure || !known, "average": average, "words": max(0, certainty.words)]
+}
+
+/// The `/v1/chat` body. `recognition` is set for every hotkey, wake and corrected question; nil (`--ask`) leaves it
+/// out, as on `main`.
+func chatBody(message: String, conversationId: String?, voice: String?, certainty: QuestionCertainty?) -> [String: Any] {
+    var body: [String: Any] = ["message": message]
+    if let conversationId { body["conversationId"] = conversationId }
+    if let voice { body["voice"] = voice }
+    if let certainty { body["recognition"] = recognitionField(certainty) }
+    return body
+}
+
+// ── Spoken approval, as the brain matches it ────────────────────────────────
+// A copy of `isApprovalCommand` in apps/brain/src/voice-approval.ts (main, 15 Dec): the same words, lead words,
+// anchoring, punctuation, 60-character limit and case-insensitivity. JavaScript's `\s` and `trim()` are not ICU's:
+// they include U+FEFF and leave out U+0085, so `jsSpace` spells JavaScript's set out. It is kept in step BY HAND: when the brain's
+// lists change, change these too (the self-checks hold the brain's own test table).
+
+/// Words that mean "send it" (the brain's YES).
+let approvalWords = #"(?:approved?|confirm(?:ed)?|go ahead|do it|send it|send|onaylıyorum|onayla|onaylandı|onaylı|gönder|موافق|ارسل|أرسل|ابعت|ابعث|ابعتها|ارسلها)"#
+/// Leading filler that may come before the approval word, never on its own (the brain's LEAD).
+let approvalLeadWords = #"(?:yes|yeah|yep|ok(?:ay)?|sure|please|bro|man|then|now|evet|tamam|ايوه|نعم|تمام|yalla|يلا)"#
+/// JavaScript's `\s`: tab, vertical tab, form feed, U+FEFF, every space separator, and the line terminators.
+private let jsSpace = #"\t\x{0B}\f\x{FEFF}\p{Zs}\n\r\x{2028}\x{2029}"#
+/// The same set for trimming, as JavaScript's `trim()`.
+private let jsTrimSet: CharacterSet = {
+    // Every space separator (Zs: space, no-break space, U+1680, U+2000 to U+200A, U+202F, U+205F, U+3000), plus these.
+    var set = CharacterSet(charactersIn: "\t\u{0B}\u{0C}\u{FEFF}\n\r\u{2028}\u{2029}")
+    for value: UInt32 in [0x20, 0xA0, 0x1680, 0x202F, 0x205F, 0x3000] + Array(0x2000...0x200A) { set.insert(Unicode.Scalar(value)!) }
+    return set
+}()
+private let approvalPattern = try! NSRegularExpression(
+    pattern: #"^(?:\#(approvalLeadWords)[\#(jsSpace),.!]+)*\#(approvalWords)(?:[\#(jsSpace),.!]+(?:\#(approvalWords)|\#(approvalLeadWords)|it|that|this|the message|now|please))*[\#(jsSpace).!]*$"#,
+    options: [.caseInsensitive])
+
+/// True when the brain would take this text as a spoken approval.
+func looksLikeApproval(_ message: String) -> Bool {
+    let text = message.trimmingCharacters(in: jsTrimSet)
+    // JavaScript's length counts UTF-16 units.
+    guard !text.isEmpty, text.utf16.count <= 60 else { return false }
+    return approvalPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+}
+
+/// True when a hotkey result must be held back: the recogniser was not sure of it, and it would approve a draft.
+/// A clipped "don't send it" heard as "send it" must never approve anything.
+func holdsBackApproval(_ outcome: HotkeyOutcome) -> Bool {
+    guard case .use(let text, let unsure) = outcome, unsure else { return false }
+    return looksLikeApproval(text)
+}
+
+/// What the panel shows and the helper says when an unsure approval is held back, in the key's language.
+func heldApprovalLines(_ language: DictationLanguage, heard: String) -> (title: String, detail: String, spoken: String) {
+    switch language {
+    case .en:
+        return ("Not sure I heard your approval",
+                "I heard \"\(heard)\", but not clearly. Nothing was approved. Hold the key and say it again clearly.",
+                "I'm not sure I heard your approval. Say it again clearly.")
+    case .tr:
+        return ("Onayını duyduğumdan emin değilim",
+                "\"\(heard)\" duydum ama net değildi. Hiçbir şey onaylanmadı. Tuşu basılı tut ve tekrar net söyle.",
+                "Onayını duyduğumdan emin değilim. Lütfen tekrar net söyle.")
+    case .ar:
+        return ("لست متأكدًا من أنني سمعت موافقتك",
+                "سمعت \"\(heard)\"، لكن ليس بوضوح. لم تتم الموافقة على أي شيء. اضغط على المفتاح باستمرار وقلها مرة أخرى بوضوح.",
+                "لست متأكدًا من أنني سمعت موافقتك. قلها مرة أخرى بوضوح.")
+    }
+}
+
+/// A hotkey press or release while a recording runs.
+enum HotkeyEvent { case press, release }
+
+/// What a key event does to the running recording.
+enum RecordingEventAction: Equatable {
+    case ignore
+    /// End it and ask the question.
+    case send
+    /// End it and throw it away: a question cut short by a second key must not go out.
+    case discard
+}
+
+/// The panel's line when another language key stopped a question.
+let stoppedByAnotherKey = "Stopped. Hold one key and ask again."
+
+/// Its own key's release always ends and sends it. Within the first second every other event is ignored, so brushing
+/// a second key while starting does not cut the question off. After that, a lost key-up ends and sends it (any
+/// release, as on `main`, or its own key pressed again), and a stuck recording cannot hold the microphone until the
+/// 115 s limit; another language key pressed mid-question stops it and sends nothing.
+func hotkeyEventAction(_ event: HotkeyEvent, key: DictationLanguage, recording: DictationLanguage, heldFor: TimeInterval) -> RecordingEventAction {
+    if event == .release && key == recording { return .send }
+    guard heldFor > 1 else { return .ignore }
+    if event == .press && key != recording { return .discard }
+    return .send
+}
+
+/// Why an approval was held back.
+enum HeldReason: Equatable {
+    /// The recogniser was not sure of it.
+    case unsure
+    /// He was already speaking in the first 150 ms: the start ("don't") may be cut off.
+    case clippedStart
+    /// The start could not be measured, so a clipped start cannot be ruled out.
+    case onsetUnknown
+}
+
+/// What a finished hotkey press does once its recognition is in.
+enum FinishedPress: Equatable {
+    /// Nothing at all: no panel, no speech, no menu change, nothing sent.
+    case nothing
+    case askAgain
+    case holdBack(String, HeldReason)
+    case send(String, unsure: Bool)
+}
+
+/// Only a press that is still the current one acts. A cancelled press, or one a newer press replaced (its slow
+/// whole-recording pass finished while the next question was being recorded), does nothing at all: a held-back
+/// notice spoken then would land on the new recording. An approval is held back when the recogniser was unsure of it,
+/// or, whatever its confidence, when the start was clipped. Ordinary questions are sent either way.
+/// An unknown onset fails closed: the approval is held back too.
+func finishedPressAction(_ outcome: HotkeyOutcome, onset: OnsetState, cancelled: Bool, superseded: Bool) -> FinishedPress {
+    if cancelled || superseded { return .nothing }
+    switch outcome {
+    case .askAgain: return .askAgain
+    case .use(let text, let unsure):
+        if holdsBackApproval(outcome) { return .holdBack(text, .unsure) }
+        if looksLikeApproval(text) {
+            if onset == .speech { return .holdBack(text, .clippedStart) }
+            if onset == .unknown { return .holdBack(text, .onsetUnknown) }
+        }
+        return .send(text, unsure: unsure)
+    }
+}
+
+/// The log code for a held-back approval.
+func heldLogCode(_ reason: HeldReason) -> String {
+    switch reason {
+    case .unsure: return "held: unsure approval"
+    case .clippedStart: return "held: clipped start"
+    case .onsetUnknown: return "held: onset unknown"
+    }
+}
+
+/// The panel's words when a language key has no recogniser on this Mac, or nil when it has one.
+func missingLanguagePanel(_ language: DictationLanguage, engine: HotkeyEngine, downloading: Bool, key: String) -> (title: String, detail: String)? {
+    guard engine == .missing else { return nil }
+    let title = "\(language.name) speech recognition is not on this Mac yet"
+    if downloading { return (title, "Its model is downloading now. Try \(key) again in a minute or two.") }
+    return (title, "Add \(language.name) under System Settings > Keyboard > Dictation, then try \(key) again.")
+}
+
+/// The engine name in the timing report. The brain accepts only "apple", "apple_english" and "whisper"
+/// (packages/voice/src/timing.ts), so the English key reports "apple_english" and the Arabic and Turkish keys "apple".
+func hotkeyEngineName(_ language: DictationLanguage) -> String { language == .en ? "apple_english" : "apple" }
+
+// ── The wake question's rules ───────────────────────────────────────────────
+// Everything from here to `chooseTranscript` decides only wake-phrase questions now (`wakeQuestion`, `--ask` no
+// longer). Anyone in the room can say the wake phrase, so its rules stay as they were; the hotkey uses `hotkeyOutcome`.
+
+/// VOICE_APPLE_MODE, read for the wake phrase only. `all`: Apple's recognisers run only when English, Arabic and
+/// Turkish all work on-device, and the most confident language wins. `english`: only the English recogniser runs, and
+/// its answer is used only when it is trustworthy (`trustedEnglish`); anything else is not used and it asks again.
+/// The hotkey ignores it: each language has its own key (`DictationLanguage`).
 enum AppleMode: String {
     case all, english
     static func parse(_ text: String?) -> AppleMode { AppleMode(rawValue: (text ?? "").lowercased()) ?? .all }
@@ -181,8 +442,8 @@ struct UtteranceJoiner {
     }
 }
 
-/// Why one result was or was not used, in plain words, for the log. Never contains what was said: only counts,
-/// confidences and which rule decided. The order matches `trustedEnglish` (English mode) and `chooseTranscript` (all).
+/// Why one wake-question result was or was not used, in plain words, for the log. Never contains what was said: only
+/// counts, confidences and which rule decided. The order matches `trustedEnglish` (English mode) and `chooseTranscript` (all).
 func recognitionVerdict(_ heard: Heard?, mode: AppleMode, minimum: Float = defaultEnglishConfidence) -> String {
     guard let heard else { return "no result" }
     if heard.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "empty" }
@@ -205,7 +466,7 @@ private func rounded(_ value: Float) -> String { String(format: "%.2f", value) }
 /// `silentMicrophone` nothing was said into the microphone (or it was muted), which the log and the panel say.
 let silentMicrophone: Float = -50
 
-/// What Apple's recognisers' results become, by mode.
+/// What Apple's recognisers' results become for a wake question, by mode.
 func chooseApple(_ candidates: [Heard], mode: AppleMode, minimum: Float = defaultEnglishConfidence) -> Heard? {
     switch mode {
     case .all: return chooseTranscript(candidates)
@@ -213,12 +474,12 @@ func chooseApple(_ candidates: [Heard], mode: AppleMode, minimum: Float = defaul
     }
 }
 
-/// The engine name in the timing report: which recogniser answered.
+/// The engine name in the timing report for a wake question: which recogniser answered.
 func engineName(mode: AppleMode) -> String { mode == .english ? "apple_english" : "apple" }
 
-/// How long to wait, after the hotkey is let go, for the live recognisers' final results. A fixed two seconds was
-/// enough for a short phrase, but a question of two sentences (three recognisers side by side in `all` mode) often
-/// finished later, only partial results were in, and you were asked to say it again. Grows with the recording: two
+/// How long to wait, after the hotkey is let go, for the live recogniser's final result. A fixed two seconds was
+/// enough for a short phrase, but a question of two sentences (with three recognisers side by side, as it once ran)
+/// often finished later, only partial results were in, and you were asked to say it again. Grows with the recording: two
 /// seconds plus 0.4 s per second spoken, at most eight. Whatever is still missing then comes from the whole recording.
 func liveWaitSeconds(recordSeconds: TimeInterval) -> TimeInterval {
     min(8, 2 + max(0, recordSeconds) * 0.4)
