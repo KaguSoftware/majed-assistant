@@ -91,8 +91,8 @@ export const UNSURE_APPROVAL = {
  */
 export const RESTARTED_SINCE_REFUSAL = {
   en: "I restarted since I asked you to repeat it, so I can't match this to the draft. Nothing was approved. It's still waiting in your approvals.",
-  tr: "Senden tekrar etmeni istedikten sonra yeniden başladım, bu yüzden bunu taslakla eşleştiremiyorum. Hiçbir şey onaylanmadı. Taslak onaylarında bekliyor.",
-  ar: "أُعيد تشغيلي بعد أن طلبت منك التكرار، لذلك لا أستطيع ربط هذا بالمسودة. لم يُنفَّذ أي شيء. المسودة ما زالت في قائمة الموافقات.",
+  tr: "Senden tekrar etmeni istedikten sonra yeniden başladım, bu yüzden bunu taslakla eşleştiremiyorum. Hiçbir şey onaylanmadı. Taslak onay listende bekliyor.",
+  ar: "أُعيد تشغيلي بعد أن طلبت منك أن تعيدها، لذلك لا أستطيع ربط هذا بالمسودة. لم يُنفَّذ أي شيء. المسودة ما زالت في قائمة الموافقات.",
 } as const;
 
 /** True when a stored answer is one of the three unsure lines. Used only to pick a truthful message, never to approve. */

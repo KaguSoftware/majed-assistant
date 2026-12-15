@@ -328,6 +328,14 @@ describe("voice approval: unsure, whatever the route, at any time", () => {
     expect(await pending(restarted)).toHaveLength(1);
   });
 
+  it("voice approval: the restart line says, in each language, that I restarted, nothing was approved, and it still waits", () => {
+    expect(RESTARTED_SINCE_REFUSAL).toEqual({
+      en: "I restarted since I asked you to repeat it, so I can't match this to the draft. Nothing was approved. It's still waiting in your approvals.",
+      tr: "Senden tekrar etmeni istedikten sonra yeniden başladım, bu yüzden bunu taslakla eşleştiremiyorum. Hiçbir şey onaylanmadı. Taslak onay listende bekliyor.",
+      ar: "أُعيد تشغيلي بعد أن طلبت منك أن تعيدها، لذلك لا أستطيع ربط هذا بالمسودة. لم يُنفَّذ أي شيء. المسودة ما زالت في قائمة الموافقات.",
+    });
+  });
+
   it("voice approval: after a restart with the draft no longer pending, a clear approval says nothing is waiting", async () => {
     const c = clock();
     const t = testBrain({ ollama: [...draftReply], now: c.now });
