@@ -14,8 +14,9 @@ let vocabularyTermLength = 60
 /// A file over this size is treated as no vocabulary (100 terms with their forms are a few kilobytes).
 let vocabularyFileLimit = 1_000_000
 
-/// The file's shape, version 1. Strict: a wrong type, a missing field, an unknown version or source, or a priority
-/// outside 0 to 100 makes the whole file invalid. Fields this version does not know are ignored.
+/// The file's shape, version 1, as the contract fixes it. Strict: a missing field, a wrong type, an unknown version
+/// or source, a `generatedAt` that is not an ISO 8601 date, a `spoken` list that is empty or not lowercase, or a
+/// priority that is not a whole number from 0 to 100 makes the whole file invalid. Fields it does not know are ignored.
 struct VocabularyFile: Decodable {
     var version: Int
     var generatedAt: String
@@ -26,18 +27,27 @@ struct VocabularyTerm: Decodable {
     enum Source: String, Decodable { case repo, branch, pr, person, terms, manual }
     /// How it is written. This is what goes to the recogniser.
     var term: String
-    /// How it is said, and how the recogniser used to mishear it. Read for validation only: Apple's hints are written
-    /// forms, and spoken forms would bias it towards writing "touch padel" instead of "TouchPadel".
-    var spoken: [String]?
-    var heardAs: [String]?
+    /// How it is said (at least one, lowercase), and how the recogniser used to mishear it. Validated only: Apple's
+    /// hints are written forms, and spoken forms would bias it towards writing "touch padel" instead of "TouchPadel".
+    var spoken: [String]
+    var heardAs: [String]
     var source: Source
     var priority: Int
+}
+
+/// True for an ISO 8601 date and time, with or without fractional seconds ("2026-12-15T10:00:00Z").
+func isISO8601Date(_ text: String) -> Bool {
+    let plain = ISO8601DateFormatter()
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return plain.date(from: text) != nil || fractional.date(from: text) != nil
 }
 
 /// What reading the vocabulary gave: the contextual strings, or why there are none (a code for the log).
 enum VocabularyLoad: Equatable {
     case terms([String])
-    /// "missing", "unreadable", "too_large", "not_json", "bad_version", "bad_shape", "bad_priority".
+    /// "missing", "not_a_file", "unreadable", "too_large", "not_json", "bad_version", "bad_shape", "bad_date",
+    /// "bad_spoken", "bad_priority".
     case none(String)
 
     var strings: [String] {
@@ -80,6 +90,8 @@ func parseVocabulary(_ data: Data) -> VocabularyLoad {
     // The version first, so a newer file with another shape says so instead of "bad_shape".
     guard let versioned = try? JSONDecoder().decode(Versioned.self, from: data), versioned.version == 1 else { return .none("bad_version") }
     guard let file = try? JSONDecoder().decode(VocabularyFile.self, from: data) else { return .none("bad_shape") }
+    guard isISO8601Date(file.generatedAt) else { return .none("bad_date") }
+    guard file.terms.allSatisfy({ !$0.spoken.isEmpty && $0.spoken.allSatisfy { !$0.isEmpty && $0.lowercased() == $0 } }) else { return .none("bad_spoken") }
     guard file.terms.allSatisfy({ (0...100).contains($0.priority) }) else { return .none("bad_priority") }
     let ranked = file.terms.enumerated().sorted { a, b in
         a.element.priority != b.element.priority ? a.element.priority > b.element.priority : a.offset < b.offset
@@ -103,36 +115,74 @@ func dataDirectory(repoRoot: URL, brainDataDir: String?) -> URL {
     return repoRoot.appendingPathComponent(dir).standardizedFileURL
 }
 
-/// Reads vocabulary.json and keeps it until the file's modification date changes (the brain rewrites it hourly), so a
-/// key press costs one `stat`, not a parse. Never throws and never blocks dictation: any problem gives no strings.
+/// What reading a vocabulary file found on disk, before parsing. Symlinks are followed and the checks (a regular
+/// file, the size cap, the modification date) apply to the file they lead to.
+struct VocabularyFileState: Equatable {
+    /// The file after following symlinks.
+    var resolved: URL
+    var modified: Date?
+    /// A code when the file cannot be used ("missing", "not_a_file", "too_large"), else nil.
+    var problem: String?
+}
+
+func vocabularyFileState(_ url: URL) -> VocabularyFileState {
+    let resolved = url.resolvingSymlinksInPath()
+    guard let attributes = try? FileManager.default.attributesOfItem(atPath: resolved.path) else {
+        return VocabularyFileState(resolved: resolved, modified: nil, problem: "missing")
+    }
+    let modified = attributes[.modificationDate] as? Date
+    guard attributes[.type] as? FileAttributeType == .typeRegular else { return VocabularyFileState(resolved: resolved, modified: modified, problem: "not_a_file") }
+    if let size = attributes[.size] as? Int, size > vocabularyFileLimit { return VocabularyFileState(resolved: resolved, modified: modified, problem: "too_large") }
+    return VocabularyFileState(resolved: resolved, modified: modified, problem: nil)
+}
+
+/// Reads vocabulary.json and keeps it until the file's modification date changes (the brain rewrites it hourly).
+/// The app never reads it on the main thread: `snapshot()` hands back what is kept and re-checks the file in the
+/// background, so a key press costs nothing. Never throws and never blocks dictation: any problem gives no strings.
 final class VocabularyStore: @unchecked Sendable {
     let url: URL?
     private let lock = NSLock()
-    private var stamp: Date?
+    private var stamp: (path: String, modified: Date?)?
     private var cached: VocabularyLoad = .none("missing")
     private var loadedOnce = false
+    private let queue = DispatchQueue(label: "vocabulary", qos: .utility)
 
     init(url: URL?) { self.url = url }
 
-    /// The current list, re-read only when the file changed. Logs a count or a code when that changes, never a term.
-    func current() -> VocabularyLoad {
-        lock.lock(); defer { lock.unlock() }
-        guard let url else { return remember(.none("missing"), stamp: nil) }
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return remember(.none("missing"), stamp: nil) }
-        let modified = attributes[.modificationDate] as? Date
-        if loadedOnce, modified == stamp { return cached }
-        if let size = attributes[.size] as? Int, size > vocabularyFileLimit { return remember(.none("too_large"), stamp: modified) }
-        guard let data = try? Data(contentsOf: url) else { return remember(.none("unreadable"), stamp: modified) }
-        return remember(parseVocabulary(data), stamp: modified)
+    /// What is kept now, at once, and a background re-check for the next press. For the app.
+    func snapshot() -> VocabularyLoad {
+        lock.lock(); let kept = cached; lock.unlock()
+        refreshInBackground()
+        return kept
     }
 
-    /// Called with `lock` held.
-    private func remember(_ load: VocabularyLoad, stamp modified: Date?) -> VocabularyLoad {
+    func refreshInBackground() {
+        queue.async { _ = self.current() }
+    }
+
+    /// Re-checks the file and returns the list, re-reading it only when it changed. Reads the disk: for the
+    /// background queue, `--check` and `--dictate-test`. Logs a count or a code when that changes, never a term.
+    func current() -> VocabularyLoad {
+        guard let url else { return remember(.none("missing"), stamp: nil) }
+        let state = vocabularyFileState(url)
+        let key = (path: state.resolved.path, modified: state.modified)
+        lock.lock()
+        let unchanged = loadedOnce && stamp?.path == key.path && stamp?.modified == key.modified && state.modified != nil
+        let kept = cached
+        lock.unlock()
+        if unchanged { return kept }
+        if let problem = state.problem { return remember(.none(problem), stamp: key) }
+        guard let data = try? Data(contentsOf: state.resolved) else { return remember(.none("unreadable"), stamp: key) }
+        return remember(parseVocabulary(data), stamp: key)
+    }
+
+    private func remember(_ load: VocabularyLoad, stamp key: (path: String, modified: Date?)?) -> VocabularyLoad {
+        lock.lock(); defer { lock.unlock() }
         if !loadedOnce || load != cached {
             recognitionLog.notice("vocabulary: \(load.summary, privacy: .public)")
         }
         loadedOnce = true
-        stamp = modified
+        stamp = key
         cached = load
         return load
     }

@@ -1077,7 +1077,22 @@ func runSelfTest() -> Bool {
         return "{\"term\":\(encoded),\"spoken\":[\"x\"],\"heardAs\":[],\"source\":\"\(source)\",\"priority\":\(priority)}"
     }
     check("vocabulary: a valid file gives its terms in priority order", parseVocabulary(vocab([term("TouchPadel", 90), term("Kagu OS", 100), term("offload", 40, source: "terms")].joined(separator: ","))) == .terms(["Kagu OS", "TouchPadel", "offload"]))
-    check("vocabulary: spoken and heardAs may be left out", parseVocabulary(vocab("{\"term\":\"kagu-os\",\"source\":\"manual\",\"priority\":5}")) == .terms(["kagu-os"]))
+    check("vocabulary: spoken and heardAs are required, as the contract says", parseVocabulary(vocab("{\"term\":\"kagu-os\",\"source\":\"manual\",\"priority\":5}")) == .none("bad_shape") && parseVocabulary(vocab("{\"term\":\"kagu-os\",\"spoken\":[\"kagu os\"],\"source\":\"manual\",\"priority\":5}")) == .none("bad_shape") && parseVocabulary(vocab("{\"term\":\"kagu-os\",\"spoken\":[\"kagu os\"],\"heardAs\":[],\"source\":\"manual\",\"priority\":5}")) == .terms(["kagu-os"]))
+    check("vocabulary: spoken needs at least one form, all lowercase", parseVocabulary(vocab("{\"term\":\"a\",\"spoken\":[],\"heardAs\":[],\"source\":\"repo\",\"priority\":5}")) == .none("bad_spoken") && parseVocabulary(vocab("{\"term\":\"a\",\"spoken\":[\"Kagu OS\"],\"heardAs\":[],\"source\":\"repo\",\"priority\":5}")) == .none("bad_spoken"))
+    check("vocabulary: generatedAt must be an ISO 8601 date, priority a whole number", parseVocabulary(Data("{\"version\":1,\"generatedAt\":\"yesterday\",\"terms\":[]}".utf8)) == .none("bad_date") && parseVocabulary(Data("{\"version\":1,\"generatedAt\":\"2026-12-15T10:00:00.123Z\",\"terms\":[]}".utf8)) == .terms([]) && parseVocabulary(vocab("{\"term\":\"a\",\"spoken\":[\"a\"],\"heardAs\":[],\"source\":\"repo\",\"priority\":\"50\"}")) == .none("bad_shape") && parseVocabulary(vocab("{\"term\":\"a\",\"spoken\":[\"a\"],\"heardAs\":[],\"source\":\"repo\",\"priority\":-1}")) == .none("bad_priority"))
+    check("vocabulary: a symlink is followed to a regular file; a folder is not a vocabulary", {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vocab-link-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir.appendingPathComponent("real"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let real = dir.appendingPathComponent("real/vocabulary.json")
+        try? vocab(term("Kagu OS")).write(to: real)
+        let link = dir.appendingPathComponent("vocabulary.json")
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let folder = dir.appendingPathComponent("folder.json")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let state = vocabularyFileState(link)
+        return state.resolved.lastPathComponent == "vocabulary.json" && state.resolved.deletingLastPathComponent().lastPathComponent == "real" && state.problem == nil && VocabularyStore(url: link).current() == .terms(["Kagu OS"]) && VocabularyStore(url: folder).current() == .none("not_a_file")
+    }())
     check("vocabulary: a missing file is no vocabulary, with a code", VocabularyStore(url: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/vocabulary.json")).current() == .none("missing") && VocabularyStore(url: nil).current() == .none("missing"))
     check("vocabulary: an invalid file is no vocabulary, with a code", parseVocabulary(Data("not json".utf8)) == .none("not_json") && parseVocabulary(vocab(term("a"), version: "2")) == .none("bad_version") && parseVocabulary(Data("{\"version\":\"1\"}".utf8)) == .none("bad_version") && parseVocabulary(vocab("{\"term\":5,\"source\":\"repo\",\"priority\":1}")) == .none("bad_shape") && parseVocabulary(vocab(term("a", source: "email"))) == .none("bad_shape") && parseVocabulary(vocab(term("a", 101))) == .none("bad_priority") && parseVocabulary(Data("{\"version\":1,\"generatedAt\":\"x\",\"terms\":{}}".utf8)) == .none("bad_shape"))
     check("vocabulary: an oversized file is no vocabulary", parseVocabulary(Data(repeating: 32, count: vocabularyFileLimit + 1)) == .none("too_large"))
