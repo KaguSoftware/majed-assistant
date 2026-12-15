@@ -5,6 +5,7 @@
   then reinstalls, rebuilds and restarts only what changed. See apps/brain/src/updater.ts.
 
   Installed by `pnpm run autostart`, which fills REPO_PATH, PNPM_PATH and PATH_VALUE.
+  It runs `pnpm run update` on purpose: plain `pnpm update` is pnpm's own command and bumps dependencies (15 Dec).
   Stop and remove: launchctl bootout gui/$(id -u)/com.majed.assistant.updater
 -->
 <plist version="1.0">
@@ -19,6 +20,7 @@
     <string>--silent</string>
     <string>--filter</string>
     <string>brain</string>
+    <string>run</string>
     <string>update</string>
   </array>
   <key>EnvironmentVariables</key>

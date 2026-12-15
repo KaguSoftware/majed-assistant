@@ -10,7 +10,7 @@
  *   3. writes one line per step to data/updater.log and shows a macOS notification with the outcome.
  *
  * It never merges, rebases, resets or discards anything: a checkout with local changes or on another branch is
- * left alone and the notification says why. `pnpm --filter brain update --dry-run` shows what it would do.
+ * left alone and the notification says why. `pnpm --filter brain run update --dry-run` shows what it would do.
  */
 import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
