@@ -62,26 +62,46 @@ export async function loadVocabulary(path: string): Promise<VocabularyTerm[]> {
 export const SHARED_VOCABULARY_SIZE = 100;
 export const sharedVocabulary = (sorted: readonly VocabularyTerm[]) => sorted.slice(0, SHARED_VOCABULARY_SIZE);
 
-/** Rough token count: about 3 characters per token for these names. An estimate, not a tokenizer. */
-export const estimateTokens = (text: string) => Math.ceil(text.length / 3);
+/**
+ * A conservative estimate of whisper's token count for a prompt: lowercase ASCII letters and spaces count half a token
+ * (a common word is several letters per token), any other ASCII character one token, and any other character its UTF-8
+ * byte count. It is an estimate, not a tokenizer: whisper's "used" set below is an estimate too.
+ */
+export function estimateWhisperTokens(text: string): number {
+  let tokens = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    if ((code >= 97 && code <= 122) || code === 32) tokens += 0.5;
+    else if (code < 128) tokens += 1;
+    else tokens += Buffer.byteLength(ch, "utf8");
+  }
+  return Math.ceil(tokens);
+}
 
-/** The terms whisper's prompt will carry: highest priority first, as many as fit in `maxTokens` (estimated). */
-export function whisperGlossaryTerms(terms: readonly VocabularyTerm[], maxTokens = 120): string[] {
+/** whisper.cpp's prompt window is 224 tokens; one is kept spare. */
+export const WHISPER_PROMPT_TOKENS = 223;
+
+const glossaryLine = (terms: readonly string[]) => `Glossary: ${terms.join(", ")}.`;
+
+/**
+ * The terms whisper really keeps: whisper.cpp keeps the tail of a prompt that is too long, and the prompt is written
+ * least important first, so the kept part is the front of the shared order, as many terms as fit `maxTokens` by the
+ * conservative estimate. An estimate, not a measurement.
+ */
+export function whisperGlossaryTerms(terms: readonly VocabularyTerm[], maxTokens = WHISPER_PROMPT_TOKENS): string[] {
   const picked: string[] = [];
   for (const t of terms) {
     if (picked.includes(t.term)) continue;
-    if (estimateTokens(glossaryLine([...picked, t.term])) > maxTokens) break;
+    if (estimateWhisperTokens(glossaryLine([...picked, t.term].reverse())) > maxTokens) break;
     picked.push(t.term);
   }
   return picked;
 }
 
-const glossaryLine = (terms: readonly string[]) => `Glossary: ${terms.join(", ")}.`;
-
-/** `Glossary: a, b, c.`, the most important terms last (whisper weighs the end of the prompt most). */
-export function whisperGlossaryPrompt(terms: readonly VocabularyTerm[], maxTokens = 120): string {
-  const picked = whisperGlossaryTerms(terms, maxTokens);
-  return picked.length ? glossaryLine([...picked].reverse()) : "";
+/** `Glossary: a, b, c.` with the whole list, least important first (the tail is what whisper.cpp keeps). */
+export function whisperGlossaryPrompt(terms: readonly VocabularyTerm[]): string {
+  const all = [...new Set(terms.map((t) => t.term))];
+  return all.length ? glossaryLine(all.reverse()) : "";
 }
 
 /** A term from the list made safe to hand to an engine's prompt or hotword list: control characters out, 60 characters at most. */

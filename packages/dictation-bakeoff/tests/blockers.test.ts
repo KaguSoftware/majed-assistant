@@ -6,9 +6,10 @@ import { DEFAULT_VOCABULARY_FILE } from "../src/paths.ts";
 import { appleRunner, parseDictateTest } from "../src/runners/apple.ts";
 import { whisperRunner } from "../src/runners/whisper.ts";
 import { loadScript } from "../src/script.ts";
-import { VocabularySchema, loadVocabulary, sharedVocabulary } from "../src/vocabulary.ts";
+import { VocabularySchema, loadVocabulary, sharedVocabulary, whisperGlossaryTerms } from "../src/vocabulary.ts";
 
-const FROZEN_VOCABULARY_SHA256 = "c24318e9c4fb87351a90237b50d94d1fcb2de00addfe74253313ec653818bc0b";
+const FROZEN_SCRIPT_SHA256 = "63939e3dc4056a933597a61ad26de045286cfcf676d692f3e98652fe6cccfdf5";
+const FROZEN_VOCABULARY_SHA256 = "fc1a05e521df50b656050688c4a6ab286a6646efcffd0794ac9125aba2f6f5b7";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
 
@@ -40,6 +41,19 @@ describe("blocker 1: the vocabulary is not the answer list, and one order serves
     // most important last: the last term is the first of the shared order
     expect(listed.at(-1)).toBe(vocab[0]!.term);
   });
+  it("whisper +prompt: the part whisper really keeps (its used set) is a fair mix with repo names and few answers", async () => {
+    const vocab = await loadVocabulary(DEFAULT_VOCABULARY_FILE);
+    const used = whisperGlossaryTerms(vocab);
+    const source = new Map(vocab.map((t) => [t.term, t.source]));
+    const answers = new Set((await loadScript()).sentences.flatMap((s) => s.terms));
+    expect(used.length).toBeGreaterThan(25);
+    expect(used.filter((t) => source.get(t) === "repo").length).toBeGreaterThanOrEqual(5);
+    expect(used.filter((t) => answers.has(t)).length / used.length).toBeLessThanOrEqual(0.35);
+  });
+  it("script file: frozen too, so a sentence cannot change after recording starts without a visible change", () => {
+    const hash = createHash("sha256").update(readFileSync(join(import.meta.dirname, "..", "script", "script.json"))).digest("hex");
+    expect(hash).toBe(FROZEN_SCRIPT_SHA256);
+  });
   it("vocabulary file: frozen, so it cannot be tuned after recording starts without a visible change", () => {
     const hash = createHash("sha256").update(readFileSync(DEFAULT_VOCABULARY_FILE)).digest("hex");
     expect(hash).toBe(FROZEN_VOCABULARY_SHA256);
@@ -62,10 +76,10 @@ describe("blocker 1: the vocabulary is not the answer list, and one order serves
     for (const t of terms) expect(t.spoken.length, t.term).toBeGreaterThan(0);
     for (let i = 1; i < terms.length; i++) expect(terms[i]!.priority, terms[i]!.term).toBeLessThanOrEqual(terms[i - 1]!.priority);
   });
-  it("vocabulary: about 150 terms, answers are a minority of the shared top 100", async () => {
+  it("vocabulary: exactly 100 terms, answers are a minority of them", async () => {
     const vocab = await loadVocabulary(DEFAULT_VOCABULARY_FILE);
     const answers = new Set((await loadScript()).sentences.flatMap((s) => s.terms));
-    expect(vocab.length).toBeGreaterThanOrEqual(140);
+    expect(vocab.length).toBe(100);
     expect(sharedVocabulary(vocab).filter((t) => answers.has(t.term)).length).toBeLessThanOrEqual(35);
   });
 });

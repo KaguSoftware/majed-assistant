@@ -464,7 +464,8 @@
     "افتح الـP R الجديد في Kagu OS",
     "افتح الـP.R. الجديد في Kagu OS",
     "افتح ال PR الجديد في Kagu OS"
-   ]
+   ],
+   "pronounce": "Say PR as two letters, \"P R\" (pee ar)."
   },
   {
    "id": "a08",
@@ -655,7 +656,8 @@
    "outOfList": [
     "Datadog",
     "Vite"
-   ]
+   ],
+   "pronounce": "Vite is said \"veet\"."
   },
   {
    "id": "j27",
@@ -671,7 +673,8 @@
     "Raycast",
     "Expo",
     "Kotlin"
-   ]
+   ],
+   "pronounce": "Expo is said \"ex-po\"; Raycast is said \"ray-cast\"."
   },
   {
    "id": "j28",
@@ -690,42 +693,60 @@
    "lang": "en",
    "category": "confusable",
    "text": "The cargo ship arrives in Istanbul tomorrow morning.",
-   "terms": []
+   "terms": [],
+   "targets": [
+    "KAGU"
+   ]
   },
   {
    "id": "c02",
    "lang": "en",
    "category": "confusable",
    "text": "Hand me the paddle, the water is calm.",
-   "terms": []
+   "terms": [],
+   "targets": [
+    "padel"
+   ]
   },
   {
    "id": "c03",
    "lang": "en",
    "category": "confusable",
-   "text": "The rocket launched right on time.",
-   "terms": []
+   "text": "My hubby makes breakfast on Sundays.",
+   "terms": [],
+   "targets": [
+    "Habibi"
+   ]
   },
   {
    "id": "c04",
    "lang": "en",
    "category": "confusable",
    "text": "The queen waved at the crowd.",
-   "terms": []
+   "terms": [],
+   "targets": [
+    "Qwen"
+   ]
   },
   {
    "id": "c05",
    "lang": "en",
    "category": "confusable",
-   "text": "I need to get a hub for my laptop.",
-   "terms": []
+   "text": "Please write a sequel light version of the story.",
+   "terms": [],
+   "targets": [
+    "SQLite"
+   ]
   },
   {
    "id": "c06",
    "lang": "en",
    "category": "confusable",
-   "text": "We set up the super base near the lake.",
-   "terms": []
+   "text": "The major said we could leave early.",
+   "terms": [],
+   "targets": [
+    "Majed"
+   ]
   },
   {
    "id": "n01",

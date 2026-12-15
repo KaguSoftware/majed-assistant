@@ -105,10 +105,21 @@ export function termScore(terms: readonly string[], hypothesis: string): TermSco
   };
 }
 
+const wordsOf = (text: string) => text.toLowerCase().match(/\p{L}+/gu) ?? [];
+const commonPrefix = (a: string, b: string) => {
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i;
+};
+/** Two words share a stem when they are equal, or both have 4 or more letters and begin with the same 4 letters. */
+const sharesStem = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 4 && commonPrefix(a, b) >= 4);
+
 /**
- * List terms that show up in the output but not in the reference (nor in any accepted spelling of it, any case): the
- * engine "corrected" ordinary words toward the vocabulary ("cargo" to "Kagu"). Exact, case-sensitive output matching.
+ * List terms that show up in the output (exactly as written) although no word of the reference, or of an accepted
+ * spelling of it, shares a stem with any word of the term: the engine turned ordinary words into a list term ("cargo"
+ * into "Kagu"). An ordinary near-miss ("pull requests" heard as "pull request") is not a false correction.
  */
 export function falseCorrections(listTerms: readonly string[], references: readonly string[], hypothesis: string): string[] {
-  return listTerms.filter((t) => containsTerm(hypothesis, t, false) && !references.some((r) => containsTerm(r, t, true)));
+  const refWords = references.flatMap(wordsOf);
+  return listTerms.filter((t) => containsTerm(hypothesis, t, false) && !wordsOf(t).some((tw) => refWords.some((rw) => sharesStem(rw, tw))));
 }

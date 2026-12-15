@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SCRIPT_FILE } from "./paths.ts";
@@ -19,6 +20,10 @@ export const SentenceSchema = z.object({
   outOfList: z.array(z.string().min(1)).optional(),
   /** Other spellings that count as right (compound and hyphen variants): WER is taken against the best match. */
   accept: z.array(z.string().min(1)).optional(),
+  /** Confusable sentences: the vocabulary terms their ordinary words sound like. Each must be a term some engine is given. */
+  targets: z.array(z.string().min(1)).optional(),
+  /** A pronunciation hint shown by the recorder ("Vite is said veet"). Not scored. */
+  pronounce: z.string().optional(),
   /** How to say symbols and paths aloud, shown by the recorder ("lane slash voice"). */
   spoken: z.string().optional(),
   /** Noise clips repeat an earlier sentence, read with the TV on. */
@@ -59,3 +64,9 @@ export const NOISE_INSTRUCTION = "Say this one with the TV (or other background 
 
 /** The reference text and every accepted variant. */
 export const references = (s: Sentence): string[] => [s.text, ...(s.accept ?? [])];
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+/** Hash of what a take was read from: the sentence text and every accepted spelling. A changed sentence needs a new take. */
+export const sentenceHash = (s: Sentence): string => sha256(JSON.stringify([s.text, s.accept ?? []]));
+/** Hash of the whole script as it is now. */
+export const scriptHash = (script: Script): string => sha256(JSON.stringify(script));
