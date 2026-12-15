@@ -26,7 +26,11 @@
    "terms": [
     "PRs"
    ],
-   "spoken": "open P Rs"
+   "spoken": "open P Rs",
+   "accept": [
+    "open P Rs",
+    "open P.Rs"
+   ]
   },
   {
    "id": "s04",
@@ -87,7 +91,11 @@
    "terms": [
     "PR"
    ],
-   "spoken": "merge the P R"
+   "spoken": "merge the P R",
+   "accept": [
+    "merge the P R",
+    "merge the P.R."
+   ]
   },
   {
    "id": "s12",
@@ -177,7 +185,11 @@
     "lane/voice"
    ],
    "accept": [
-    "Start a new work tree for lane/voice and run the tests there."
+    "Start a new worktree for lane slash voice and run the tests there.",
+    "Start a new worktree for lane voice and run the tests there.",
+    "Start a new work tree for lane/voice and run the tests there.",
+    "Start a new work tree for lane voice and run the tests there.",
+    "Start a new work tree for lane slash voice and run the tests there."
    ],
    "spoken": "Start a new worktree for lane slash voice and run the tests there."
   },
@@ -201,7 +213,11 @@
     "launchd",
     "PR"
    ],
-   "spoken": "Restart the launchd service after you merge the P R."
+   "spoken": "Restart the launchd service after you merge the P R.",
+   "accept": [
+    "Restart the launchd service after you merge the P R.",
+    "Restart the launchd service after you merge the P.R.."
+   ]
   },
   {
    "id": "j05",
@@ -243,7 +259,11 @@
     "PR",
     "VizeMakinesi"
    ],
-   "spoken": "Draft a reply to the P R review comments in VizeMakinesi."
+   "spoken": "Draft a reply to the P R review comments in VizeMakinesi.",
+   "accept": [
+    "Draft a reply to the P R review comments in VizeMakinesi.",
+    "Draft a reply to the P.R. review comments in VizeMakinesi."
+   ]
   },
   {
    "id": "j09",
@@ -288,7 +308,11 @@
    "terms": [
     "lane/voice"
    ],
-   "spoken": "Rebase lane slash voice on main and force push with lease."
+   "spoken": "Rebase lane slash voice on main and force push with lease.",
+   "accept": [
+    "Rebase lane slash voice on main and force push with lease.",
+    "Rebase lane voice on main and force push with lease."
+   ]
   },
   {
    "id": "j13",
@@ -309,7 +333,12 @@
     "Claude Code",
     "docs/HANDOFF.md"
    ],
-   "spoken": "Tell Claude Code to read docs slash handoff dot m d and continue from there."
+   "spoken": "Tell Claude Code to read docs slash handoff dot m d and continue from there.",
+   "accept": [
+    "Tell Claude Code to read docs slash handoff md and continue from there.",
+    "Tell Claude Code to read docs slash handoff dot md and continue from there.",
+    "Tell Claude Code to read docs slash handoff dot m d and continue from there."
+   ]
   },
   {
    "id": "j15",
@@ -359,7 +388,11 @@
     "Dependabot",
     "PR"
    ],
-   "spoken": "Merge the Dependabot P R if all the checks are green."
+   "spoken": "Merge the Dependabot P R if all the checks are green.",
+   "accept": [
+    "Merge the Dependabot P R if all the checks are green.",
+    "Merge the Dependabot P.R. if all the checks are green."
+   ]
   },
   {
    "id": "j20",
@@ -398,7 +431,11 @@
    "lang": "ar",
    "category": "arabic",
    "text": "أضف اجتماعاً غداً الساعة العاشرة صباحاً",
-   "terms": []
+   "terms": [],
+   "accept": [
+    "أضف اجتماعاً غداً الساعة 10 صباحاً",
+    "أضف اجتماعاً غداً الساعة ١٠ صباحاً"
+   ]
   },
   {
    "id": "a05",
@@ -422,6 +459,11 @@
    "terms": [
     "PR",
     "Kagu OS"
+   ],
+   "accept": [
+    "افتح الـP R الجديد في Kagu OS",
+    "افتح الـP.R. الجديد في Kagu OS",
+    "افتح ال PR الجديد في Kagu OS"
    ]
   },
   {
@@ -457,7 +499,12 @@
    "lang": "tr",
    "category": "turkish",
    "text": "Yarın sabah dokuzda toplantı ekle.",
-   "terms": []
+   "terms": [],
+   "accept": [
+    "Yarın sabah 9'da toplantı ekle.",
+    "Yarın sabah 9.00'da toplantı ekle.",
+    "Yarın sabah 09.00'da toplantı ekle."
+   ]
   },
   {
    "id": "t03",
@@ -523,6 +570,164 @@
    "terms": []
   },
   {
+   "id": "j21",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Add a Terraform module for the Redis cache and deploy it.",
+   "terms": [
+    "Terraform",
+    "Redis"
+   ],
+   "outOfList": [
+    "Terraform",
+    "Redis"
+   ]
+  },
+  {
+   "id": "j22",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Is the Kubernetes pod crashing, or is Sentry just noisy?",
+   "terms": [
+    "Kubernetes",
+    "Sentry"
+   ],
+   "outOfList": [
+    "Kubernetes",
+    "Sentry"
+   ]
+  },
+  {
+   "id": "j23",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Ask Cursor to refactor the GraphQL resolvers in the Prisma schema.",
+   "terms": [
+    "Cursor",
+    "GraphQL",
+    "Prisma"
+   ],
+   "outOfList": [
+    "Cursor",
+    "GraphQL",
+    "Prisma"
+   ]
+  },
+  {
+   "id": "j24",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Write a Playwright test for the checkout and run it with Jest.",
+   "terms": [
+    "Playwright",
+    "Jest"
+   ],
+   "outOfList": [
+    "Playwright",
+    "Jest"
+   ]
+  },
+  {
+   "id": "j25",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Ship the Flutter build to TestFlight and ping me when Firebase finishes.",
+   "terms": [
+    "Flutter",
+    "TestFlight",
+    "Firebase"
+   ],
+   "outOfList": [
+    "Flutter",
+    "TestFlight",
+    "Firebase"
+   ]
+  },
+  {
+   "id": "j26",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Check the Datadog dashboard and page me if the Vite build fails.",
+   "terms": [
+    "Datadog",
+    "Vite"
+   ],
+   "outOfList": [
+    "Datadog",
+    "Vite"
+   ]
+  },
+  {
+   "id": "j27",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Use Raycast to open the Expo project, then switch to the Kotlin module.",
+   "terms": [
+    "Raycast",
+    "Expo",
+    "Kotlin"
+   ],
+   "outOfList": [
+    "Raycast",
+    "Expo",
+    "Kotlin"
+   ]
+  },
+  {
+   "id": "j28",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Summarize the OpenAI changelog and save it in my notes.",
+   "terms": [
+    "OpenAI"
+   ],
+   "outOfList": [
+    "OpenAI"
+   ]
+  },
+  {
+   "id": "c01",
+   "lang": "en",
+   "category": "confusable",
+   "text": "The cargo ship arrives in Istanbul tomorrow morning.",
+   "terms": []
+  },
+  {
+   "id": "c02",
+   "lang": "en",
+   "category": "confusable",
+   "text": "Hand me the paddle, the water is calm.",
+   "terms": []
+  },
+  {
+   "id": "c03",
+   "lang": "en",
+   "category": "confusable",
+   "text": "The rocket launched right on time.",
+   "terms": []
+  },
+  {
+   "id": "c04",
+   "lang": "en",
+   "category": "confusable",
+   "text": "The queen waved at the crowd.",
+   "terms": []
+  },
+  {
+   "id": "c05",
+   "lang": "en",
+   "category": "confusable",
+   "text": "I need to get a hub for my laptop.",
+   "terms": []
+  },
+  {
+   "id": "c06",
+   "lang": "en",
+   "category": "confusable",
+   "text": "We set up the super base near the lake.",
+   "terms": []
+  },
+  {
    "id": "n01",
    "lang": "en",
    "category": "noise",
@@ -543,6 +748,10 @@
     "PRs"
    ],
    "repeatOf": "s03",
+   "accept": [
+    "open P Rs",
+    "open P.Rs"
+   ],
    "spoken": "open P Rs"
   },
   {

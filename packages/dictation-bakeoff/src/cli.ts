@@ -20,6 +20,8 @@ export function parseBakeoffArgs(argv: string[], knownEngines: readonly string[]
     strict: true,
     options: { engines: { type: "string" }, category: { type: "string" }, limit: { type: "string" }, vocabulary: { type: "string" }, helper: { type: "string" }, "whisper-model": { type: "string" }, dir: { type: "string" } },
   });
+  const engineNames = values.engines?.split(",").map((e) => e.trim()).filter(Boolean);
+  if (values.engines !== undefined && engineNames?.length === 0) throw new Error("--engines needs at least one engine name");
   const known = z.string().superRefine((e, ctx) => {
     if (!knownEngines.includes(e)) ctx.addIssue({ code: "custom", message: `unknown engine "${e}" (known: ${knownEngines.join(", ")})` });
   });
@@ -27,9 +29,9 @@ export function parseBakeoffArgs(argv: string[], knownEngines: readonly string[]
     .object({
       engines: z.array(known).optional(),
       category: z.string().optional(),
-      limit: z.string().regex(/^\d+$/, "--limit must be a whole number").transform(Number).optional(),
+      limit: z.string().regex(/^[1-9]\d*$/, "--limit must be a whole number of at least 1").transform(Number).optional(),
     })
-    .safeParse({ engines: values.engines?.split(",").filter(Boolean), category: values.category, limit: values.limit });
+    .safeParse({ engines: engineNames, category: values.category, limit: values.limit });
   if (!parsed.success) throw new Error(parsed.error.issues.map((i) => `${i.path.join(".") || "argument"}: ${i.message}`).join("; "));
   return BakeoffArgsSchema.parse({
     ...parsed.data,

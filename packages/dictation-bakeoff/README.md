@@ -33,17 +33,20 @@ Bake-off options: `--engines`, `--category`, `--limit` (a spread across categori
 ## Recorder
 
 One sentence at a time. Enter starts, "recording: speak now" appears only once ffmpeg is really capturing (it fails
-fast if it exits early; no sound is played through the speakers while the microphone is open), Enter stops, then keep /
-redo / skip / play back. The last 0.3 s is trimmed so the keypress is not in the clip, and the trim is in the manifest
+fast if it exits early or gives no audio within 10 s, naming the device; no sound is played through the speakers while the microphone is open), Enter stops, then keep /
+redo / skip / play back. The last 0.15 s is trimmed (0.15 s) so the keypress is not in the clip, and the trim is in the manifest
 with the microphone's name (a resume on a different microphone warns). Ctrl-C, SIGTERM and crashes stop ffmpeg and
-delete the partial clip (`*.part.wav`); a lock file keeps a second recorder from starting on the same folder.
+delete the partial clip (`*.part.wav`); a lock file (the recorder's pid and its ffmpeg's pid) keeps a second recorder from starting on the same folder; after a
+crash the next run kills the leftover ffmpeg, if it is still that ffmpeg, before it clears the partial files.
 Sentences with symbols or paths show how to say them ("lane slash voice").
 
 ## The script
 
-`script/script.json`: 66 sentences: 20 short commands, 20 jargon sentences, 10 Arabic, 10 Turkish and 6 `noise`
-repeats of earlier sentences (read with the TV on). It holds no private data. `terms` lists the vocabulary that must
-come out exactly as written; `accept` lists other spellings that count as right (WER is taken against the best match);
+`script/script.json`: 80 sentences: 20 short commands, 28 jargon sentences (8 with out-of-list terms), 10 Arabic, 10 Turkish,
+6 confusable ordinary-word sentences and 6 `noise` repeats of earlier sentences (read with the TV on). It holds no private data. `terms` lists the vocabulary that must
+come out exactly as written; `accept` lists other spellings that count as right (WER is taken against the accepted
+reference with the fewest errors): spoken forms ("lane slash voice", "P R"), compound variants, and the digit and word
+forms of numbers;
 US spellings throughout.
 
 ## Vocabulary for the "+" variants
@@ -51,12 +54,23 @@ US spellings throughout.
 `vocabulary.json` contract: `{ version: 1, generatedAt, terms: [{ term, spoken[], heardAs[], source, priority }] }`.
 The schema in `src/vocabulary.ts` is this package's own copy; `packages/voice/src/vocabulary.ts` will replace it.
 Without `--vocabulary` the fixed file `script/bakeoff-vocabulary.json` is used: 150 realistic terms (repo names, tools,
-people, branches, PR words). Priorities come from the source type alone, as in the live generator (glossary 100, repos
-80, people 70, branches 60, PR words 40, ties alphabetical) and never from the script. It is a superset of the script's
-terms, which are a minority of it, so the "+" variants are not handed the answers. Every "+" variant gets the same
-top 100; each engine then applies its own limit (whisper: `Glossary: a, b, c.` within 120 estimated tokens, most
-important last). The report prints per "+" engine how many terms it was given, how many it uses, and how many of the
-script's answer terms were among them.
+people, branches, PR words). The file is frozen: a test pins its SHA-256, so changing it after recording starts is a
+visible change.
+
+**One order for every engine.** Priorities come from the source type alone, as in the live generator (glossary 100,
+repos 80, people 70, branches 60, PR words 40). Within a source the terms have no importance of their own, so they are
+ranked by a hash of the term (not alphabetical, not influenced by the script). The sources then take turns
+(glossary, repo, glossary, person, repo, glossary, branch, repo, glossary, PR words, repeat), so any prefix of the list is a
+mix. Each engine takes as many as its own limit allows from the front of that same order: Apple and Qwen3's hotwords the
+first 100; whisper as many as fit its 120-estimated-token glossary (`Glossary: a, b, c.`), written least important first
+so whisper.cpp, which keeps the tail of a long prompt, keeps the most important.
+
+**What this does and does not prove.** Most of the script's answer terms are in the list, because his real list would
+hold them (his repos, tools and people). So in-list term accuracy flatters the "+" variants. Two things show the cost:
+8 jargon sentences use terms deliberately NOT in the list (`outOfList`; reported as "out of list" term accuracy), and
+6 `confusable` sentences hold ordinary words that sound like list terms ("cargo", "paddle", "launched", "queen", "get a
+hub", "super base"). "False corrections" counts, per engine, list terms in the output that are not in the reference:
+ordinary words wrongly turned into a list term. Engines without a list are counted too, as a baseline.
 
 ## Engines
 
@@ -70,14 +84,16 @@ All other engines get the script's language as the hint (the Mac will have one k
 - WER: word-level edit distance over normalised words (see `src/normalize.ts`): NFKC, lowercase (Turkish I/i handled),
   Arabic diacritics and tatweel removed, Arabic alef/ta marbuta/alef maqsura folded and digits unified (the strict
   spelling WER is reported beside it), apostrophes deleted, other punctuation turned into spaces, English and Turkish
-  number words 0-99 turned into digits. Aggregates are corpus-level: total errors over total reference words.
+  Number words are NOT folded into digits (folding "on", "altı" or "yedi" would also fold ordinary words); sentences
+  where a number may come out either way list both forms in `accept`. Aggregates are corpus-level: total errors over total reference words.
 - Term accuracy: share of the listed terms found exactly as written (case sensitive, on word boundaries: "github"
   misses "GitHub", "PRs" does not hit "PR", "Kagu" is not found in "Kagu-video", "Kagu-OS" is a miss for "Kagu OS").
   The case-insensitive share is beside it, and there "PR's" also counts for "PRs".
 - Sentence accuracy: the whole sentence right after normalisation; shown for `short` and overall, plus whether
   "approved" came out exactly.
 - Tables: one per language is the headline. The "all" table covers only clips every listed engine completed. Every
-  cell has n (clips/words/terms); a warning marker means under 50 words or 5 terms. A column counts errors and empty
+  cell has n (clips/words/terms); a warning marker means under 100 words or 5 terms. Term accuracy is split into in-list and
+  out-of-list, with the false-correction count beside it. A column counts errors and empty
   outputs as 100% WER. A paired table shows noise minus clean WER.
 - Engines that are not installed (or lack a language) show as `unavailable` with the reason, never as zero. An error on
   one clip is an error row, left out of the scores. Each engine gets one uncounted warm-up clip per language.

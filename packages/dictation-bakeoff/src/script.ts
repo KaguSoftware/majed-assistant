@@ -4,7 +4,7 @@ import { SCRIPT_FILE } from "./paths.ts";
 
 export const LangSchema = z.enum(["en", "ar", "tr"]);
 export type Lang = z.infer<typeof LangSchema>;
-export const CategorySchema = z.enum(["short", "jargon", "arabic", "turkish", "noise"]);
+export const CategorySchema = z.enum(["short", "jargon", "arabic", "turkish", "noise", "confusable"]);
 export type Category = z.infer<typeof CategorySchema>;
 
 export const SentenceSchema = z.object({
@@ -15,6 +15,8 @@ export const SentenceSchema = z.object({
   text: z.string().min(1),
   /** Vocabulary terms that must come out exactly as written here. */
   terms: z.array(z.string().min(1)),
+  /** Terms (a subset of `terms`) deliberately NOT in the vocabulary list: they show what the list does not help with. */
+  outOfList: z.array(z.string().min(1)).optional(),
   /** Other spellings that count as right (compound and hyphen variants): WER is taken against the best match. */
   accept: z.array(z.string().min(1)).optional(),
   /** How to say symbols and paths aloud, shown by the recorder ("lane slash voice"). */

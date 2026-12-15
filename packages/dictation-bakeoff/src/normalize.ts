@@ -5,31 +5,6 @@ export interface NormalizeOptions {
   strict?: boolean;
 }
 
-const EN_UNITS: Record<string, number> = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
-const EN_TENS: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
-const TR_UNITS: Record<string, number> = { sıfır: 0, bir: 1, iki: 2, üç: 3, dört: 4, beş: 5, altı: 6, yedi: 7, sekiz: 8, dokuz: 9 };
-const TR_TENS: Record<string, number> = { on: 10, yirmi: 20, otuz: 30, kırk: 40, elli: 50, altmış: 60, yetmiş: 70, seksen: 80, doksan: 90 };
-
-/** Number words become digits for en and tr: "twenty one" and "21" are the same word; 0-99 only. */
-function numberWordsToDigits(words: string[], lang: Lang): string[] {
-  if (lang !== "en" && lang !== "tr") return words;
-  const units = lang === "en" ? EN_UNITS : TR_UNITS;
-  const tens = lang === "en" ? EN_TENS : TR_TENS;
-  const out: string[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i]!;
-    const next = words[i + 1];
-    if (w in tens) {
-      const unit = next !== undefined && next in units && units[next]! > 0 ? units[next]! : undefined;
-      out.push(String(tens[w]! + (unit ?? 0)));
-      if (unit !== undefined) i++;
-    } else if (w in units) out.push(String(units[w]));
-    else if (lang === "en" && w in EN_UNITS) out.push(String(EN_UNITS[w]));
-    else out.push(w);
-  }
-  return out;
-}
-
 /**
  * Normalisation applied to reference AND hypothesis before word error rate:
  *  1. Unicode NFKC; U+2010 and U+2011 hyphens become "-".
@@ -43,8 +18,8 @@ function numberWordsToDigits(words: string[], lang: Lang): string[] {
  *  6. Every other punctuation or symbol (Unicode P and S classes, including the Arabic comma and question mark)
  *     becomes a space, so "e-mail" is two words.
  *  7. Whitespace collapsed and split.
- *  8. English and Turkish number words 0-99 become digits ("twenty one" is "21"). Arabic number words and larger
- *     numbers are left as written: the script avoids them.
+ * Number words are NOT folded to digits: folding "on", "altı" or "yedi" would also fold ordinary words. Sentences where a
+ * number can come out as a word or a digit list both forms in their `accept` list instead.
  */
 export function normalize(text: string, lang: Lang, options: NormalizeOptions = {}): string[] {
   let t = text.normalize("NFKC").replace(/[‐‑]/g, "-");
@@ -57,5 +32,5 @@ export function normalize(text: string, lang: Lang, options: NormalizeOptions = 
   }
   t = t.replace(/['’‘ʼ`]/g, "");
   t = t.replace(/[\p{P}\p{S}]/gu, " ");
-  return numberWordsToDigits(t.split(/\s+/).filter(Boolean), lang);
+  return t.split(/\s+/).filter(Boolean);
 }

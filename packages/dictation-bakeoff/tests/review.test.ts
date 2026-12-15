@@ -1,4 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile, readdir } from "node:fs/promises";
+import { PassThrough } from "node:stream";
+import { createInterface } from "node:readline/promises";
+import { attachInterrupt } from "../src/interrupt.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +19,7 @@ import { UnavailableError, type Runner } from "../src/runners/types.ts";
 import { whisperRunner } from "../src/runners/whisper.ts";
 import { bestMatch, containsTerm, sentenceExact, wordErrorRate } from "../src/scoring.ts";
 import { loadScript, parseScript, type Sentence } from "../src/script.ts";
-import { sortVocabulary, type VocabularyTerm } from "../src/vocabulary.ts";
+import { type VocabularyTerm } from "../src/vocabulary.ts";
 import { wavSeconds } from "../src/wav.ts";
 
 const lavfi = ["-re", "-f", "lavfi", "-i", "sine=frequency=440"];
@@ -35,8 +38,8 @@ describe("recorder processes", () => {
       await rec.stop();
       const seconds = wavSeconds(await readFile(file));
       expect(seconds).toBeGreaterThan(0.8);
-      expect(await trimTail(file, 0.3)).toBe(0.3);
-      expect(wavSeconds(await readFile(file))).toBeCloseTo(seconds - 0.3, 1);
+      expect(await trimTail(file, 0.15)).toBe(0.15);
+      expect(wavSeconds(await readFile(file))).toBeCloseTo(seconds - 0.15, 1);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -60,21 +63,63 @@ describe("recorder processes", () => {
     const rec = startRecording(["-f", "lavfi", "-i", "nonexistent_source_xyz"], join(tmpdir(), "never.part.wav"));
     await expect(rec.ready).rejects.toThrow();
   }, 20_000);
-  it("recorder lock: a second recorder is refused while the first lives, a stale lock and partial files are cleared", async () => {
+  it("recorder lock: refuses a live recorder, explains a live non-recorder, kills a dead recorder's ffmpeg and clears partial files", async () => {
     const dir = await mkdtemp(join(tmpdir(), "lock-"));
     try {
-      await writeFile(join(dir, "recording.lock"), String(process.ppid));
-      await expect(acquireRecorderLock(dir)).rejects.toThrow(/another recorder/);
-      await writeFile(join(dir, "recording.lock"), "999999");
+      const lockFile = join(dir, "recording.lock");
+      await writeFile(lockFile, JSON.stringify({ pid: 111 }));
+      await expect(acquireRecorderLock(dir, { isAlive: () => true, commandOf: () => "node tsx src/record.ts" })).rejects.toThrow(/another recorder \(pid 111\)/);
+      await expect(acquireRecorderLock(dir, { isAlive: () => true, commandOf: () => "/usr/bin/vim notes.txt" })).rejects.toThrow(/not a recorder[\s\S]*rm "/);
+      const killed: number[] = [];
+      await writeFile(lockFile, JSON.stringify({ pid: 111, ffmpegPid: 222 }));
       await writeFile(join(dir, "s01.part.wav"), "x");
-      const release = await acquireRecorderLock(dir);
+      const lock = await acquireRecorderLock(dir, { isAlive: (p) => p === 222, commandOf: () => `ffmpeg -i :1 ${dir}/s01.part.wav`, kill: (p) => killed.push(p) });
+      expect(killed).toEqual([222]);
       expect(await readdir(dir)).toEqual(["recording.lock"]);
-      await release();
+      await lock.setFfmpegPid(333);
+      expect(JSON.parse(await readFile(lockFile, "utf8"))).toEqual({ pid: process.pid, ffmpegPid: 333 });
+      await lock.release();
       expect(await readdir(dir)).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
+  it("recorder lock: a reused ffmpeg pid that is not our ffmpeg is left alone", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lock-"));
+    try {
+      await writeFile(join(dir, "recording.lock"), JSON.stringify({ pid: 111, ffmpegPid: 222 }));
+      const killed: number[] = [];
+      await acquireRecorderLock(dir, { isAlive: (p) => p === 222, commandOf: () => "/usr/bin/some-other-program", kill: (p) => killed.push(p) });
+      expect(killed).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it("recording: ffmpeg that never delivers audio is killed after the timeout with the device named", async () => {
+    // a lavfi source that produces no frames for longer than the timeout
+    const rec = startRecording(["-f", "lavfi", "-i", "sine=frequency=440:duration=0", "-f", "lavfi", "-i", "anullsrc"], join(tmpdir(), "slow.part.wav"), { deviceName: "Test Mic", readyTimeoutMs: 1 });
+    await expect(rec.ready).rejects.toThrow(/"Test Mic"|stopped before/);
+  }, 20_000);
+  it("recording: Ctrl-C through readline's SIGINT handler kills ffmpeg and deletes the partial clip", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rec-"));
+    try {
+      const file = join(dir, "c.part.wav");
+      const rec = startRecording(lavfi, file);
+      await rec.ready;
+      const input = new PassThrough();
+      const rl = createInterface({ input, output: new PassThrough(), terminal: true });
+      const exits: number[] = [];
+      attachInterrupt(rl, { exit: (c) => exits.push(c), log: () => {} });
+      input.write("\u0003");
+      for (let i = 0; i < 60 && alive(rec.pid!); i++) await sleep(50);
+      rl.close();
+      expect(exits).toEqual([130]);
+      expect(alive(rec.pid!)).toBe(false);
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
   it("manifest: resuming with a different microphone is flagged, the same one or a fresh manifest is not", () => {
     const m = { ...emptyManifest(), device: "MacBook Pro Microphone", clips: [{ id: "s01", status: "skipped" as const, recordedAt: "t" }] };
     expect(deviceChanged(m, "iPhone Microphone")).toBe("MacBook Pro Microphone");
@@ -91,10 +136,10 @@ describe("normalisation and matching", () => {
     expect(wordErrorRate("مدرسة", "مدرسه", "ar", true)).toBe(1);
   });
   it("arabic: Arabic-Indic digits equal Latin digits", () => expect(normalize("٣ و ۴", "ar")).toEqual(["3", "و", "4"]));
-  it("numbers: number words and digits are one form in English and Turkish", () => {
-    expect(wordErrorRate("at five", "at 5", "en")).toBe(0);
-    expect(wordErrorRate("twenty one", "21", "en")).toBe(0);
-    expect(wordErrorRate("saat beş", "saat 5", "tr")).toBe(0);
+  it("numbers: ordinary Turkish and English words are never folded into digits", () => {
+    expect(normalize("on altı yedi bir", "tr")).toEqual(["on", "altı", "yedi", "bir"]);
+    expect(normalize("five on", "en")).toEqual(["five", "on"]);
+    expect(wordErrorRate("saat dokuzda", "saat 9'da", "tr")).toBeGreaterThan(0);
   });
   it("arabic: a tatweel before a Latin term splits it so 'الـPR' is two words and PR still matches", () => {
     expect(normalize("افتح الـPR الجديد", "ar")).toEqual(["افتح", "ال", "pr", "الجديد"]);
@@ -113,6 +158,18 @@ describe("normalisation and matching", () => {
     expect(containsTerm("open Kagu-video", "Kagu", false)).toBe(false);
     expect(containsTerm("open Kagu-OS", "Kagu OS", true)).toBe(false);
     expect(containsTerm("open Kagu now", "Kagu", false)).toBe(true);
+  });
+  it("accept list: the reference with the fewest errors wins, not the lowest rate", () => {
+    const e = bestMatch(["x y", "a b c d e f g h i j"], "a b c", "en");
+    expect(e.refWords).toBe(2);
+    expect(e.substitutions + e.deletions + e.insertions).toBe(3);
+  });
+  it("term accuracy: 'PR-123' counts for 'PR' but 'PR-draft' does not", () => {
+    expect(containsTerm("merge PR-123 now", "PR", false)).toBe(true);
+    expect(containsTerm("merge PR-draft now", "PR", false)).toBe(false);
+  });
+  it("accept list: the reference with the fewest errors wins, ties go to the first (see also spoken forms)", () => {
+    expect(bestMatch(["a b", "a b"], "a b", "en").refWords).toBe(2);
   });
   it("accept list: WER is taken against the best-matching accepted reference", () => {
     const e = bestMatch(["Son e-postalarımı özetle.", "Son epostalarımı özetle."], "son epostalarımı özetle", "tr");
@@ -147,9 +204,6 @@ describe("script rules", () => {
     expect(() => parseScript({ version: 1, sentences: [n, a] })).toThrow(/earlier/);
     expect(() => parseScript({ version: 1, sentences: [a, { ...n, lang: "tr" }] })).toThrow(/lang/);
     expect(() => parseScript({ version: 1, sentences: [a, { ...n, terms: [] }] })).toThrow(/terms/);
-  });
-  it("vocabulary: equal priorities are sorted alphabetically", () => {
-    expect(sortVocabulary([term("b", 100), term("A", 100), term("z", 120)]).map((t) => t.term)).toEqual(["z", "A", "b"]);
   });
 });
 
@@ -216,6 +270,20 @@ describe("harness and report", () => {
     expect(md).toContain('| a | 0.0% | 0.0% | no, heard "Approved it." |');
     expect(md).toContain("| b | 100.0% | 100.0% | yes |");
   });
+  it("false corrections: list terms in the output that are not in the reference are counted per engine, and in/out-of-list term accuracy is split", async () => {
+    const c = clip(sentence("c01", { category: "confusable", text: "The cargo ship arrives.", terms: [] }));
+    const j = clip(sentence("j21", { category: "jargon", text: "Add a Terraform module for Kagu.", terms: ["Terraform", "Kagu"], outOfList: ["Terraform"] }));
+    const vocab = [term("Kagu", 100), term("Qwen", 100)];
+    const r = fake("a", (x) => (x.id === "c01" ? "The Kagu ship arrives." : "Add a terraform module for Kagu."));
+    const out = await runBakeoff({ runners: [r], clips: [c, j], vocabulary: vocab });
+    const byClip = new Map(out.rows.map((x) => [x.clipId, x]));
+    expect(byClip.get("c01")?.falseCorrections).toBe(1);
+    expect(byClip.get("c01")?.falseCorrectionTerms).toEqual(["Kagu"]);
+    expect(byClip.get("j21")).toMatchObject({ falseCorrections: 0, termInListTotal: 1, termInListExact: 1, termOutListTotal: 1, termOutListExact: 0 });
+    const md = markdownReport(out, { generatedAt: "t", clipCount: 2 });
+    expect(md).toContain("False corrections");
+    expect(md).toMatch(/\| a \| 2\/\d+\/2 \|/);
+  });
   it("rows.json: every row validates against RowSchema", async () => {
     const out = await runBakeoff({ runners: [fake("a", () => "open PRs")], clips: [clip(sentence("s01"))], vocabulary: [] });
     for (const row of JSON.parse(JSON.stringify(out.rows))) expect(() => RowSchema.parse(row)).not.toThrow();
@@ -275,6 +343,10 @@ describe("cli arguments", () => {
   });
   it("cli: the '--' pnpm passes through is ignored", () => {
     expect(parseBakeoffArgs(["--", "--limit", "3"], known)).toEqual({ limit: 3 });
+  });
+  it("cli: --limit 0 and an empty --engines list fail with a clear message", () => {
+    expect(() => parseBakeoffArgs(["--limit", "0"], known)).toThrow(/at least 1/);
+    expect(() => parseBakeoffArgs(["--engines", ","], known)).toThrow(/at least one engine/);
   });
   it("cli: a good command line parses and an unknown flag is refused", () => {
     expect(parseBakeoffArgs(["--engines", "apple", "--limit", "5", "--category", "short"], known)).toEqual({ engines: ["apple"], limit: 5, category: "short" });

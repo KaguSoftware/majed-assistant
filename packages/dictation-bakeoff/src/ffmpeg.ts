@@ -90,7 +90,16 @@ export function installRecordingCleanup(): void {
   });
 }
 
-export function startRecording(input: readonly string[], outFile: string, ffmpeg = FFMPEG): Recording {
+export interface RecordingOptions {
+  ffmpeg?: string;
+  /** Named in the error when the microphone gives no audio in time. */
+  deviceName?: string;
+  /** How long ffmpeg has to start capturing before it is killed. Default 10 s. */
+  readyTimeoutMs?: number;
+}
+
+export function startRecording(input: readonly string[], outFile: string, options: RecordingOptions = {}): Recording {
+  const ffmpeg = options.ffmpeg ?? FFMPEG;
   const child = spawn(ffmpeg, recordArgs(input, outFile), { stdio: ["pipe", "pipe", "pipe"] });
   active.set(child, outFile);
   let stderr = "";
@@ -105,11 +114,27 @@ export function startRecording(input: readonly string[], outFile: string, ffmpeg
   });
   exited.catch(() => {});
   const ready = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`no audio from ${options.deviceName ? `"${options.deviceName}"` : "the input device"} after ${(options.readyTimeoutMs ?? 10_000) / 1000} s: is the microphone allowed for this terminal, and is the device connected?`));
+    }, options.readyTimeoutMs ?? 10_000);
     child.stdout?.on("data", (d: Buffer) => {
       const m = /out_time_(?:us|ms)=(\d+)/.exec(d.toString());
-      if (m && Number(m[1]) > 0) resolve();
+      if (m && Number(m[1]) > 0) {
+        clearTimeout(timer);
+        resolve();
+      }
     });
-    exited.then(() => reject(new Error("ffmpeg stopped before it started capturing")), reject);
+    exited.then(
+      () => {
+        clearTimeout(timer);
+        reject(new Error("ffmpeg stopped before it started capturing"));
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
   });
   ready.catch(() => {});
   return {

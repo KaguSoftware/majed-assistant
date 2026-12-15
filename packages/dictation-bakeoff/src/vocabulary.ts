@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 
@@ -21,17 +22,44 @@ export type Vocabulary = z.infer<typeof VocabularySchema>;
 /** Priority by source type, the same rule the live generator uses. It never looks at what the script says. */
 export const SOURCE_PRIORITY: Record<VocabularyTerm["source"], number> = { terms: 100, repo: 80, person: 70, branch: 60, pr: 40, manual: 50 };
 
-/** Highest priority first; ties in alphabetical order (case-insensitive). */
-export function sortVocabulary(terms: readonly VocabularyTerm[]): VocabularyTerm[] {
-  return [...terms].sort((a, b) => b.priority - a.priority || a.term.toLowerCase().localeCompare(b.term.toLowerCase(), "en") || (a.term < b.term ? -1 : a.term > b.term ? 1 : 0));
+/** How the sources take turns, so any prefix of the list is a fair mix: glossary, repo, glossary, person, repo, ... */
+export const INTERLEAVE: readonly VocabularyTerm["source"][] = ["terms", "repo", "terms", "person", "repo", "terms", "branch", "repo", "terms", "pr"];
+
+const rankKey = (term: string) => createHash("sha256").update(term).digest("hex");
+
+/**
+ * The one order every engine uses, most important first. Within a source the terms carry no importance of their own
+ * (the source gives them all the same priority), so they are ranked by a hash of the term: neither alphabetical nor
+ * influenced by what the script says. The sources then take turns in the INTERLEAVE pattern, skipping a source that has
+ * run out. "manual" terms, if any, go last. Each engine takes as many as its own limit allows from the front.
+ */
+export function orderVocabulary(terms: readonly VocabularyTerm[]): VocabularyTerm[] {
+  const queues = new Map<string, VocabularyTerm[]>();
+  for (const t of [...terms].sort((a, b) => (rankKey(a.term) < rankKey(b.term) ? -1 : 1))) queues.set(t.source, [...(queues.get(t.source) ?? []), t]);
+  const out: VocabularyTerm[] = [];
+  const remaining = () => [...queues.values()].reduce((n, q) => n + q.length, 0);
+  while (remaining() > 0) {
+    let took = false;
+    for (const source of INTERLEAVE) {
+      const next = queues.get(source)?.shift();
+      if (next) {
+        out.push(next);
+        took = true;
+      }
+    }
+    if (!took) {
+      for (const q of queues.values()) out.push(...q.splice(0));
+    }
+  }
+  return out;
 }
 
-/** Reads the file and returns the terms sorted: priority descending, ties alphabetical. */
+/** Reads the file and returns the terms in the shared order. */
 export async function loadVocabulary(path: string): Promise<VocabularyTerm[]> {
-  return sortVocabulary(VocabularySchema.parse(JSON.parse(await readFile(path, "utf8"))).terms);
+  return orderVocabulary(VocabularySchema.parse(JSON.parse(await readFile(path, "utf8"))).terms);
 }
 
-/** Every "+" variant is handed this many terms, the same list; each engine then applies its own limit. */
+/** Every "+" variant is handed the front of the same order, this many terms; each engine then applies its own limit. */
 export const SHARED_VOCABULARY_SIZE = 100;
 export const sharedVocabulary = (sorted: readonly VocabularyTerm[]) => sorted.slice(0, SHARED_VOCABULARY_SIZE);
 

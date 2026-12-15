@@ -53,18 +53,13 @@ export function wordErrorRate(reference: string, hypothesis: string, lang: Lang,
 
 /**
  * The best match among the accepted references (the sentence's text and its `accept` variants): the one with the
- * lowest WER, the first on a tie. Its error counts are returned, so aggregates use that reference's word count.
+ * fewest word errors, the first on a tie. Its counts are returned, so aggregates use that reference's word count.
  */
 export function bestMatch(references: readonly string[], hypothesis: string, lang: Lang, strict = false): WordErrors {
   let best: WordErrors | undefined;
-  let bestRate = Infinity;
   for (const ref of references) {
     const e = wordErrors(ref, hypothesis, lang, strict);
-    const r = rate(e, normalize(hypothesis, lang, { strict }).length);
-    if (r < bestRate) {
-      best = e;
-      bestRate = r;
-    }
+    if (!best || errorCount(e) < errorCount(best)) best = e;
   }
   if (!best) throw new Error("no reference");
   return best;
@@ -81,7 +76,7 @@ const dashes = (s: string) => s.replace(/[\u2010\u2011]/g, "-");
 
 /**
  * Whether `term` appears in `text` on word boundaries. A letter or digit on either side is not a boundary, and neither
- * is a hyphen joining a letter ("Kagu" is not found in "Kagu-video", "Kagu-OS" is a miss for "Kagu OS"), but a tatweel
+ * is a hyphen joining a letter ("Kagu" is not found in "Kagu-video", "Kagu-OS" is a miss for "Kagu OS"; "PR-123" does hold "PR"), but a tatweel
  * is ("الـPR" holds PR). U+2010 and U+2011 count as "-". Spaces inside a term match any run of whitespace. Case
  * sensitive unless `ignoreCase`; then "PR's" also counts for "PRs" (a possessive, not a plural, so only the
  * case-insensitive number forgives it). Other punctuation is left alone: "Kagu OS." contains "Kagu OS".
@@ -90,8 +85,8 @@ export function containsTerm(text: string, term: string, ignoreCase: boolean): b
   const body = dashes(term.normalize("NFKC")).split(/\s+/).map(escapeRegex).join("\\s+");
   const variants = [body];
   if (ignoreCase && /s$/.test(term)) variants.push(body.replace(/s$/, "['\u2019]s"));
-  const before = "(?:(?<=\\u0640)|(?<![\\p{L}\\p{N}])(?<![\\p{L}\\p{N}]-))";
-  const after = "(?![\\p{L}\\p{N}])(?!-[\\p{L}\\p{N}])";
+  const before = "(?:(?<=\\u0640)|(?<![\\p{L}\\p{N}])(?<![\\p{L}]-))";
+  const after = "(?![\\p{L}\\p{N}])(?!-\\p{L})";
   const re = new RegExp(`${before}(?:${variants.join("|")})${after}`, ignoreCase ? "iu" : "u");
   return re.test(dashes(text.normalize("NFKC")));
 }
@@ -108,4 +103,12 @@ export function termScore(terms: readonly string[], hypothesis: string): TermSco
     exact: terms.filter((t) => containsTerm(hypothesis, t, false)).length,
     caseInsensitive: terms.filter((t) => containsTerm(hypothesis, t, true)).length,
   };
+}
+
+/**
+ * List terms that show up in the output but not in the reference (nor in any accepted spelling of it, any case): the
+ * engine "corrected" ordinary words toward the vocabulary ("cargo" to "Kagu"). Exact, case-sensitive output matching.
+ */
+export function falseCorrections(listTerms: readonly string[], references: readonly string[], hypothesis: string): string[] {
+  return listTerms.filter((t) => containsTerm(hypothesis, t, false) && !references.some((r) => containsTerm(r, t, true)));
 }

@@ -1,4 +1,4 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,25 +6,23 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { execFile } from "node:child_process";
 import { discard, installRecordingCleanup, killAllRecordingsNow, listAudioDevices, microphoneInput, startRecording, trimTail, type AudioDevice } from "./ffmpeg.ts";
-import { acquireRecorderLock } from "./lock.ts";
+import { attachInterrupt } from "./interrupt.ts";
+import { acquireRecorderLock, type RecorderLock } from "./lock.ts";
 import { deviceChanged, loadManifest, nextPending, progress, saveManifest, withEntry } from "./manifest.ts";
 import { clipsDir } from "./paths.ts";
 import { loadScript, NOISE_INSTRUCTION } from "./script.ts";
 import { wavSeconds } from "./wav.ts";
 
 /** Cut from the end of every take: the Enter keypress and the hand moving. */
-const TAIL_TRIM_SECONDS = 0.3;
+const TAIL_TRIM_SECONDS = 0.15;
 const GREEN = "\u001b[32m";
 const RESET = "\u001b[0m";
 
 installRecordingCleanup();
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 // Raw mode: Ctrl-C reaches readline, not the process group. Stop every ffmpeg before leaving.
-rl.on("SIGINT", () => {
-  killAllRecordingsNow();
-  console.log("\nStopped. Nothing half-recorded is kept; run the same command to resume.");
-  process.exit(130);
-});
+let activeLock: RecorderLock | undefined;
+attachInterrupt(rl, { after: () => activeLock?.releaseSync() });
 const ask = (q: string) => rl.question(q);
 
 async function pickDevice(): Promise<AudioDevice> {
@@ -49,7 +47,7 @@ async function probe(deviceIndex: number | undefined): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "bakeoff-probe-"));
   try {
     const file = join(dir, "probe.part.wav");
-    const rec = startRecording(microphoneInput(device.index), file);
+    const rec = startRecording(microphoneInput(device.index), file, { deviceName: device.name });
     await rec.ready;
     await new Promise((r) => setTimeout(r, 2000));
     await rec.stop();
@@ -70,13 +68,10 @@ async function main(): Promise<void> {
   if (values.probe) return probe(values.device === undefined ? undefined : Number(values.device));
   const dir = values.dir ?? clipsDir();
   await mkdir(dir, { recursive: true });
-  const release = await acquireRecorderLock(dir);
-  process.on("exit", () => {
-    try {
-      // The lock is removed on a normal exit; a crash leaves a dead pid, which the next run replaces.
-      rmSync(join(dir, "recording.lock"), { force: true });
-    } catch {}
-  });
+  const lock = await acquireRecorderLock(dir);
+  activeLock = lock;
+  // The lock is removed on a normal exit; a crash leaves a dead pid (and the ffmpeg pid), which the next run replaces.
+  process.on("exit", () => lock.releaseSync());
   const script = await loadScript();
   let manifest = await loadManifest(dir);
   const fileExists = (f: string) => existsSync(join(dir, f));
@@ -101,10 +96,12 @@ async function main(): Promise<void> {
       manifest = withEntry(manifest, { id: sentence.id, status: "skipped", recordedAt: new Date().toISOString() });
       await saveManifest(dir, manifest);
     } else {
-      const rec = startRecording(microphoneInput(device.index), part);
+      const rec = startRecording(microphoneInput(device.index), part, { deviceName: device.name });
+      if (rec.pid !== undefined) await lock.setFfmpegPid(rec.pid);
       try {
         await rec.ready;
       } catch (error) {
+        await lock.setFfmpegPid(undefined);
         console.log(`Could not start recording: ${error instanceof Error ? error.message : error}`);
         await discard(part);
         continue;
@@ -113,6 +110,7 @@ async function main(): Promise<void> {
       console.log(`${GREEN}● RECORDING: speak now${RESET}`);
       await ask("Enter to stop. ");
       await rec.stop();
+      await lock.setFfmpegPid(undefined);
       const trimmed = await trimTail(part, TAIL_TRIM_SECONDS);
       const seconds = wavSeconds(await readFile(part));
       console.log(`Recorded ${seconds.toFixed(1)} s (last ${trimmed.toFixed(1)} s trimmed).`);
@@ -146,7 +144,7 @@ async function main(): Promise<void> {
     }
     sentence = nextPending(script, manifest, { includeSkipped: values["retry-skipped"] === true, fileExists });
   }
-  await release();
+  await lock.release();
   const p = progress(script, manifest);
   console.log(`\nDone for now: ${p.kept} kept, ${p.skipped} skipped, of ${p.total}. Run the same command to resume.`);
   rl.close();

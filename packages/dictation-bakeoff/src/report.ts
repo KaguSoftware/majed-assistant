@@ -18,6 +18,12 @@ export interface Aggregate {
   termTotal: number;
   termExact: number;
   termCaseInsensitive: number;
+  termInListTotal: number;
+  termInListAccuracy: number | undefined;
+  termOutListTotal: number;
+  termOutListAccuracy: number | undefined;
+  /** List terms in the output that the reference does not contain, summed. */
+  falseCorrections: number;
   /** undefined when the group has no terms. */
   termAccuracy: number | undefined;
   termAccuracyCaseInsensitive: number | undefined;
@@ -49,6 +55,11 @@ export function aggregate(engine: string, group: string, rows: readonly Row[]): 
     termTotal,
     termExact: sum(ok, (r) => r.termExact),
     termCaseInsensitive: sum(ok, (r) => r.termCaseInsensitive),
+    termInListTotal: sum(ok, (r) => r.termInListTotal),
+    termInListAccuracy: sum(ok, (r) => r.termInListTotal) === 0 ? undefined : sum(ok, (r) => r.termInListExact) / sum(ok, (r) => r.termInListTotal),
+    termOutListTotal: sum(ok, (r) => r.termOutListTotal),
+    termOutListAccuracy: sum(ok, (r) => r.termOutListTotal) === 0 ? undefined : sum(ok, (r) => r.termOutListExact) / sum(ok, (r) => r.termOutListTotal),
+    falseCorrections: sum(ok, (r) => r.falseCorrections),
     termAccuracy: termTotal === 0 ? undefined : sum(ok, (r) => r.termExact) / termTotal,
     termAccuracyCaseInsensitive: termTotal === 0 ? undefined : sum(ok, (r) => r.termCaseInsensitive) / termTotal,
     sentenceAccuracy: ok.length === 0 ? undefined : ok.filter((r) => r.sentenceExact).length / ok.length,
@@ -77,7 +88,7 @@ export function commonClipIds(rows: readonly Row[]): Set<string> {
   return new Set([...(first ?? [])].filter((id) => rest.every((s) => s.has(id))));
 }
 
-export const MIN_WORDS = 50;
+export const MIN_WORDS = 100;
 export const MIN_TERMS = 5;
 const WARN = " ⚠";
 const pct = (x: number | undefined) => (x === undefined ? "n/a" : `${(x * 100).toFixed(1)}%`);
@@ -85,13 +96,15 @@ const werCell = (a: Aggregate, v: number) => `${pct(v)}${a.words < MIN_WORDS ? W
 const termCell = (a: Aggregate, v: number | undefined) => `${pct(v)}${a.termTotal > 0 && a.termTotal < MIN_TERMS ? WARN : ""}`;
 const speedCell = (a: Aggregate, v: string) => (a.speedComparable ? v : "n/a (replay)");
 
-const HEAD = ["Engine", "n (clips/words/terms)", "WER", "WER, failures as 100%", "Term acc. exact", "Term acc. any case", "Sentence acc.", "s/clip", "RTF", "Empty", "Errors"];
+const HEAD = ["Engine", "n (clips/words/terms)", "WER", "WER, failures as 100% (all clips)", "Term acc. exact", "in list", "out of list", "any case", "Sentence acc.", "False corrections", "s/clip", "RTF", "Empty", "Errors"];
 
-function row(a: Aggregate): string {
-  return `| ${a.engine} | ${a.clips}/${a.words}/${a.termTotal} | ${werCell(a, a.wer)} | ${werCell(a, a.werWithFailures)} | ${termCell(a, a.termAccuracy)} | ${termCell(a, a.termAccuracyCaseInsensitive)} | ${pct(a.sentenceAccuracy)} | ${speedCell(a, a.meanSeconds.toFixed(2))} | ${speedCell(a, a.rtf.toFixed(2))} | ${a.empty} | ${a.errored} |`;
+function row(a: Aggregate, failureWer: number = a.werWithFailures): string {
+  const inCell = `${pct(a.termInListAccuracy)}${a.termInListTotal > 0 && a.termInListTotal < MIN_TERMS ? WARN : ""}`;
+  const outCell = `${pct(a.termOutListAccuracy)}${a.termOutListTotal > 0 && a.termOutListTotal < MIN_TERMS ? WARN : ""}`;
+  return `| ${a.engine} | ${a.clips}/${a.words}/${a.termTotal} | ${werCell(a, a.wer)} | ${werCell(a, failureWer)} | ${termCell(a, a.termAccuracy)} | ${inCell} | ${outCell} | ${termCell(a, a.termAccuracyCaseInsensitive)} | ${pct(a.sentenceAccuracy)} | ${a.falseCorrections} | ${speedCell(a, a.meanSeconds.toFixed(2))} | ${speedCell(a, a.rtf.toFixed(2))} | ${a.empty} | ${a.errored} |`;
 }
 
-function table(lines: string[], title: string, group: string, engines: readonly EngineStatus[], rows: readonly Row[], lang?: Lang) {
+function table(lines: string[], title: string, group: string, engines: readonly EngineStatus[], rows: readonly Row[], lang?: Lang, allRows?: readonly Row[]) {
   lines.push(``, `## ${title}`, ``, `| ${HEAD.join(" | ")} |`, `|${HEAD.map(() => "---").join("|")}|`);
   for (const e of engines) {
     if (!e.availability.ok) {
@@ -105,7 +118,8 @@ function table(lines: string[], title: string, group: string, engines: readonly 
     }
     const mine = rows.filter((r) => r.engine === e.id);
     if (mine.length === 0) continue;
-    lines.push(row(aggregate(e.id, group, mine)));
+    const failures = allRows ? aggregate(e.id, "all-clips", allRows.filter((r) => r.engine === e.id)).werWithFailures : undefined;
+    lines.push(failures === undefined ? row(aggregate(e.id, group, mine)) : row(aggregate(e.id, group, mine), failures));
   }
   if (lang === "ar") {
     lines.push(``, `Arabic WER with spelling kept strict (no alef/ta marbuta/alef maqsura folding, digits as written):`, ``);
@@ -154,7 +168,7 @@ export function markdownReport(out: BakeoffOutput, meta: ReportMeta): string {
     if (rows.length || anyUnavailable) table(lines, `${title} (headline)`, lang, out.engines, rows, lang);
   }
   const common = commonClipIds(out.rows);
-  table(lines, `All languages: only the ${common.size} clips every listed engine completed`, "all", out.engines, out.rows.filter((r) => common.has(r.clipId)));
+  table(lines, `All languages: only the ${common.size} clips every listed engine completed`, "all", out.engines, out.rows.filter((r) => common.has(r.clipId)), undefined, out.rows);
 
   const categories = [...new Set(out.rows.map((r) => r.category))] as Category[];
   if (categories.length) {
@@ -184,6 +198,6 @@ export function markdownReport(out: BakeoffOutput, meta: ReportMeta): string {
     lines.push(``, `## Noise minus clean (the same sentence read twice)`, ``, `| Engine | Pairs | WER clean | WER noise | Noise minus clean |`, `|---|---|---|---|---|`);
     for (const p of pairs) lines.push(`| ${p.engine} | ${p.pairs}${p.pairs < 5 ? WARN : ""} | ${pct(p.clean)} | ${pct(p.noise)} | ${p.delta >= 0 ? "+" : ""}${(p.delta * 100).toFixed(1)} pts |`);
   }
-  lines.push(``, `WER is corpus-level (total word errors / total reference words), lower is better; best match over the sentence's accepted spellings. Failures as 100% counts errored clips as all words wrong. RTF = processing seconds / audio seconds; Apple replays audio in real time, so its speed cells are n/a. Seconds are each runner's own figure: see the package README.`);
+  lines.push(``, `WER is corpus-level (total word errors / total reference words), lower is better; best match over the sentence's accepted spellings. Failures as 100% counts errored clips as all words wrong (in the all-languages table it covers every clip the engine was given, not only the common ones). \"False corrections\" counts list terms in the output that the reference does not contain; \"out of list\" terms are deliberately missing from the vocabulary. RTF = processing seconds / audio seconds; Apple replays audio in real time, so its speed cells are n/a. Seconds are each runner's own figure: see the package README.`);
   return lines.join("\n") + "\n";
 }

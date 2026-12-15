@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Manifest } from "./manifest.ts";
 import type { Clip, Runner } from "./runners/types.ts";
 import { TranscriptionSchema, UnavailableError } from "./runners/types.ts";
-import { bestMatch, errorCount, sentenceExact, termScore } from "./scoring.ts";
+import { bestMatch, errorCount, falseCorrections, sentenceExact, termScore } from "./scoring.ts";
 import { CategorySchema, LangSchema, references, type Category, type Lang, type Script, type Sentence } from "./script.ts";
 import { sharedVocabulary, type VocabularyTerm } from "./vocabulary.ts";
 
@@ -32,6 +32,15 @@ export const RowSchema = z.object({
   termTotal: z.number().int().nonnegative(),
   termExact: z.number().int().nonnegative(),
   termCaseInsensitive: z.number().int().nonnegative(),
+  /** Terms that are in the vocabulary list, and how many came out exactly. */
+  termInListTotal: z.number().int().nonnegative(),
+  termInListExact: z.number().int().nonnegative(),
+  /** Terms deliberately not in the list. */
+  termOutListTotal: z.number().int().nonnegative(),
+  termOutListExact: z.number().int().nonnegative(),
+  /** List terms in the output that are not in the reference: ordinary words "corrected" toward the list. */
+  falseCorrections: z.number().int().nonnegative(),
+  falseCorrectionTerms: z.array(z.string()),
   /** The whole sentence is right after normalisation (against the text or any accepted variant). */
   sentenceExact: z.boolean(),
   empty: z.boolean(),
@@ -73,12 +82,16 @@ export function filterClips(clips: readonly ScriptedClip[], f: Filters): Scripte
   return picked.filter((c) => taken.has(c.id));
 }
 
-export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string, seconds: number, speedComparable = true): Row {
+export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string, seconds: number, speedComparable = true, listTerms: readonly string[] = []): Row {
   const lang = clip.sentence.lang;
   const refs = references(clip.sentence);
   const e = bestMatch(refs, hypothesis, lang);
   const strict = bestMatch(refs, hypothesis, lang, true);
   const t = termScore(clip.sentence.terms, hypothesis);
+  const out = new Set(clip.sentence.outOfList ?? []);
+  const tin = termScore(clip.sentence.terms.filter((x) => !out.has(x)), hypothesis);
+  const tout = termScore([...out], hypothesis);
+  const falseTerms = falseCorrections(listTerms, refs, hypothesis);
   return {
     engine,
     clipId: clip.id,
@@ -97,6 +110,12 @@ export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string,
     termTotal: t.total,
     termExact: t.exact,
     termCaseInsensitive: t.caseInsensitive,
+    termInListTotal: tin.total,
+    termInListExact: tin.exact,
+    termOutListTotal: tout.total,
+    termOutListExact: tout.exact,
+    falseCorrections: falseTerms.length,
+    falseCorrectionTerms: falseTerms,
     sentenceExact: sentenceExact(refs, hypothesis, lang),
     empty: hypothesis.trim() === "",
   };
@@ -154,6 +173,7 @@ export async function runBakeoff(o: BakeoffOptions): Promise<BakeoffOutput> {
   const engines: EngineStatus[] = [];
   const say = o.onProgress ?? (() => {});
   const shared = sharedVocabulary(o.vocabulary);
+  const listTerms = shared.map((t) => t.term);
   const answers = o.answerTerms ?? new Set(o.clips.flatMap((c) => c.sentence.terms));
   const selected = o.runners.filter((r) => !o.engines || o.engines.includes(r.id));
   for (const runner of selected) {
@@ -190,10 +210,10 @@ export async function runBakeoff(o: BakeoffOptions): Promise<BakeoffOutput> {
         n++;
         try {
           const out = TranscriptionSchema.parse(await runner.transcribe(clip, options(clip)));
-          rows.push(scoreRow(runner.id, clip, out.text.trim(), out.seconds, status.speedComparable));
+          rows.push(scoreRow(runner.id, clip, out.text.trim(), out.seconds, status.speedComparable, listTerms));
         } catch (error) {
           const message = error instanceof Error ? error.message.split("\n")[0]! : String(error);
-          rows.push({ ...scoreRow(runner.id, clip, "", 0, status.speedComparable), error: message, empty: false });
+          rows.push({ ...scoreRow(runner.id, clip, "", 0, status.speedComparable, []), error: message, empty: false });
         }
         say(`${runner.id} ${lang}: ${n}/${group.length}`);
       }
