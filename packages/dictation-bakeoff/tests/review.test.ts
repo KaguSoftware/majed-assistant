@@ -232,10 +232,10 @@ describe("harness and report", () => {
     const b = fake("b+", () => "x", { usesVocabulary: true, vocabularyUsed: (v) => v.slice(0, 10).map((t) => t.term) });
     const out = await runBakeoff({ runners: [a, b], clips: [clip(sentence("s01", { terms: ["w001", "w050", "w120"] }))], vocabulary: vocab });
     expect(new Set(seen)).toEqual(new Set([100]));
-    expect(out.engines[0]?.vocabulary).toEqual({ given: 100, used: 100, answersGiven: 2, answersUsed: 2 });
-    expect(out.engines[1]?.vocabulary).toEqual({ given: 100, used: 10, answersGiven: 2, answersUsed: 1 });
+    expect(out.engines[0]?.vocabulary).toEqual({ given: 100, used: 100, answersGiven: 2, answersUsed: 2, basis: "exact" });
+    expect(out.engines[1]?.vocabulary).toEqual({ given: 100, used: 10, answersGiven: 2, answersUsed: 1, basis: "exact" });
     const md = markdownReport(out, { generatedAt: "t", clipCount: 1 });
-    expect(md).toMatch(/\| b\+ \| 100 \| 10 \| 2 \| 1 \|/);
+    expect(md).toMatch(/\| b\+ \| 100 \| 10 \| 2 \| 1 \| exact \|/);
   });
   it("report: per-language headline tables, n per cell and a warning under 50 words", async () => {
     const out = await runBakeoff({ runners: [fake("a", () => "open PRs")], clips: [clip(sentence("s01")), clip(sentence("t01", { lang: "tr", category: "turkish", text: "tamam", terms: [] }))], vocabulary: [] });

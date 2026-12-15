@@ -49,8 +49,9 @@ gives no audio within 10 s, naming the device. No sound is played through the sp
 Enter stops. Then `k` keeps, `r` redoes, `s` skips, `p` or an empty Enter plays the take back and asks again (an empty
 Enter never keeps silently). The last 0.15 s is trimmed so the keypress is not in the clip; the trim is in the manifest.
 
-The manifest records, for every kept clip, the exact sentence text it was read from, a hash of that text with its
-accepted spellings, the hash of the whole script and the recording date, plus the microphone's name (a resume on a
+The manifest records, for every kept clip, the exact sentence text it was read from, a hash of that text, the hash of
+the whole script, a hash of the accepted spellings (for information only: adding an accepted spelling later does not
+block scoring) and the recording date, plus the microphone's name (a resume on a
 different microphone warns). If the script changes later, the recorder lists the affected clips and offers them again,
 and the bake-off refuses to score them ("re-record or pass --allow-changed").
 
@@ -87,18 +88,25 @@ given flatters the "+" variants. The report shows the cost: 8 jargon sentences u
 (`outOfList`), and 6 `confusable` sentences hold ordinary words that sound like list terms ("cargo", "paddle", "hubby",
 "queen", "sequel light", "major").
 
-**One order for every engine.** The sources take turns (glossary, repo, glossary, person, repo, glossary, branch, repo,
-glossary, PR words, repeat), and within a source the terms are ranked by a hash of the term (not alphabetical, not
-influenced by the script). The file's priorities fall from 100 to 1 along that order, so every reader that sorts by
-priority gets the same order. Every engine is given the whole file; each uses what its own limit allows from the front:
-Apple and Qwen3's hotwords the helper's or tool's limit (the helper loaded 99 of 100), whisper the front of the order
-that fits its 224-token prompt window.
+**One order for every engine.** His own glossary comes first, in this order: Kagu OS, Kagu, PR, PRs, GitHub, pull
+request, Claude Code, Supabase, WhatsApp, launchd, worktree, Ollama. This mirrors the live system, where
+`prompts/terms.json` (priority 100) ranks before everything else; these are his everyday words by his own description
+of his work, not picked from the script. After them the sources take turns (glossary, repo, glossary, person, repo,
+glossary, branch, repo, glossary, PR words, repeat) and within a source the terms are ranked by a hash of the term (not
+alphabetical, not influenced by the script). The file's priorities fall from 100 to 1 along that order, so every reader
+that sorts by priority gets the same order. Only one spelling of each name is in the list ("Kagu", as the script spells
+it; a test refuses two terms that differ only by case). Every engine is given the whole file; each uses what its own
+limit allows from the front: Apple and Qwen3's hotwords what the helper or tool takes (the helper loaded 99 of 100),
+whisper what fits its prompt window.
 
-Whisper gets the whole list as `Glossary: ...`, least important first, because whisper.cpp keeps the tail of a prompt
-that is too long. Which terms it really keeps is computed with a conservative estimate (lowercase letters and spaces
-half a token, other ASCII one, other characters their UTF-8 bytes, 223 tokens): that "used" set is an estimate, not a
-measurement. Each row records how many terms the engine used, `engines.json` lists them, and term accuracy is split per
-engine into "terms given" and "terms not given" from that, never from the script's `outOfList` flag.
+Whisper gets the whole list as `Glossary: ...`, least important first, because whisper.cpp keeps the last 224 tokens of a
+prompt that is too long. The window is measured, not estimated: at the start of the run `whisper-cli` is run on a
+one-second silent clip with different prompts, and its `prompt time = ... / N runs` line (the prompt's tokens plus 4 start
+tokens, saturating at 228) tells which of the most important terms stay inside the window (binary search, about 8 runs,
+cached by the prompt's hash). If that line cannot be read, a conservative estimate is used and the report says
+"estimate". The report's vocabulary table says "measured", "estimate" or "exact" for every "+" engine, and each row records how many
+terms the engine used; `engines.json` lists them. Term accuracy is split per engine into "terms given" and "terms not
+given" from that, never from the script's `outOfList` flag.
 
 **False corrections** count, per engine, list terms in the output where no word of the reference shares a stem with any
 word of the term (case-insensitive, a 4-letter prefix; short words must match exactly). "pull requests" heard as "pull
@@ -132,7 +140,7 @@ always set) and everything binds to 127.0.0.1 only.
   assumes 24000. Its table (marked "language auto-detected") shows time from the speech onset (the clip's first non-silent audio) to the first text, and the lag after the last audio chunk.
 - `cohere` does English and Arabic; Turkish is shown as unavailable (it returns nothing).
 - The server occasionally answers 500 ("can't open file for writing"); one retry is made, the row is marked and its time is left out of the speed figures.
-- The server writes a copy of every upload to `/tmp/<epoch>.<fraction>_<32 hex>.wav` (mode 644). On every stop path the server gets SIGTERM, up to 3 s, then SIGKILL, and then the files with exactly that name, regular, owned by you and written since the run started, are deleted (symlinks are never followed). A pid file in `evals/dictation-results/` lets the next run reap an orphaned server and its copies after a crash. An interrupted run still has a short window in which a copy exists, so use the bake-off on clips you are happy to have in `/tmp` for a moment.
+- The server writes a copy of every upload to `/tmp/<epoch>.<fraction>_<32 hex>.wav` (mode 644). On every stop path the server gets SIGTERM, up to 3 s, then SIGKILL, and then the files with exactly that name, regular, owned by you and written since the run started, are deleted (symlinks are never followed). Each run has its own pid file (`mlx-server.<harness pid>-<start>.json`) in `evals/dictation-results/`, so two runs never share or kill each other's server: a second run starts its own server on another port. A run whose harness is gone (or is no longer a bake-off) is reaped by the next run, and clip copies are swept only when no other run's server is alive, and only files written since the finished run started. A server that dies mid-run shows as errors on the affected clips and the run exits non-zero; it is never shown as unavailable. An interrupted run still has a short window in which a copy exists, so use the bake-off on clips you are happy to have in `/tmp` for a moment.
 - The report records the machine's load at the start; stop other heavy work first.
 
 ## Scoring

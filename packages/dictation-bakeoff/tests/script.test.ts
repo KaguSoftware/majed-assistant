@@ -28,7 +28,7 @@ describe("script file", () => {
   });
   it("script: the confusable sentences hold ordinary words that sound like list terms and no terms", async () => {
     const c = (await loadScript()).sentences.filter((s) => s.category === "confusable");
-    expect(c.map((s) => s.text.toLowerCase()).join(" ")).toMatch(/cargo[\s\S]*paddle[\s\S]*hubby[\s\S]*queen[\s\S]*sequel light[\s\S]*major/);
+    expect(c.map((s) => s.text.toLowerCase()).join(" ")).toMatch(/cargo[\s\S]*paddle[\s\S]*hubby[\s\S]*queen[\s\S]*sequel light enough[\s\S]*major/);
     for (const s of c) expect(s.terms).toEqual([]);
   });
 
