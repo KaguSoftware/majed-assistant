@@ -12,3 +12,6 @@ adapters/
 
 # helpers/sign.sh: the last signature requirement of each helper
 .signed-requirement
+
+# dictation bake-off: transcripts of Majed's own recordings stay on this Mac
+evals/dictation-results/
