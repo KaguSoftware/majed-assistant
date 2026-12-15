@@ -13,7 +13,10 @@
    "lang": "en",
    "category": "short",
    "text": "offload",
-   "terms": []
+   "terms": [],
+   "accept": [
+    "off load"
+   ]
   },
   {
    "id": "s03",
@@ -22,7 +25,8 @@
    "text": "open PRs",
    "terms": [
     "PRs"
-   ]
+   ],
+   "spoken": "open P Rs"
   },
   {
    "id": "s04",
@@ -82,7 +86,8 @@
    "text": "merge the PR",
    "terms": [
     "PR"
-   ]
+   ],
+   "spoken": "merge the P R"
   },
   {
    "id": "s12",
@@ -96,7 +101,10 @@
    "lang": "en",
    "category": "short",
    "text": "check my email",
-   "terms": []
+   "terms": [],
+   "accept": [
+    "check my e-mail"
+   ]
   },
   {
    "id": "s14",
@@ -156,7 +164,8 @@
    "text": "Open the pull request for toofi-op and tell me if the build passed.",
    "terms": [
     "toofi-op"
-   ]
+   ],
+   "spoken": "Open the pull request for toofi op and tell me if the build passed."
   },
   {
    "id": "j02",
@@ -166,7 +175,11 @@
    "terms": [
     "worktree",
     "lane/voice"
-   ]
+   ],
+   "accept": [
+    "Start a new work tree for lane/voice and run the tests there."
+   ],
+   "spoken": "Start a new worktree for lane slash voice and run the tests there."
   },
   {
    "id": "j03",
@@ -187,13 +200,14 @@
    "terms": [
     "launchd",
     "PR"
-   ]
+   ],
+   "spoken": "Restart the launchd service after you merge the P R."
   },
   {
    "id": "j05",
    "lang": "en",
    "category": "jargon",
-   "text": "Check the TouchPadel repo for open issues and summarise them.",
+   "text": "Check the TouchPadel repo for open issues and summarize them.",
    "terms": [
     "TouchPadel"
    ]
@@ -206,17 +220,19 @@
    "terms": [
     "sabrina-tourism",
     "Vercel"
-   ]
+   ],
+   "spoken": "Push the sabrina tourism changes to main and deploy on Vercel."
   },
   {
    "id": "j07",
    "lang": "en",
    "category": "jargon",
-   "text": "Which GitHub branches are older than two weeks in majed-assistant?",
+   "text": "Which GitHub branches in majed-assistant haven't been touched lately?",
    "terms": [
     "GitHub",
     "majed-assistant"
-   ]
+   ],
+   "spoken": "Which GitHub branches in majed assistant haven't been touched lately?"
   },
   {
    "id": "j08",
@@ -226,7 +242,8 @@
    "terms": [
     "PR",
     "VizeMakinesi"
-   ]
+   ],
+   "spoken": "Draft a reply to the P R review comments in VizeMakinesi."
   },
   {
    "id": "j09",
@@ -237,7 +254,11 @@
     "pnpm",
     "worktree",
     "dictation-bakeoff"
-   ]
+   ],
+   "accept": [
+    "Run pnpm test in the dictation-bakeoff work tree and show me the failures."
+   ],
+   "spoken": "Run pnpm test in the dictation bakeoff worktree and show me the failures."
   },
   {
    "id": "j10",
@@ -266,16 +287,17 @@
    "text": "Rebase lane/voice on main and force push with lease.",
    "terms": [
     "lane/voice"
-   ]
+   ],
+   "spoken": "Rebase lane slash voice on main and force push with lease."
   },
   {
    "id": "j13",
    "lang": "en",
    "category": "jargon",
-   "text": "Open the Supabase dashboard for the KAGU project and check the row level security policies.",
+   "text": "Open the Supabase dashboard for the Kagu project and check the row level security policies.",
    "terms": [
     "Supabase",
-    "KAGU"
+    "Kagu"
    ]
   },
   {
@@ -286,7 +308,8 @@
    "terms": [
     "Claude Code",
     "docs/HANDOFF.md"
-   ]
+   ],
+   "spoken": "Tell Claude Code to read docs slash handoff dot m d and continue from there."
   },
   {
    "id": "j15",
@@ -296,7 +319,8 @@
    "terms": [
     "GitHub",
     "tofy-web"
-   ]
+   ],
+   "spoken": "Create a GitHub issue in tofy web about the broken checkout button."
   },
   {
    "id": "j16",
@@ -311,16 +335,16 @@
    "id": "j17",
    "lang": "en",
    "category": "jargon",
-   "text": "Mute the whisper server and switch dictation to Apple for a minute.",
+   "text": "Mute the Whisper server and switch dictation to Apple for a minute.",
    "terms": [
-    "whisper"
+    "Whisper"
    ]
   },
   {
    "id": "j18",
    "lang": "en",
    "category": "jargon",
-   "text": "Summarise my Outlook inbox and flag anything from the Kagu team.",
+   "text": "Summarize my Outlook inbox and flag anything from the Kagu team.",
    "terms": [
     "Outlook",
     "Kagu"
@@ -334,7 +358,8 @@
    "terms": [
     "Dependabot",
     "PR"
-   ]
+   ],
+   "spoken": "Merge the Dependabot P R if all the checks are green."
   },
   {
    "id": "j20",
@@ -344,7 +369,8 @@
    "terms": [
     "toofi-op",
     "Kagu OS"
-   ]
+   ],
+   "spoken": "Ping me when the toofi op deploy finishes, then open the Kagu OS board."
   },
   {
    "id": "a01",
@@ -392,7 +418,7 @@
    "id": "a07",
    "lang": "ar",
    "category": "arabic",
-   "text": "افتح PR الجديد في Kagu OS",
+   "text": "افتح الـPR الجديد في Kagu OS",
    "terms": [
     "PR",
     "Kagu OS"
@@ -438,13 +464,16 @@
    "lang": "tr",
    "category": "turkish",
    "text": "Son e-postalarımı özetle.",
-   "terms": []
+   "terms": [],
+   "accept": [
+    "Son epostalarımı özetle."
+   ]
   },
   {
    "id": "t04",
    "lang": "tr",
    "category": "turkish",
-   "text": "Annem'e akşam geleceğimi yaz.",
+   "text": "Anneme akşam geleceğimi yaz.",
    "terms": []
   },
   {
@@ -467,7 +496,7 @@
    "id": "t07",
    "lang": "tr",
    "category": "turkish",
-   "text": "Bana yarın öğleden sonra için hatırlatma kur.",
+   "text": "Yarın öğleden sonra için bir hatırlatıcı kur.",
    "terms": []
   },
   {
@@ -513,7 +542,8 @@
    "terms": [
     "PRs"
    ],
-   "repeatOf": "s03"
+   "repeatOf": "s03",
+   "spoken": "open P Rs"
   },
   {
    "id": "n03",
@@ -537,12 +567,13 @@
    "id": "n05",
    "lang": "en",
    "category": "noise",
-   "text": "Which GitHub branches are older than two weeks in majed-assistant?",
+   "text": "Which GitHub branches in majed-assistant haven't been touched lately?",
    "terms": [
     "GitHub",
     "majed-assistant"
    ],
-   "repeatOf": "j07"
+   "repeatOf": "j07",
+   "spoken": "Which GitHub branches in majed assistant haven't been touched lately?"
   },
   {
    "id": "n06",

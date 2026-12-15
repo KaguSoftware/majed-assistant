@@ -8,13 +8,13 @@ export interface WordErrors {
   refWords: number;
 }
 
-/** Word-level Levenshtein over normalised words. */
-export function wordErrors(reference: string, hypothesis: string, lang: Lang): WordErrors {
-  const ref = normalize(reference, lang);
-  const hyp = normalize(hypothesis, lang);
+/** Word-level Levenshtein over normalised words. `strict` is the Arabic spelling-sensitive normalisation. */
+export function wordErrors(reference: string, hypothesis: string, lang: Lang, strict = false): WordErrors {
+  const ref = normalize(reference, lang, { strict });
+  const hyp = normalize(hypothesis, lang, { strict });
   const n = ref.length;
   const m = hyp.length;
-  // cost[i][j] = edits to turn ref[0..i) into hyp[0..j); counts carried alongside.
+  // Each cell carries the edit counts that got there.
   type Cell = { cost: number; s: number; d: number; i: number };
   let prev: Cell[] = Array.from({ length: m + 1 }, (_, j) => ({ cost: j, s: 0, d: 0, i: j }));
   for (let i = 1; i <= n; i++) {
@@ -44,23 +44,56 @@ export function errorCount(e: WordErrors): number {
   return e.substitutions + e.deletions + e.insertions;
 }
 
+const rate = (e: WordErrors, hypothesisWords: number) => (e.refWords === 0 ? (hypothesisWords === 0 ? 0 : 1) : errorCount(e) / e.refWords);
+
 /** Per-clip WER = errors / reference words (can exceed 1). */
-export function wordErrorRate(reference: string, hypothesis: string, lang: Lang): number {
-  const e = wordErrors(reference, hypothesis, lang);
-  return e.refWords === 0 ? (normalize(hypothesis, lang).length === 0 ? 0 : 1) : errorCount(e) / e.refWords;
+export function wordErrorRate(reference: string, hypothesis: string, lang: Lang, strict = false): number {
+  return rate(wordErrors(reference, hypothesis, lang, strict), normalize(hypothesis, lang, { strict }).length);
+}
+
+/**
+ * The best match among the accepted references (the sentence's text and its `accept` variants): the one with the
+ * lowest WER, the first on a tie. Its error counts are returned, so aggregates use that reference's word count.
+ */
+export function bestMatch(references: readonly string[], hypothesis: string, lang: Lang, strict = false): WordErrors {
+  let best: WordErrors | undefined;
+  let bestRate = Infinity;
+  for (const ref of references) {
+    const e = wordErrors(ref, hypothesis, lang, strict);
+    const r = rate(e, normalize(hypothesis, lang, { strict }).length);
+    if (r < bestRate) {
+      best = e;
+      bestRate = r;
+    }
+  }
+  if (!best) throw new Error("no reference");
+  return best;
+}
+
+/** Whole sentence right after normalisation, against any accepted reference. */
+export function sentenceExact(references: readonly string[], hypothesis: string, lang: Lang): boolean {
+  const hyp = normalize(hypothesis, lang).join(" ");
+  return hyp !== "" && references.some((r) => normalize(r, lang).join(" ") === hyp);
 }
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+const dashes = (s: string) => s.replace(/[\u2010\u2011]/g, "-");
 
 /**
- * Whether `term` appears in `text` on word boundaries (a letter or digit on either side is not a boundary), so
- * "PR" is not found in "PRs" or "sprint". Spaces inside a term match any run of whitespace. Case sensitive unless
- * `ignoreCase`. Punctuation in the text is left alone, so "Kagu OS." still contains "Kagu OS".
+ * Whether `term` appears in `text` on word boundaries. A letter or digit on either side is not a boundary, and neither
+ * is a hyphen joining a letter ("Kagu" is not found in "Kagu-video", "Kagu-OS" is a miss for "Kagu OS"), but a tatweel
+ * is ("الـPR" holds PR). U+2010 and U+2011 count as "-". Spaces inside a term match any run of whitespace. Case
+ * sensitive unless `ignoreCase`; then "PR's" also counts for "PRs" (a possessive, not a plural, so only the
+ * case-insensitive number forgives it). Other punctuation is left alone: "Kagu OS." contains "Kagu OS".
  */
 export function containsTerm(text: string, term: string, ignoreCase: boolean): boolean {
-  const body = term.split(/\s+/).map(escapeRegex).join("\\s+");
-  const re = new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, ignoreCase ? "iu" : "u");
-  return re.test(text.normalize("NFKC"));
+  const body = dashes(term.normalize("NFKC")).split(/\s+/).map(escapeRegex).join("\\s+");
+  const variants = [body];
+  if (ignoreCase && /s$/.test(term)) variants.push(body.replace(/s$/, "['\u2019]s"));
+  const before = "(?:(?<=\\u0640)|(?<![\\p{L}\\p{N}])(?<![\\p{L}\\p{N}]-))";
+  const after = "(?![\\p{L}\\p{N}])(?!-[\\p{L}\\p{N}])";
+  const re = new RegExp(`${before}(?:${variants.join("|")})${after}`, ignoreCase ? "iu" : "u");
+  return re.test(dashes(text.normalize("NFKC")));
 }
 
 export interface TermScore {

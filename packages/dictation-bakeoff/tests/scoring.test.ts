@@ -18,8 +18,8 @@ describe("normalisation", () => {
   it("normalize: Arabic question mark and comma are punctuation", () => {
     expect(normalize("ما هي مواعيدي؟ نعم،", "ar")).toEqual(["ما", "هي", "مواعيدي", "نعم"]);
   });
-  it("normalize: numbers stay as written, so '5' is not 'five'", () => {
-    expect(wordErrorRate("at 5", "at five", "en")).toBe(0.5);
+  it("normalize: numbers above 99 stay as written, so '150' is not 'one hundred fifty'", () => {
+    expect(wordErrorRate("at 150", "at one hundred fifty", "en")).toBeGreaterThan(0);
   });
 });
 

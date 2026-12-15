@@ -15,6 +15,10 @@ export const SentenceSchema = z.object({
   text: z.string().min(1),
   /** Vocabulary terms that must come out exactly as written here. */
   terms: z.array(z.string().min(1)),
+  /** Other spellings that count as right (compound and hyphen variants): WER is taken against the best match. */
+  accept: z.array(z.string().min(1)).optional(),
+  /** How to say symbols and paths aloud, shown by the recorder ("lane slash voice"). */
+  spoken: z.string().optional(),
   /** Noise clips repeat an earlier sentence, read with the TV on. */
   repeatOf: z.string().optional(),
 });
@@ -28,11 +32,14 @@ export const ScriptSchema = z
       if (byId.has(s.id)) ctx.addIssue({ code: "custom", message: `duplicate id ${s.id}` });
       byId.set(s.id, s);
     }
+    const position = new Map(script.sentences.map((s, i) => [s.id, i]));
     for (const s of script.sentences) {
       if (s.category === "noise") {
         const original = s.repeatOf ? byId.get(s.repeatOf) : undefined;
-        if (!original) ctx.addIssue({ code: "custom", message: `${s.id}: noise needs repeatOf pointing at an earlier sentence` });
+        if (!original || (position.get(original.id) ?? Infinity) >= (position.get(s.id) ?? 0)) ctx.addIssue({ code: "custom", message: `${s.id}: noise needs repeatOf pointing at an earlier sentence` });
         else if (original.text !== s.text) ctx.addIssue({ code: "custom", message: `${s.id}: noise text differs from ${original.id}` });
+        else if (original.lang !== s.lang) ctx.addIssue({ code: "custom", message: `${s.id}: noise lang differs from ${original.id}` });
+        else if (JSON.stringify(original.terms) !== JSON.stringify(s.terms)) ctx.addIssue({ code: "custom", message: `${s.id}: noise terms differ from ${original.id}` });
       } else if (s.repeatOf) ctx.addIssue({ code: "custom", message: `${s.id}: only noise sentences may repeat another` });
     }
   });
@@ -47,3 +54,6 @@ export async function loadScript(path: string = SCRIPT_FILE): Promise<Script> {
 }
 
 export const NOISE_INSTRUCTION = "Say this one with the TV (or other background noise) on.";
+
+/** The reference text and every accepted variant. */
+export const references = (s: Sentence): string[] => [s.text, ...(s.accept ?? [])];
