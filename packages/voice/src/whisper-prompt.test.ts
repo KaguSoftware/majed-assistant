@@ -94,19 +94,35 @@ describe("whisper prompt: transcriber", () => {
     await createTranscriber(config, wavRun(calls))(new Uint8Array([1]), "en");
     expect(cliArgs(calls)).toEqual(["-m", "/m/model.bin", "-f", expect.stringMatching(/in\.wav$/), "-l", "en", "-oj", "-of", expect.any(String), "-np"]);
   });
-  it("transcriber: the engine gets the prompt for English and none for Arabic, Turkish or auto-detect", async () => {
+  it("transcriber: the engine gets the prompt for English and for no hint, and none for Arabic or Turkish", async () => {
     const seen: (string | undefined)[] = [];
     const engine: WhisperEngine = { infer: async (_w, _l, prompt) => { seen.push(prompt); return { language: "en", text: "hi", durationMs: 1 }; }, close() {} };
     const transcribe = createTranscriber(config, wavRun([]), engine);
     for (const hint of ["en", "ar", "tr", undefined] as const) await transcribe(new Uint8Array([1]), hint, undefined, "Glossary: PR.");
-    expect(seen).toEqual(["Glossary: PR.", undefined, undefined, undefined]);
+    expect(seen).toEqual(["Glossary: PR.", undefined, undefined, "Glossary: PR."]);
   });
-  it("transcriber: whisper-cli gets no --prompt for Arabic, Turkish or auto-detect", async () => {
-    for (const hint of ["ar", "tr", undefined] as const) {
+  it("transcriber: whisper-cli gets no --prompt for Arabic or Turkish, and one for English and for no hint", async () => {
+    for (const hint of ["ar", "tr"] as const) {
       const calls: { command: string; args: string[] }[] = [];
       await createTranscriber(config, wavRun(calls))(new Uint8Array([1]), hint, undefined, "Glossary: PR.");
       expect(cliArgs(calls)).not.toContain("--prompt");
     }
+    for (const hint of ["en", undefined] as const) {
+      const calls: { command: string; args: string[] }[] = [];
+      await createTranscriber(config, wavRun(calls))(new Uint8Array([1]), hint, undefined, "Glossary: PR.");
+      expect(cliArgs(calls)).toContain("Glossary: PR.");
+    }
+  });
+  it("transcriber: the fallback to whisper-cli for an unmarked clip carries the prompt", async () => {
+    const calls: { command: string; args: string[] }[] = [];
+    const engine: WhisperEngine = { infer: async () => { throw new Error("down"); }, close() {} };
+    await createTranscriber(config, wavRun(calls), engine)(new Uint8Array([1]), undefined, undefined, "Glossary: PR.");
+    expect(cliArgs(calls)).toContain("Glossary: PR.");
+    expect(cliArgs(calls)).toContain("auto");
+  });
+  it("transcriber: the prompt-echo guard applies to an unmarked clip too", async () => {
+    const engine: WhisperEngine = { infer: async () => ({ language: "en", text: "Glossary: PR.", durationMs: 1 }), close() {} };
+    await expect(createTranscriber(config, wavRun([]), engine)(new Uint8Array([1]), undefined, undefined, "Glossary: PR.")).rejects.toMatchObject({ code: "no_speech" });
   });
   it("transcriber: the fallback to whisper-cli still carries the prompt when the server is down", async () => {
     const calls: { command: string; args: string[] }[] = [];

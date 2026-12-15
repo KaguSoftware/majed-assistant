@@ -61,11 +61,12 @@ export function createTranscriber(config: VoiceConfig, run: Run, engine?: Whispe
         throw new VoiceError("bad_audio", "That audio could not be read.");
       }
       if ((await stat(wav)).size > MAX_WAV_BYTES) throw new VoiceError("too_long", `Audio is longer than ${MAX_AUDIO_SECONDS} seconds.`);
-      // The prompt is English glossary terms (nothing checks the script). It is sent only when the clip is asked for in English:
-      // with Arabic or Turkish, or auto-detect (a clip with no language hint), it could pull Whisper toward English.
+      // The prompt is English glossary terms (nothing checks the script). It is sent when the clip is marked English or has
+      // no language mark (auto-detect, decided 15 Dec); never when it is marked Arabic or Turkish, where it could pull Whisper
+      // toward English.
       // Whatever the caller passes is cleaned and capped here, so a raw string cannot break the argv or the form.
       // Accepted limits: a clip over 30 s is cut into windows and later ones lose the glossary, and the prompt shows in `ps` while whisper-cli runs.
-      const usable = hint === "en" ? sanitizePrompt(prompt) : undefined;
+      const usable = hint === "en" || hint === undefined ? sanitizePrompt(prompt) : undefined;
       const heard = await timer.time("whisper", () => runWhisper(config, run, engine, wav, join(dir, "out"), hint, usable));
       const language = LanguageSchema.safeParse(heard.language);
       if (!language.success) throw new VoiceError("unsupported_language", `Detected language "${heard.language}" is not English, Arabic or Turkish.`);
