@@ -129,3 +129,27 @@ describe("updater: a run", () => {
     expect(calls.some((c) => c.includes("merge --ff-only") || c.includes("kickstart"))).toBe(false);
   });
 });
+
+describe("updater: it never changes dependencies by itself", () => {
+  const everything = ["pnpm-lock.yaml", "apps/brain/package.json", "apps/brain/launchd/com.majed.assistant.updater.plist", "packages/voice-live/src/worker.ts", "packages/voice/helper/build.sh"];
+
+  it("safety: updater: the only pnpm commands a run makes are install --frozen-lockfile and run autostart", async () => {
+    const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: everything });
+    await update({ ...base, exec });
+    const pnpm = calls.filter((c) => c.startsWith("pnpm "));
+    expect(pnpm).toEqual(["pnpm install --frozen-lockfile", "pnpm run autostart"]);
+  });
+
+  it("updater: every step that runs a program has a timeout, so none can wait forever", async () => {
+    const seen: Array<{ line: string; timeoutMs: number | undefined }> = [];
+    const { exec } = fakeShell({ head: "aaa", remote: "bbb", changed: everything });
+    const spy: Exec = async (cmd, args, options) => {
+      if (!(cmd === "git" && options?.timeoutMs === undefined)) seen.push({ line: [cmd, ...args].join(" "), timeoutMs: options?.timeoutMs });
+      return exec(cmd, args, options);
+    };
+    await update({ ...base, exec: spy });
+    expect(seen.length).toBeGreaterThan(3);
+    for (const s of seen.filter((x) => !x.line.startsWith("pkill"))) expect(s.timeoutMs, s.line).toBeGreaterThan(0);
+  });
+});
+
