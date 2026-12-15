@@ -92,46 +92,117 @@ func onsetSlices(_ samples: [Float], sampleRate: Double, startingAt start: TimeI
     }
 }
 
-/// Whether this press's start was clipped: the check is on (VOICE_ONSET_CHECK), the tap's levels are there, and one
-/// reaches VOICE_ONSET_DB in the first 150 ms.
-func clippedStart(levels: [OnsetLevel]?, settings: Settings) -> Bool {
-    guard settings.onsetCheck, let levels else { return false }
-    return speechAtStart(levels, threshold: settings.onsetDB)
+/// What the start of a press says. Unknown fails closed: an approval is held back.
+enum OnsetState: Equatable, CustomStringConvertible {
+    /// Quiet in the first 150 ms.
+    case clear
+    /// Speech in the first 150 ms: the start may be cut off.
+    case speech
+    /// Not measured: no live tap, a press shorter than the window, more than a second of exact zeros, or the Tink
+    /// had to play before the window was captured.
+    case unknown
+
+    var description: String {
+        switch self {
+        case .clear: return "no"
+        case .speech: return "yes"
+        case .unknown: return "unknown"
+        }
+    }
 }
 
-/// The log's onset line for a press: "onset peak -41.2 dB, speech at start: no". Numbers only.
-func describeOnset(_ levels: [OnsetLevel]?, settings: Settings) -> String {
-    let peak = levels.flatMap { onsetPeak($0) }.map { String(format: "%.1f dB", $0) } ?? "unknown (no live tap)"
+/// What an `OnsetMeter` captured.
+struct OnsetReading {
+    var levels: [OnsetLevel]
+    /// The whole window was captured after the first non-zero sample.
+    var windowFull: Bool
+    /// Given up (over a second of exact zeros) or marked unknown (the Tink had to play first).
+    var unknown: Bool
+    /// Exact-zero frames before the first non-zero sample (voice-processing warm-up), in seconds.
+    var leadingZeroSeconds: TimeInterval
+    /// Some non-zero audio arrived.
+    var hasAudio: Bool
+}
+
+/// The start of a press: speech, clear, or unknown. VOICE_ONSET_CHECK=off always gives clear.
+func onsetState(_ reading: OnsetReading?, settings: Settings) -> OnsetState {
+    guard settings.onsetCheck else { return .clear }
+    guard let reading, !reading.unknown, reading.windowFull else { return .unknown }
+    return speechAtStart(reading.levels, threshold: settings.onsetDB) ? .speech : .clear
+}
+
+/// The log's onset line for a press: "onset peak -41.2 dB, leading zeros 12 ms, speech at start: no". Numbers only.
+func describeOnset(_ reading: OnsetReading?, settings: Settings) -> String {
+    let state = onsetState(reading, settings: settings)
     let check = settings.onsetCheck ? "" : " (check off)"
-    return "onset peak \(peak), speech at start: \(clippedStart(levels: levels, settings: settings) ? "yes" : "no")\(check)"
+    guard let reading else { return "onset unknown (no live tap), speech at start: \(state)\(check)" }
+    let zeros = "leading zeros \(Int((reading.leadingZeroSeconds * 1000).rounded())) ms"
+    guard let peak = onsetPeak(reading.levels), !reading.unknown else { return "onset unknown, \(zeros), speech at start: \(state)\(check)" }
+    return "onset peak \(String(format: "%.1f", peak)) dB, \(zeros), speech at start: \(state)\(check)"
 }
 
-/// Collects the first `window` seconds of a hotkey tap, timed from the tap's own first buffer, in 10 ms slices, then
-/// stops. `onWindowFilled` runs once, on the audio thread, when the window is full (the key-down sound waits for it).
+/// Collects the first `window` seconds of a hotkey tap in 10 ms slices, then stops. The window starts at the tap's
+/// first non-zero sample: voice processing can deliver exact zeros while it warms up, and those would fill the window
+/// with -60 dB and blind the check. More than `zeroCap` seconds of zeros gives up (unknown). `onWindowFilled` runs
+/// once, on the audio thread, when the window is full (the key-down sound waits for it).
 final class OnsetMeter: @unchecked Sendable {
     let window: TimeInterval
+    let zeroCap: TimeInterval
     private let lock = NSLock()
     private var collected: [OnsetLevel] = []
     private var elapsed: TimeInterval = 0
+    private var zeroSeconds: TimeInterval = 0
+    private var started = false
     private var full = false
+    private var unknown = false
     var onWindowFilled: (() -> Void)?
 
-    init(window: TimeInterval = onsetWindow) { self.window = window }
+    init(window: TimeInterval = onsetWindow, zeroCap: TimeInterval = 1) {
+        self.window = window
+        self.zeroCap = zeroCap
+    }
 
     var levels: [OnsetLevel] { lock.lock(); defer { lock.unlock() }; return collected }
 
+    var reading: OnsetReading {
+        lock.lock(); defer { lock.unlock() }
+        return OnsetReading(levels: collected, windowFull: full, unknown: unknown, leadingZeroSeconds: zeroSeconds, hasAudio: started)
+    }
+
+    /// True once the first non-zero sample has arrived.
+    var hasAudio: Bool { lock.lock(); defer { lock.unlock() }; return started }
+
+    /// The start can no longer be measured cleanly (the Tink had to play first): the reading is unknown from now on.
+    func markUnknown() {
+        lock.lock(); defer { lock.unlock() }
+        if !full { unknown = true }
+    }
+
     func add(_ buffer: AVAudioPCMBuffer) {
         guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return }
-        lock.lock(); let done = full; lock.unlock()
+        lock.lock(); let done = full || unknown; lock.unlock()
         if done { return }
         add(Array(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength))), sampleRate: buffer.format.sampleRate)
     }
 
     func add(_ samples: [Float], sampleRate: Double) {
         lock.lock()
-        guard !full, sampleRate > 0 else { lock.unlock(); return }
-        collected += onsetSlices(samples, sampleRate: sampleRate, startingAt: elapsed).filter { $0.start < window }
-        elapsed += Double(samples.count) / sampleRate
+        guard !full, !unknown, sampleRate > 0 else { lock.unlock(); return }
+        var audio = samples[...]
+        if !started {
+            guard let first = samples.firstIndex(where: { $0 != 0 }) else {
+                zeroSeconds += Double(samples.count) / sampleRate
+                if zeroSeconds > zeroCap { unknown = true }
+                lock.unlock()
+                return
+            }
+            zeroSeconds += Double(first) / sampleRate
+            if zeroSeconds > zeroCap { unknown = true; lock.unlock(); return }
+            started = true
+            audio = samples[first...]
+        }
+        collected += onsetSlices(Array(audio), sampleRate: sampleRate, startingAt: elapsed).filter { $0.start < window }
+        elapsed += Double(audio.count) / sampleRate
         let filledNow = elapsed >= window
         if filledNow { full = true }
         let callback = onWindowFilled
@@ -140,12 +211,45 @@ final class OnsetMeter: @unchecked Sendable {
     }
 }
 
+// ── "The microphone heard nothing", without the Tink ────────────────────────
+
+/// Tink.aiff's length, measured with `afinfo /System/Library/Sounds/Tink.aiff` (0.564104 s).
+let tinkSeconds: TimeInterval = 0.564
+/// Room for the sound to reach the speaker and come back through the microphone.
+let tinkMargin: TimeInterval = 0.1
+
+/// When the Tink can be heard, on the uptime clock.
+func tinkInterval(startedAt: TimeInterval) -> ClosedRange<TimeInterval> { startedAt...(startedAt + tinkSeconds + tinkMargin) }
+
+/// The loudest buffer outside `excluding`, -60 when there is none. Each buffer is (end on the uptime clock, length, peak dB).
+func loudestOutside(_ levels: [(end: TimeInterval, duration: TimeInterval, decibels: Float)], excluding interval: ClosedRange<TimeInterval>?) -> Float {
+    levels.filter { level in
+        guard let interval else { return true }
+        return !(level.end - level.duration < interval.upperBound && level.end > interval.lowerBound)
+    }.map(\.decibels).max() ?? -60
+}
+
 /// The loudest level seen, written on the audio thread and read on another, so it goes through a lock.
 final class PeakMeter: @unchecked Sendable {
     private let lock = NSLock()
     private var loudest: Float = -60
+    /// Each buffer's end (uptime), length and peak, so the Tink's stretch can be left out. At most about 2700 for 115 s.
+    private var history: [(end: TimeInterval, duration: TimeInterval, decibels: Float)] = []
     func add(_ decibels: Float) { lock.lock(); loudest = max(loudest, decibels); lock.unlock() }
+    func add(_ buffer: AVAudioPCMBuffer) {
+        let level = peakDecibels(buffer)
+        let duration = buffer.format.sampleRate > 0 ? Double(buffer.frameLength) / buffer.format.sampleRate : 0
+        lock.lock()
+        loudest = max(loudest, level)
+        if history.count < 4000 { history.append((ProcessInfo.processInfo.systemUptime, duration, level)) }
+        lock.unlock()
+    }
     var value: Float { lock.lock(); defer { lock.unlock() }; return loudest }
+    /// The loudest level outside the Tink's stretch, for "the microphone heard nothing".
+    func value(excluding interval: ClosedRange<TimeInterval>?) -> Float {
+        lock.lock(); defer { lock.unlock() }
+        return loudestOutside(history, excluding: interval)
+    }
 }
 
 /// One language's older recogniser when it runs on this Mac and recognition is allowed, otherwise nil.
@@ -273,7 +377,7 @@ final class LiveDictation {
     /// Audio from a file instead of the microphone, for `--dictate-test`.
     func feed(_ buffer: AVAudioPCMBuffer) {
         for request in requests { request.append(buffer) }
-        peak.add(peakDecibels(buffer))
+        peak.add(buffer)
     }
 
     private func startMicrophone() -> Bool {
@@ -307,7 +411,7 @@ final class LiveDictation {
             guard let mono = firstChannel(buffer) else { return }
             onset?.add(mono)
             for request in requests { request.append(mono) }
-            peak.add(peakDecibels(mono))
+            peak.add(mono)
         }
         engine.prepare()
         do {

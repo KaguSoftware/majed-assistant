@@ -196,7 +196,7 @@ final class AnalyzerDictation: @unchecked Sendable {
 
     /// One buffer of audio, from the microphone or a test clip, converted to the analyzer's format.
     func feed(_ buffer: AVAudioPCMBuffer) {
-        peak.add(peakDecibels(buffer))
+        peak.add(buffer)
         lock.lock(); defer { lock.unlock() }
         guard let format else {
             // Not ready yet. The microphone reuses its buffer, so keep a copy (at most 20 seconds' worth).
@@ -513,6 +513,12 @@ final class HotkeyListener {
     var loudest: Float? {
         if #available(macOS 26.0, *), let fresh = fresh as? AnalyzerDictation { return fresh.peak.value }
         return old?.peak.value
+    }
+
+    /// The loudest outside the Tink's stretch, for "the microphone heard nothing".
+    func loudest(excluding interval: ClosedRange<TimeInterval>?) -> Float? {
+        if #available(macOS 26.0, *), let fresh = fresh as? AnalyzerDictation { return fresh.peak.value(excluding: interval) }
+        return old?.peak.value(excluding: interval)
     }
 
     /// Opens the microphone and starts listening. False when nothing could start.

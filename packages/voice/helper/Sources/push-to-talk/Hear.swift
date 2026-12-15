@@ -147,11 +147,12 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
         if let head = try? AVAudioFile(forReading: url) {
             while let buffer = AVAudioPCMBuffer(pcmFormat: head.processingFormat, frameCapacity: 2048), (try? head.read(into: buffer, frameCount: 2048)) != nil, buffer.frameLength > 0 {
                 onset.add(buffer)
-                if onset.levels.last.map({ $0.start + $0.duration >= onsetWindow }) == true { break }
+                let now = onset.reading
+                if now.windowFull || now.unknown { break }
             }
         }
-        let clipped = clippedStart(levels: onset.levels, settings: settings)
-        note("\(describeOnset(onset.levels, settings: settings)) (threshold \(String(format: "%.1f", settings.onsetDB)) dBFS)")
+        let onsetNow = onsetState(onset.reading, settings: settings)
+        note("\(describeOnset(onset.reading, settings: settings)) (threshold \(String(format: "%.1f", settings.onsetDB)) dBFS)")
         let name = engine == .new ? "new" : "old"
         let began = ProcessInfo.processInfo.systemUptime
         let at = { String(format: "%5.2fs", ProcessInfo.processInfo.systemUptime - began) }
@@ -175,8 +176,9 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
         let used = needsWholeRecording(live, engine: listener.kind) ? pickHotkeyHeard(live: live, whole: whole) : live
         if let used { note("words: [\(used.words.map { String(format: "%.2f", $0) }.joined(separator: " "))]") }
         let outcome = hotkeyOutcome(used)
-        if case .holdBack(let text, let reason) = finishedPressAction(outcome, clippedStart: clipped, cancelled: false, superseded: false) {
-            note("outcome: held back, \(reason == .unsure ? "unsure approval" : "clipped start") (asked to say it again clearly)")
+        if case .holdBack(let text, let reason) = finishedPressAction(outcome, onset: onsetNow, cancelled: false, superseded: false) {
+            let why = reason == .unsure ? "unsure approval" : reason == .clippedStart ? "clipped start" : "onset unknown"
+            note("outcome: held back, \(why) (asked to say it again clearly)")
             note("text: \"\(text)\"")
             finish(0)
         }

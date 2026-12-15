@@ -266,6 +266,8 @@ enum HeldReason: Equatable {
     case unsure
     /// He was already speaking in the first 150 ms: the start ("don't") may be cut off.
     case clippedStart
+    /// The start could not be measured, so a clipped start cannot be ruled out.
+    case onsetUnknown
 }
 
 /// What a finished hotkey press does once its recognition is in.
@@ -281,19 +283,29 @@ enum FinishedPress: Equatable {
 /// whole-recording pass finished while the next question was being recorded), does nothing at all: a held-back
 /// notice spoken then would land on the new recording. An approval is held back when the recogniser was unsure of it,
 /// or, whatever its confidence, when the start was clipped. Ordinary questions are sent either way.
-func finishedPressAction(_ outcome: HotkeyOutcome, clippedStart: Bool, cancelled: Bool, superseded: Bool) -> FinishedPress {
+/// An unknown onset fails closed: the approval is held back too.
+func finishedPressAction(_ outcome: HotkeyOutcome, onset: OnsetState, cancelled: Bool, superseded: Bool) -> FinishedPress {
     if cancelled || superseded { return .nothing }
     switch outcome {
     case .askAgain: return .askAgain
     case .use(let text, let unsure):
         if holdsBackApproval(outcome) { return .holdBack(text, .unsure) }
-        if clippedStart && looksLikeApproval(text) { return .holdBack(text, .clippedStart) }
+        if looksLikeApproval(text) {
+            if onset == .speech { return .holdBack(text, .clippedStart) }
+            if onset == .unknown { return .holdBack(text, .onsetUnknown) }
+        }
         return .send(text, unsure: unsure)
     }
 }
 
 /// The log code for a held-back approval.
-func heldLogCode(_ reason: HeldReason) -> String { reason == .unsure ? "held: unsure approval" : "held: clipped start" }
+func heldLogCode(_ reason: HeldReason) -> String {
+    switch reason {
+    case .unsure: return "held: unsure approval"
+    case .clippedStart: return "held: clipped start"
+    case .onsetUnknown: return "held: onset unknown"
+    }
+}
 
 /// The panel's words when a language key has no recogniser on this Mac, or nil when it has one.
 func missingLanguagePanel(_ language: DictationLanguage, engine: HotkeyEngine, downloading: Bool, key: String) -> (title: String, detail: String)? {

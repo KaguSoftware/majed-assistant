@@ -1271,7 +1271,7 @@ func runSelfTest() -> Bool {
         let meter = OnsetMeter(window: 0.15)
         var filled = 0
         meter.onWindowFilled = { filled += 1 }
-        let quiet = [Float](repeating: 0, count: 2048), loud = [Float](repeating: 0.4, count: 2048)
+        let quiet = [Float](repeating: 0.0001, count: 2048), loud = [Float](repeating: 0.4, count: 2048)
         for _ in 0..<3 { meter.add(quiet, sampleRate: 48_000) }
         let before = meter.levels.count
         for _ in 0..<5 { meter.add(loud, sampleRate: 48_000) }
@@ -1279,18 +1279,62 @@ func runSelfTest() -> Bool {
         return before == 15 && meter.levels.count == 18 && filled == 1 && meter.levels.allSatisfy { $0.start < 0.15 } && speechAtStart(meter.levels, threshold: -30)
     }())
     check("onset settings: VOICE_ONSET_DB defaults to -30, VOICE_ONSET_CHECK to on; bad values fall back and say so", empty.onsetDB == -30 && empty.onsetCheck && empty.onsetDBProblem == nil && Settings.from(environment: ["VOICE_ONSET_DB": "-41.5", "VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil).onsetDB == -41.5 && !Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil).onsetCheck && Settings.from(environment: ["VOICE_ONSET_DB": "loud"], file: [:], envFile: nil).onsetDB == -30 && Settings.from(environment: ["VOICE_ONSET_DB": "5"], file: [:], envFile: nil).onsetDBProblem != nil)
-    check("clipped start: an approval with speech at start is held back whatever its confidence", finishedPressAction(.use("Send it", unsure: false), clippedStart: true, cancelled: false, superseded: false) == .holdBack("Send it", .clippedStart) && finishedPressAction(.use("approved", unsure: false), clippedStart: true, cancelled: false, superseded: false) == .holdBack("approved", .clippedStart))
-    check("clipped start: an ordinary question with speech at start is sent, its unsure flag unchanged", finishedPressAction(.use("open a PR on Kagu OS", unsure: false), clippedStart: true, cancelled: false, superseded: false) == .send("open a PR on Kagu OS", unsure: false) && finishedPressAction(.use("open PRs", unsure: true), clippedStart: true, cancelled: false, superseded: false) == .send("open PRs", unsure: true))
-    check("clipped start: a clean start sends a sure approval as before", finishedPressAction(.use("approved", unsure: false), clippedStart: false, cancelled: false, superseded: false) == .send("approved", unsure: false))
-    check("clipped start: the check can be switched off, and needs the onset levels", clippedStart(levels: [(0, 0.01, -5)], settings: Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil)) == false && clippedStart(levels: [(0, 0.01, -5)], settings: empty) && !clippedStart(levels: nil, settings: empty))
+    // The decision table: speech at start yes / no / unknown, by approval-looking or not. Unknown fails closed.
+    for (onset, approval, expected) in [
+        (OnsetState.speech, "Send it", FinishedPress.holdBack("Send it", .clippedStart)),
+        (.clear, "Send it", .send("Send it", unsure: false)),
+        (.unknown, "Send it", .holdBack("Send it", .onsetUnknown)),
+        (.speech, "open a PR on Kagu OS", .send("open a PR on Kagu OS", unsure: false)),
+        (.clear, "open a PR on Kagu OS", .send("open a PR on Kagu OS", unsure: false)),
+        (.unknown, "open a PR on Kagu OS", .send("open a PR on Kagu OS", unsure: false)),
+    ] {
+        check("onset rule: \"\(approval)\" with speech at start \(onset) gives \(expected)", finishedPressAction(.use(approval, unsure: false), onset: onset, cancelled: false, superseded: false) == expected)
+    }
+    check("onset rule: an ordinary unsure question keeps its flag whatever the onset", [OnsetState.speech, .clear, .unknown].allSatisfy { finishedPressAction(.use("open PRs", unsure: true), onset: $0, cancelled: false, superseded: false) == .send("open PRs", unsure: true) })
+    check("onset rule: an approval at high confidence is held back for a clipped or unknown start", finishedPressAction(.use("approved", unsure: false), onset: .speech, cancelled: false, superseded: false) == .holdBack("approved", .clippedStart) && finishedPressAction(.use("approved", unsure: false), onset: .unknown, cancelled: false, superseded: false) == .holdBack("approved", .onsetUnknown))
+    check("onset rule: the log codes are held: unsure approval, held: clipped start and held: onset unknown", heldLogCode(.unsure) == "held: unsure approval" && heldLogCode(.clippedStart) == "held: clipped start" && heldLogCode(.onsetUnknown) == "held: onset unknown")
+    func reading(_ levels: [OnsetLevel], full: Bool = true, unknown: Bool = false, zeros: TimeInterval = 0) -> OnsetReading { OnsetReading(levels: levels, windowFull: full, unknown: unknown, leadingZeroSeconds: zeros, hasAudio: !levels.isEmpty) }
+    check("onset state: a full window is speech or clear by the threshold", onsetState(reading([(0, 0.01, -5)]), settings: empty) == .speech && onsetState(reading([(0, 0.01, -50)]), settings: empty) == .clear)
+    check("onset state: no live tap, no reading, a short press, a given-up or marked window are unknown", onsetState(nil, settings: empty) == .unknown && onsetState(reading([(0, 0.01, -50)], full: false), settings: empty) == .unknown && onsetState(reading([], full: false, unknown: true, zeros: 1), settings: empty) == .unknown && onsetState(reading([(0, 0.01, -50)], unknown: true), settings: empty) == .unknown)
+    check("onset state: VOICE_ONSET_CHECK=off never holds anything back", onsetState(nil, settings: Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil)) == .clear && onsetState(reading([(0, 0.01, -5)]), settings: Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil)) == .clear)
+    check("onset meter: leading exact zeros (voice-processing warm-up) are skipped; the window starts at the first non-zero sample", {
+        let meter = OnsetMeter(window: 0.15)
+        meter.add([Float](repeating: 0, count: 9600), sampleRate: 48_000)       // 200 ms of exact zeros
+        meter.add([Float](repeating: 0, count: 100) + [Float](repeating: 0.5, count: 7300), sampleRate: 48_000)   // 152 ms of speech
+        let r = meter.reading
+        return r.windowFull && !r.unknown && abs(r.leadingZeroSeconds - (9700.0 / 48_000)) < 1e-9 && r.levels.first?.start == 0 && onsetState(r, settings: empty) == .speech
+    }())
+    check("onset meter: more than a second of exact zeros gives up, as unknown", {
+        let meter = OnsetMeter(window: 0.15)
+        for _ in 0..<25 { meter.add([Float](repeating: 0, count: 2048), sampleRate: 48_000) }
+        meter.add([Float](repeating: 0.5, count: 9600), sampleRate: 48_000)
+        let r = meter.reading
+        return r.unknown && r.levels.isEmpty && onsetState(r, settings: empty) == .unknown
+    }())
+    check("onset meter: marked unknown (the Tink had to play first) stays unknown and stops collecting", {
+        let meter = OnsetMeter(window: 0.15)
+        meter.add([Float](repeating: 0.001, count: 2048), sampleRate: 48_000)
+        meter.markUnknown()
+        meter.add([Float](repeating: 0.001, count: 9600), sampleRate: 48_000)
+        let r = meter.reading
+        return r.unknown && !r.windowFull && r.hasAudio && onsetState(r, settings: empty) == .unknown
+    }())
+    check("onset log: the per-press line has the peak, the leading zeros in ms and the state; numbers only", describeOnset(reading([(0, 0.01, -41.2)], zeros: 0.012), settings: empty) == "onset peak -41.2 dB, leading zeros 12 ms, speech at start: no" && describeOnset(nil, settings: empty) == "onset unknown (no live tap), speech at start: unknown" && describeOnset(reading([], full: false, unknown: true, zeros: 1.0), settings: empty) == "onset unknown, leading zeros 1000 ms, speech at start: unknown")
+    check("silent microphone: the Tink's own sound is left out, so a muted microphone is still reported", {
+        // Buffers as (end, duration, dB) on the uptime clock; the Tink plays at 100.2 s for 0.564 s.
+        let levels: [(end: TimeInterval, duration: TimeInterval, decibels: Float)] = [(100.1, 0.04, -58), (100.3, 0.04, -12), (100.6, 0.04, -20), (100.95, 0.04, -57), (101.2, 0.04, -59)]
+        let tink = tinkInterval(startedAt: 100.2)
+        return loudestOutside(levels, excluding: tink) == -57 && loudestOutside(levels, excluding: nil) == -12 && loudestOutside([], excluding: tink) == -60 && loudestOutside(levels, excluding: tink) < silentMicrophone
+    }())
+    check("silent microphone: speech outside the Tink still counts", loudestOutside([(100.3, 0.04, -12), (102.0, 0.04, -18)], excluding: tinkInterval(startedAt: 100.2)) == -18)
 
     // ── A finished press acts only if it is still the current one ──
 
     let sureAsk = HotkeyOutcome.use("what is on my calendar", unsure: false)
     let unsureApproval = HotkeyOutcome.use("send it", unsure: true)
-    check("finished press: a current press sends, holds back an unsure approval, or asks again", finishedPressAction(sureAsk, clippedStart: false, cancelled: false, superseded: false) == .send("what is on my calendar", unsure: false) && finishedPressAction(unsureApproval, clippedStart: false, cancelled: false, superseded: false) == .holdBack("send it", .unsure) && finishedPressAction(.askAgain, clippedStart: false, cancelled: false, superseded: false) == .askAgain)
-    check("finished press: a cancelled press does nothing at all, not even the held-back notice", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, clippedStart: false, cancelled: true, superseded: false) == .nothing })
-    check("finished press: a press a newer one replaced does nothing at all", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, clippedStart: true, cancelled: false, superseded: true) == .nothing })
+    check("finished press: a current press sends, holds back an unsure approval, or asks again", finishedPressAction(sureAsk, onset: .clear, cancelled: false, superseded: false) == .send("what is on my calendar", unsure: false) && finishedPressAction(unsureApproval, onset: .clear, cancelled: false, superseded: false) == .holdBack("send it", .unsure) && finishedPressAction(.askAgain, onset: .unknown, cancelled: false, superseded: false) == .askAgain)
+    check("finished press: a cancelled press does nothing at all, not even the held-back notice", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, onset: .unknown, cancelled: true, superseded: false) == .nothing })
+    check("finished press: a press a newer one replaced does nothing at all", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, onset: .speech, cancelled: false, superseded: true) == .nothing })
 
     // The brain's own table (apps/brain/src/voice-approval.safety.test.ts), plus Majed's cases.
     for text in ["approved", "Approved.", "approve", "yes send it", "send it", "go ahead", "okay approved", "send it bro", "onayla", "gönder", "evet gönder", "ارسل", "موافق", "  SEND IT!  ", "tamam onaylıyorum", "yalla ابعتها", "send\u{FEFF}it", "approved\u{FEFF}", "yes\u{FEFF}send it", "\u{FEFF}approved", "send\u{2028}it"] {
