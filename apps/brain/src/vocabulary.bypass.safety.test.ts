@@ -193,6 +193,17 @@ describe("vocabulary safety: person names that read as commands", () => {
   it("vocabulary safety: the extra person-only words do not drop repos or branches", () => {
     for (const ok of ["ship-it", "run-club", "reply-bot", "all-hands"]) expect(externalTerm(ok), ok).toBe(ok);
   });
+  for (const name of ["Ahmet Ok", "Mehmet Okay", "Okay Yokuşlu", "Şure Kaya", "Nur Tamam", "محمد تمام", "Evet Yılmaz", "Sure Smith"]) {
+    it(`vocabulary person: ${name} is a name, filler words approve nothing`, () => {
+      expect(personName(name)).toBe(name);
+    });
+  }
+  it("vocabulary person: filler words still drop a repo, branch or PR term", () => {
+    for (const bad of ["ok-go", "tamam-app", "sure-thing", "okay"]) expect(externalTerm(bad), bad).toBeUndefined();
+  });
+  it("vocabulary person: a name that isApprovalCommand accepts is still dropped", () => {
+    for (const bad of ["Yes Send", "Ok Approve", "Okay Confirm", "Tamam Gönder"]) expect(personName(bad), bad).toBeUndefined();
+  });
   it("vocabulary person: initials and titles keep the name with the periods removed", () => {
     expect(personName("Mehmet A. Yılmaz")).toBe("Mehmet A Yılmaz");
     expect(personName("Dr. Ahmed")).toBe("Dr Ahmed");

@@ -157,7 +157,10 @@ export function foldWord(word: string): string {
     .toLowerCase()
     .replace(/ı/gu, "i");
 }
+/** Words that only agree with something ("ok", "tamam", "تمام"). Alone they approve nothing, so they do not drop a person's name. */
+const FILLER_WORDS: ReadonlySet<string> = new Set(["yes", "yeah", "yep", "ok", "okay", "sure", "please", "evet", "tamam", "ايوه", "نعم", "تمام", "yalla", "يلا"]);
 const FOLDED_COMMANDS = new Set([...COMMAND_WORDS].map(foldWord));
+const FOLDED_FILLERS = new Set([...FILLER_WORDS].map(foldWord));
 const FOLDED_PERSON_COMMANDS = new Set([...PERSON_COMMAND_WORDS].map(foldWord));
 
 /** The words of a text split on punctuation only, and again on camelCase and letter/digit boundaries, all folded. */
@@ -183,7 +186,8 @@ const strip = (text: string): string => text.replace(/[^\p{L}\p{N}]+/gu, "");
  * - the words hold a command phrase.
  */
 export function hasCommandWord(text: string, options: { person?: boolean } = {}): boolean {
-  const isCommand = (w: string): boolean => FOLDED_COMMANDS.has(w) || PHRASES_JOINED.has(w) || (options.person === true && FOLDED_PERSON_COMMANDS.has(w));
+  const person = options.person === true;
+  const isCommand = (w: string): boolean => (FOLDED_COMMANDS.has(w) && !(person && FOLDED_FILLERS.has(w))) || PHRASES_JOINED.has(w) || (person && FOLDED_PERSON_COMMANDS.has(w));
   for (const form of [text, spokenForm(text)]) {
     const folded = foldedWords(form, false).join(" ");
     for (const view of [form, folded, strip(form), strip(folded)]) if (isApprovalCommand(view)) return true;
@@ -208,12 +212,15 @@ export function externalTerm(raw: string): string | undefined {
 /**
  * A person's name: letters, marks, spaces, hyphens and apostrophes only. "(Kagu)" style notes are removed, and so are
  * periods ("Dr. Ahmed" is "Dr Ahmed"); a name with more than 4 words keeps its first and last word. A name holding a
- * command word (including "accept", "ship", "all" and the like) is dropped whole. Any script is allowed, but not
+ * command word (including "accept", "ship", "all" and the like) is dropped whole; filler words (ok, tamam, تمام) are not
+ * command words in a name. Any script is allowed, but not
  * Latin mixed with Cyrillic or Greek.
  */
 export function personName(raw: string): string | undefined {
   const text = stripUnsafe(stripUnsafe(raw).replace(/\([^)]*\)/g, " ").replace(/\./g, ""));
   if (!PERSON.test(text) || !scriptsOk(text, true) || hasCommandWord(text, { person: true })) return undefined;
+  // A "name" made only of filler words ("Yes", "Ok Tamam") is not a name.
+  if (foldedWords(text, false).every((w) => FOLDED_FILLERS.has(w))) return undefined;
   const words = text.split(" ");
   const short = words.length > MAX_TERM_WORDS ? `${words[0]} ${words[words.length - 1]}` : text;
   return cleanTerm(short);
