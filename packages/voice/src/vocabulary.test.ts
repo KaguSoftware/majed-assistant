@@ -40,6 +40,15 @@ describe("vocabulary reader", () => {
     await writeFile(file, JSON.stringify({ ...sample, terms: [term("A", 101)] }));
     await expect(readVocabulary(file)).rejects.toBeInstanceOf(VocabularyError);
   });
+  it("vocabulary reader: topTerms sorts by priority itself when the file order is wrong", () => {
+    const shuffled: Vocabulary = { ...sample, terms: [term("C", 70), term("A", 90), term("B", 80)] };
+    expect(topTerms(shuffled, 2).map((t) => t.term)).toEqual(["A", "B"]);
+  });
+  it("vocabulary reader: an uppercase spoken form throws a VocabularyError", async () => {
+    const file = path.join(dir, "case.json");
+    await writeFile(file, JSON.stringify({ ...sample, terms: [{ ...term("A", 1), spoken: ["Touch Padel"] }] }));
+    await expect(readVocabulary(file)).rejects.toBeInstanceOf(VocabularyError);
+  });
   it("vocabulary reader: topTerms returns the first n and tolerates n larger than the list", () => {
     expect(topTerms(sample, 2).map((t) => t.term)).toEqual(["A", "B"]);
     expect(topTerms(sample, 99)).toHaveLength(3);

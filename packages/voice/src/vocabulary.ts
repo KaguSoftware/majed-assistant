@@ -15,7 +15,7 @@ export const VocabularyTermSchema = z.object({
   /** The exact written form to output: "TouchPadel". */
   term: z.string().min(1),
   /** How it is said aloud, lowercase words: ["touch padel"]. */
-  spoken: z.array(z.string().min(1)).min(1),
+  spoken: z.array(z.string().min(1).refine((v) => v === v.toLowerCase(), "spoken forms are lowercase")).min(1),
   /** Known mishearings: ["touch paddle"]. */
   heardAs: z.array(z.string()),
   source: VocabularySourceSchema,
@@ -65,7 +65,8 @@ export async function readVocabulary(file: string): Promise<Vocabulary> {
   return parsed.data;
 }
 
-/** The `n` most important terms: the file is already sorted, so this is the first `n`. */
+/** The `n` most important terms: sorted here by priority (ties by term), so a hand-edited file still gives the right ones. */
 export function topTerms(vocabulary: Vocabulary, n: number): VocabularyTerm[] {
-  return vocabulary.terms.slice(0, Math.max(0, Math.trunc(n)));
+  const byPriority = [...vocabulary.terms].sort((a, b) => b.priority - a.priority || (a.term < b.term ? -1 : a.term > b.term ? 1 : 0));
+  return byPriority.slice(0, Math.max(0, Math.trunc(n)));
 }
