@@ -3,13 +3,16 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { Manifest } from "./manifest.ts";
 import type { Clip, Runner } from "./runners/types.ts";
+import { ExecError } from "./runners/exec.ts";
 import { TranscriptionSchema, UnavailableError } from "./runners/types.ts";
 import { bestMatch, errorCount, falseCorrections, sentenceExact, termScore } from "./scoring.ts";
-import { CategorySchema, LangSchema, references, type Category, type Lang, type Script, type Sentence } from "./script.ts";
+import { CategorySchema, LangSchema, references, sentenceHash, type Category, type Lang, type Script, type Sentence } from "./script.ts";
 import { sharedVocabulary, type VocabularyTerm } from "./vocabulary.ts";
 
 export interface ScriptedClip extends Clip {
   sentence: Sentence;
+  /** The sentence changed since this take was recorded (text or accepted spellings). */
+  changed?: boolean;
 }
 
 export const RowSchema = z.object({
@@ -35,13 +38,17 @@ export const RowSchema = z.object({
   termTotal: z.number().int().nonnegative(),
   termExact: z.number().int().nonnegative(),
   termCaseInsensitive: z.number().int().nonnegative(),
-  /** Terms that are in the vocabulary list, and how many came out exactly. */
-  termInListTotal: z.number().int().nonnegative(),
-  termInListExact: z.number().int().nonnegative(),
-  /** Terms deliberately not in the list. */
-  termOutListTotal: z.number().int().nonnegative(),
-  termOutListExact: z.number().int().nonnegative(),
-  /** List terms in the output that are not in the reference: ordinary words "corrected" toward the list. */
+  /** The clip's terms this engine was actually given (its `vocabularyUsed`), and how many came out exactly. */
+  termGivenTotal: z.number().int().nonnegative(),
+  termGivenExact: z.number().int().nonnegative(),
+  /** The clip's terms this engine was not given (no list, or beyond its own limit). */
+  termNotGivenTotal: z.number().int().nonnegative(),
+  termNotGivenExact: z.number().int().nonnegative(),
+  /** How many list terms the engine used (the terms themselves are in engines.json). */
+  vocabularyUsedCount: z.number().int().nonnegative(),
+  /** The server repeated this request after a 500: its time is left out of the speed figures. */
+  retried: z.boolean().optional(),
+  /** List terms in the output that no word of the reference shares a stem with: ordinary words "corrected" toward the list. */
   falseCorrections: z.number().int().nonnegative(),
   falseCorrectionTerms: z.array(z.string()),
   /** The whole sentence is right after normalisation (against the text or any accepted variant). */
@@ -59,7 +66,7 @@ export function collectClips(script: Script, manifest: Manifest, dir: string, ex
   for (const sentence of script.sentences) {
     const entry = kept.get(sentence.id);
     if (!entry?.file || !exists(join(dir, entry.file))) continue;
-    clips.push({ id: sentence.id, path: join(dir, entry.file), durationSeconds: entry.durationSeconds ?? 0, sentence });
+    clips.push({ id: sentence.id, path: join(dir, entry.file), durationSeconds: entry.durationSeconds ?? 0, sentence, ...(entry.sentenceHash !== sentenceHash(sentence) ? { changed: true } : {}) });
   }
   return clips;
 }
@@ -85,15 +92,14 @@ export function filterClips(clips: readonly ScriptedClip[], f: Filters): Scripte
   return picked.filter((c) => taken.has(c.id));
 }
 
-export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string, seconds: number, speedComparable = true, listTerms: readonly string[] = [], extras: RowExtras = {}): Row {
+export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string, seconds: number, speedComparable = true, listTerms: readonly string[] = [], extras: RowExtras = {}, usedTerms: ReadonlySet<string> = new Set()): Row {
   const lang = clip.sentence.lang;
   const refs = references(clip.sentence);
   const e = bestMatch(refs, hypothesis, lang);
   const strict = bestMatch(refs, hypothesis, lang, true);
   const t = termScore(clip.sentence.terms, hypothesis);
-  const out = new Set(clip.sentence.outOfList ?? []);
-  const tin = termScore(clip.sentence.terms.filter((x) => !out.has(x)), hypothesis);
-  const tout = termScore([...out], hypothesis);
+  const tgiven = termScore(clip.sentence.terms.filter((x) => usedTerms.has(x)), hypothesis);
+  const tnot = termScore(clip.sentence.terms.filter((x) => !usedTerms.has(x)), hypothesis);
   const falseTerms = falseCorrections(listTerms, refs, hypothesis);
   return {
     engine,
@@ -116,10 +122,12 @@ export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string,
     termTotal: t.total,
     termExact: t.exact,
     termCaseInsensitive: t.caseInsensitive,
-    termInListTotal: tin.total,
-    termInListExact: tin.exact,
-    termOutListTotal: tout.total,
-    termOutListExact: tout.exact,
+    termGivenTotal: tgiven.total,
+    termGivenExact: tgiven.exact,
+    termNotGivenTotal: tnot.total,
+    termNotGivenExact: tnot.exact,
+    vocabularyUsedCount: usedTerms.size,
+    ...(extras.retried ? { retried: true } : {}),
     falseCorrections: falseTerms.length,
     falseCorrectionTerms: falseTerms,
     sentenceExact: sentenceExact(refs, hypothesis, lang),
@@ -132,6 +140,7 @@ export interface RowExtras {
   firstDeltaSeconds?: number | undefined;
   lagSeconds?: number | undefined;
   note?: string | undefined;
+  retried?: boolean | undefined;
 }
 
 export interface VocabularyUse {
@@ -154,6 +163,8 @@ export interface EngineStatus {
   unavailableLanguages: Partial<Record<Lang, string>>;
   speedComparable: boolean;
   vocabulary?: VocabularyUse;
+  /** The terms the engine used, in the shared order (written to engines.json). */
+  usedTerms: string[];
 }
 
 export interface BakeoffOutput {
@@ -202,10 +213,11 @@ async function runBakeoffInner(o: BakeoffOptions): Promise<BakeoffOutput> {
   for (const runner of selected) {
     const availability = await runner.available();
     const mine = o.clips.filter((c) => !runner.languages || runner.languages.includes(c.sentence.lang));
-    const status: EngineStatus = { id: runner.id, label: runner.label, availability, skippedLanguage: o.clips.length - mine.length, unavailableLanguages: {}, speedComparable: runner.speedComparable !== false };
+    const status: EngineStatus = { id: runner.id, label: runner.label, availability, skippedLanguage: o.clips.length - mine.length, unavailableLanguages: {}, speedComparable: runner.speedComparable !== false, usedTerms: [] };
     engines.push(status);
     if (runner.usesVocabulary) {
       const used = runner.vocabularyUsed ? runner.vocabularyUsed(shared) : shared.map((t) => t.term);
+      status.usedTerms = used;
       status.vocabulary = { given: shared.length, used: used.length, answersGiven: shared.filter((t) => answers.has(t.term)).length, answersUsed: used.filter((t) => answers.has(t)).length };
     }
     if (!availability.ok) {
@@ -215,12 +227,13 @@ async function runBakeoffInner(o: BakeoffOptions): Promise<BakeoffOutput> {
     try {
       await runner.prepare?.();
     } catch (error) {
-      const reason = `could not start: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+      const reason = `could not start: ${safeMessage(error)}`;
       status.availability = { ok: false, reason };
       say(`${runner.id}: unavailable (${reason})`);
       continue;
     }
     const vocabulary = runner.usesVocabulary ? shared : undefined;
+    const usedSet = new Set(status.usedTerms);
     const options = (c: ScriptedClip) => ({ lang: c.sentence.lang, ...(vocabulary ? { vocabulary } : {}) });
     for (const lang of LANGS) {
       const group = mine.filter((c) => c.sentence.lang === lang);
@@ -230,7 +243,7 @@ async function runBakeoffInner(o: BakeoffOptions): Promise<BakeoffOutput> {
       try {
         await runner.transcribe(first, options(first));
       } catch (error) {
-        const message = error instanceof Error ? error.message.split("\n")[0]! : String(error);
+        const message = safeMessage(error);
         const reason = error instanceof UnavailableError ? message : `warm-up failed: ${message}`;
         status.unavailableLanguages[lang] = reason;
         say(`${runner.id} ${lang}: unavailable (${reason})`);
@@ -241,14 +254,32 @@ async function runBakeoffInner(o: BakeoffOptions): Promise<BakeoffOutput> {
         n++;
         try {
           const out = TranscriptionSchema.parse(await runner.transcribe(clip, options(clip)));
-          rows.push(scoreRow(runner.id, clip, out.text.trim(), out.seconds, status.speedComparable, listTerms, out));
+          rows.push(scoreRow(runner.id, clip, out.text.trim(), out.seconds, status.speedComparable, listTerms, out, usedSet));
         } catch (error) {
-          const message = error instanceof Error ? error.message.split("\n")[0]! : String(error);
-          rows.push({ ...scoreRow(runner.id, clip, "", 0, status.speedComparable, []), error: message, empty: false });
+          const message = safeMessage(error);
+          rows.push({ ...scoreRow(runner.id, clip, "", 0, status.speedComparable, [], {}, usedSet), error: message, empty: false });
         }
         say(`${runner.id} ${lang}: ${n}/${group.length}`);
       }
     }
   }
   return { rows, engines };
+}
+
+/**
+ * A failure message for the report. Engine and tool output is never copied into it: it could hold a transcript of
+ * Majed's voice. Our own errors carry codes and lengths only; the message is cut to its first line, 200 characters.
+ */
+export function safeMessage(error: unknown): string {
+  if (error instanceof ExecError) return `${error.message.split("\n")[0]}`.slice(0, 200);
+  if (error instanceof Error) return error.message.split("\n")[0]!.slice(0, 200);
+  return "unknown failure";
+}
+
+/** Refuses to score takes whose sentence changed since they were recorded, unless told to. Returns a warning when it lets them through. */
+export function checkChangedClips(clips: readonly ScriptedClip[], allowChanged: boolean): string | undefined {
+  const stale = clips.filter((c) => c.changed);
+  if (stale.length === 0) return undefined;
+  if (!allowChanged) throw new Error(`${stale.length} clips were recorded from a sentence that has since changed: ${stale.map((c) => c.id).join(", ")}. Re-record them (pnpm dictation:record does it) or pass --allow-changed.`);
+  return `scoring ${stale.length} clips whose sentence changed since recording (--allow-changed)`;
 }

@@ -15,62 +15,95 @@ The recordings are Majed's voice and the per-clip results contain transcripts. B
 - these clips are test material only. They are never training data. Clips recorded for fine-tuning must live in a
   different folder and never be mixed into this one.
 
-## Commands (from the repo root)
+## Commands
+
+Run from the repo root of the checkout that has this package (`~/Developer/repos/majed-assistant-worktrees/dictation-bakeoff`
+until it is merged). `--help` after `--` works on each.
 
 ```
-pnpm dictation:record -- --probe --device 1   # list microphones, record 2 s to a temp folder (1 = avfoundation index from the list)
-pnpm dictation:record                         # walk through the script; run again to resume
+pnpm dictation:record -- --help
+pnpm dictation:record -- --probe --device 1
+pnpm dictation:record
 pnpm dictation:record -- --retry-skipped
-pnpm dictation:bakeoff                        # all available engines over all recorded clips
+pnpm dictation:bakeoff -- --help
+pnpm dictation:bakeoff
 pnpm dictation:bakeoff -- --engines whisper-turbo,whisper-turbo+prompt --category jargon --limit 12
-pnpm dictation:selftest                       # 3 synthesised clips; prints the table and their transcripts
+pnpm dictation:selftest
 ```
 
-Bake-off options: `--engines`, `--category`, `--limit` (a spread across categories), `--vocabulary file.json`,
-`--helper path/to/push-to-talk`, `--whisper-model file.bin`, `--dir clips-folder`. Unknown engines and a non-numeric
-`--limit` are errors. Env: `WHISPER_CLI`, `WHISPER_MODEL`, `DICTATION_HELPER`, `FFMPEG`.
+`--probe --device N` lists microphones and records 2 s to a temp folder; N is the avfoundation index from the list.
+`--limit` takes a spread across categories. Bake-off options: `--engines`, `--category`, `--limit`, `--vocabulary file.json`,
+`--helper path/to/push-to-talk`, `--mlx-venv dir`, `--whisper-model file.bin`, `--dir clips-folder`, `--allow-changed`.
+Unknown engines, an empty `--engines`, `--limit 0` and a non-numeric `--limit` are errors. Env: `WHISPER_CLI`,
+`WHISPER_MODEL`, `DICTATION_HELPER`, `MLX_AUDIO_VENV`, `FFMPEG`.
 
 ## Recorder
 
-One sentence at a time. Enter starts, "recording: speak now" appears only once ffmpeg is really capturing (it fails
-fast if it exits early or gives no audio within 10 s, naming the device; no sound is played through the speakers while the microphone is open), Enter stops, then keep /
-redo / skip / play back. The last 0.15 s is trimmed (0.15 s) so the keypress is not in the clip, and the trim is in the manifest
-with the microphone's name (a resume on a different microphone warns). Ctrl-C, SIGTERM and crashes stop ffmpeg and
-delete the partial clip (`*.part.wav`); a lock file (the recorder's pid and its ffmpeg's pid) keeps a second recorder from starting on the same folder; after a
-crash the next run kills the leftover ffmpeg, if it is still that ffmpeg, before it clears the partial files.
-Sentences with symbols or paths show how to say them ("lane slash voice").
+The first screen is a checklist (quiet room, the microphone you normally use, the Arabic and Turkish dictation languages
+under System Settings > Keyboard > Dictation > Languages if Apple should be scored on them, stop when tired and resume
+later) and the expected time, about 30 to 40 minutes for 80 sentences. Each sentence shows its number ("Sentence 12 of
+80") and the time left.
+
+Enter starts. "Recording: speak now" appears only once ffmpeg is really capturing; it fails fast if ffmpeg exits early or
+gives no audio within 10 s, naming the device. No sound is played through the speakers while the microphone is open.
+Enter stops. Then `k` keeps, `r` redoes, `s` skips, `p` or an empty Enter plays the take back and asks again (an empty
+Enter never keeps silently). The last 0.15 s is trimmed so the keypress is not in the clip; the trim is in the manifest.
+
+The manifest records, for every kept clip, the exact sentence text it was read from, a hash of that text with its
+accepted spellings, the hash of the whole script and the recording date, plus the microphone's name (a resume on a
+different microphone warns). If the script changes later, the recorder lists the affected clips and offers them again,
+and the bake-off refuses to score them ("re-record or pass --allow-changed").
+
+Ctrl-C, SIGTERM and crashes stop ffmpeg and delete the partial clip (`*.part.wav`). A lock file (the recorder's pid and
+its ffmpeg's pid) keeps a second recorder from starting on the same folder; after a crash the next run kills the leftover
+ffmpeg, if it is still that ffmpeg, before it clears the partial files.
+
+**Noise sentences ("TV on").** Before the first noise sentence the recorder explains the setup: the same programme
+playing the whole time, the same volume (as if chatting over it, not shouting), the same distance (TV or speaker about 2
+metres from the microphone), identical for all 6 noise sentences. Sentences with symbols or paths show how to say them
+("lane slash voice"), and Vite, Expo, Raycast and the "PR" in the Arabic sentence show a pronunciation hint.
 
 ## The script
 
-`script/script.json`: 80 sentences: 20 short commands, 28 jargon sentences (8 with out-of-list terms), 10 Arabic, 10 Turkish,
-6 confusable ordinary-word sentences and 6 `noise` repeats of earlier sentences (read with the TV on). It holds no private data. `terms` lists the vocabulary that must
-come out exactly as written; `accept` lists other spellings that count as right (WER is taken against the accepted
-reference with the fewest errors): spoken forms ("lane slash voice", "P R"), compound variants, and the digit and word
-forms of numbers;
-US spellings throughout.
+`script/script.json`: 80 sentences: 20 short commands, 28 jargon sentences (8 with terms that are not in the list), 10
+Arabic, 10 Turkish, 6 confusable ordinary-word sentences and 6 `noise` repeats of earlier sentences (read with the TV
+on). It holds no private data. `terms` lists the vocabulary that must come out exactly as written; `accept` lists other
+spellings that count as right (WER is taken against the accepted reference with the fewest errors): spoken forms ("lane
+slash voice", "P R"), compound variants, and the digit and word forms of numbers. US spellings throughout. The script is
+frozen like the vocabulary: a test pins its SHA-256.
 
 ## Vocabulary for the "+" variants
 
-`vocabulary.json` contract: `{ version: 1, generatedAt, terms: [{ term, spoken[], heardAs[], source, priority }] }`.
-The schema in `src/vocabulary.ts` is this package's own copy; `packages/voice/src/vocabulary.ts` will replace it.
-Without `--vocabulary` the fixed file `script/bakeoff-vocabulary.json` is used: 150 realistic terms (repo names, tools,
-people, branches, PR words). The file is frozen: a test pins its SHA-256, so changing it after recording starts is a
-visible change.
+`vocabulary.json` contract: `{ version: 1, generatedAt, terms: [{ term, spoken[], heardAs[], source, priority }] }`, read
+with a schema as strict as the helper's and the brain's (`packages/voice/src/vocabulary.ts` will replace this package's
+copy). Without `--vocabulary` the fixed file `script/bakeoff-vocabulary.json` is used: exactly 100 terms, frozen (a test
+pins its SHA-256).
 
-**One order for every engine.** Priorities come from the source type alone, as in the live generator (glossary 100,
-repos 80, people 70, branches 60, PR words 40). Within a source the terms have no importance of their own, so they are
-ranked by a hash of the term (not alphabetical, not influenced by the script). The sources then take turns
-(glossary, repo, glossary, person, repo, glossary, branch, repo, glossary, PR words, repeat), so any prefix of the list is a
-mix. Each engine takes as many as its own limit allows from the front of that same order: Apple and Qwen3's hotwords the
-first 100; whisper as many as fit its 120-estimated-token glossary (`Glossary: a, b, c.`), written least important first
-so whisper.cpp, which keeps the tail of a long prompt, keeps the most important.
+**What is in it, on purpose.** The list holds his everyday tool words (his tools glossary: PR, PRs, GitHub, Kagu OS,
+Supabase, launchd, Ollama, worktree, Claude Code, pull request and similar), his repo names, his name and two others, a
+few branch names and PR words. It is chosen from a general list of what he works with, not from the script, and most of
+the script's answer terms are in it because his real list would hold them. So term accuracy for terms an engine was
+given flatters the "+" variants. The report shows the cost: 8 jargon sentences use terms that are NOT in the list
+(`outOfList`), and 6 `confusable` sentences hold ordinary words that sound like list terms ("cargo", "paddle", "hubby",
+"queen", "sequel light", "major").
 
-**What this does and does not prove.** Most of the script's answer terms are in the list, because his real list would
-hold them (his repos, tools and people). So in-list term accuracy flatters the "+" variants. Two things show the cost:
-8 jargon sentences use terms deliberately NOT in the list (`outOfList`; reported as "out of list" term accuracy), and
-6 `confusable` sentences hold ordinary words that sound like list terms ("cargo", "paddle", "launched", "queen", "get a
-hub", "super base"). "False corrections" counts, per engine, list terms in the output that are not in the reference:
-ordinary words wrongly turned into a list term. Engines without a list are counted too, as a baseline.
+**One order for every engine.** The sources take turns (glossary, repo, glossary, person, repo, glossary, branch, repo,
+glossary, PR words, repeat), and within a source the terms are ranked by a hash of the term (not alphabetical, not
+influenced by the script). The file's priorities fall from 100 to 1 along that order, so every reader that sorts by
+priority gets the same order. Every engine is given the whole file; each uses what its own limit allows from the front:
+Apple and Qwen3's hotwords the helper's or tool's limit (the helper loaded 99 of 100), whisper the front of the order
+that fits its 224-token prompt window.
+
+Whisper gets the whole list as `Glossary: ...`, least important first, because whisper.cpp keeps the tail of a prompt
+that is too long. Which terms it really keeps is computed with a conservative estimate (lowercase letters and spaces
+half a token, other ASCII one, other characters their UTF-8 bytes, 223 tokens): that "used" set is an estimate, not a
+measurement. Each row records how many terms the engine used, `engines.json` lists them, and term accuracy is split per
+engine into "terms given" and "terms not given" from that, never from the script's `outOfList` flag.
+
+**False corrections** count, per engine, list terms in the output where no word of the reference shares a stem with any
+word of the term (case-insensitive, a 4-letter prefix; short words must match exactly). "pull requests" heard as "pull
+request" is a near-miss, not a false correction; "cargo" heard as "KAGU" is one. Reported overall and on the confusable
+sentences separately; engines without a list are counted too, as a baseline.
 
 ## Engines
 
@@ -96,9 +129,11 @@ always set) and everything binds to 127.0.0.1 only.
 - `nemotron` gets the language code. `nemotron-stream` uses the realtime WebSocket: audio paced at real time in 100 ms
   chunks, manual commit only, 320 ms delay, language auto-detected (the endpoint cannot take one; its Arabic and Turkish
   rows are shown as they come out). The sample rate is declared with `session.update` (16000); without it the server
-  assumes 24000. Its table shows time to first text and the lag after the last audio chunk.
+  assumes 24000. Its table (marked "language auto-detected") shows time from the speech onset (the clip's first non-silent audio) to the first text, and the lag after the last audio chunk.
 - `cohere` does English and Arabic; Turkish is shown as unavailable (it returns nothing).
-- The server occasionally answers 500 ("can't open file for writing"); one retry is made.
+- The server occasionally answers 500 ("can't open file for writing"); one retry is made, the row is marked and its time is left out of the speed figures.
+- The server writes a copy of every upload to `/tmp/<epoch>.<fraction>_<32 hex>.wav` (mode 644). On every stop path the server gets SIGTERM, up to 3 s, then SIGKILL, and then the files with exactly that name, regular, owned by you and written since the run started, are deleted (symlinks are never followed). A pid file in `evals/dictation-results/` lets the next run reap an orphaned server and its copies after a crash. An interrupted run still has a short window in which a copy exists, so use the bake-off on clips you are happy to have in `/tmp` for a moment.
+- The report records the machine's load at the start; stop other heavy work first.
 
 ## Scoring
 
@@ -113,8 +148,9 @@ always set) and everything binds to 127.0.0.1 only.
 - Sentence accuracy: the whole sentence right after normalisation; shown for `short` and overall, plus whether
   "approved" came out exactly.
 - Tables: one per language is the headline. The "all" table covers only clips every listed engine completed. Every
-  cell has n (clips/words/terms); a warning marker means under 100 words or 5 terms. Term accuracy is split into in-list and
-  out-of-list, with the false-correction count beside it. A column counts errors and empty
+  cell has n (clips/words/terms); a warning marker means under 100 words or 5 terms. Term accuracy is split into terms the
+  engine was given and was not given, with the false-correction counts beside it. The "failures as 100%" column uses the
+  same clips for every engine in a table, so engines are comparable. A column counts errors and empty
   outputs as 100% WER. A paired table shows noise minus clean WER.
 - Engines that are not installed (or lack a language) show as `unavailable` with the reason, never as zero. An error on
   one clip is an error row, left out of the scores. Each engine gets one uncounted warm-up clip per language.

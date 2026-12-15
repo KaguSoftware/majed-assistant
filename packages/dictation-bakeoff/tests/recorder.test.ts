@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { microphoneInput, parseAudioDevices, recordArgs } from "../src/ffmpeg.ts";
 import { emptyManifest, loadManifest, nextPending, progress, saveManifest, withEntry } from "../src/manifest.ts";
-import { parseScript } from "../src/script.ts";
+import { parseScript, scriptHash, sentenceHash } from "../src/script.ts";
 import { wavSeconds } from "../src/wav.ts";
 
 const script = parseScript({
@@ -12,25 +12,30 @@ const script = parseScript({
   sentences: ["s01", "s02", "s03"].map((id) => ({ id, lang: "en", category: "short", text: id, terms: [] })),
 });
 const at = "2026-12-15T10:00:00.000Z";
+/** A kept entry the way the recorder writes it: with the text and hashes it was read from. */
+const kept = (id: string, extra: Record<string, unknown> = {}) => {
+  const sentence = script.sentences.find((x) => x.id === id)!;
+  return { id, status: "kept" as const, file: `${id}.wav`, durationSeconds: 1, recordedAt: at, text: sentence.text, sentenceHash: sentenceHash(sentence), scriptHash: scriptHash(script), ...extra };
+};
 
 describe("recorder resume", () => {
   it("resume: starts at the first sentence when nothing is recorded", () => {
     expect(nextPending(script, emptyManifest())?.id).toBe("s01");
   });
   it("resume: continues after the kept and skipped sentences", () => {
-    let m = withEntry(emptyManifest(), { id: "s01", status: "kept", file: "s01.wav", durationSeconds: 1, recordedAt: at });
+    let m = withEntry(emptyManifest(), kept("s01", { durationSeconds: 1 }));
     m = withEntry(m, { id: "s02", status: "skipped", recordedAt: at });
     expect(nextPending(script, m)?.id).toBe("s03");
     expect(nextPending(script, m, { includeSkipped: true })?.id).toBe("s02");
   });
   it("resume: a kept entry whose wav is missing is recorded again", () => {
-    const m = withEntry(emptyManifest(), { id: "s01", status: "kept", file: "s01.wav", durationSeconds: 1, recordedAt: at });
+    const m = withEntry(emptyManifest(), kept("s01", { durationSeconds: 1 }));
     expect(nextPending(script, m, { fileExists: () => false })?.id).toBe("s01");
     expect(nextPending(script, m, { fileExists: () => true })?.id).toBe("s02");
   });
   it("resume: redoing a clip replaces its entry instead of adding a second", () => {
-    let m = withEntry(emptyManifest(), { id: "s01", status: "kept", file: "s01.wav", durationSeconds: 1, recordedAt: at });
-    m = withEntry(m, { id: "s01", status: "kept", file: "s01.wav", durationSeconds: 2, recordedAt: at });
+    let m = withEntry(emptyManifest(), kept("s01", { durationSeconds: 1 }));
+    m = withEntry(m, kept("s01", { durationSeconds: 2 }));
     expect(m.clips).toHaveLength(1);
     expect(progress(script, m)).toEqual({ kept: 1, skipped: 0, total: 3 });
   });

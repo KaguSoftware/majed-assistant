@@ -270,19 +270,21 @@ describe("harness and report", () => {
     expect(md).toContain('| a | 0.0% | 0.0% | no, heard "Approved it." |');
     expect(md).toContain("| b | 100.0% | 100.0% | yes |");
   });
-  it("false corrections: list terms in the output that are not in the reference are counted per engine, and in/out-of-list term accuracy is split", async () => {
-    const c = clip(sentence("c01", { category: "confusable", text: "The cargo ship arrives.", terms: [] }));
+  it("false corrections: ordinary words turned into a list term are counted, on the confusable sentences separately, and term accuracy splits into given and not given per engine", async () => {
+    const c = clip(sentence("c01", { category: "confusable", text: "The cargo ship arrives.", terms: [], targets: ["Kagu"] }));
     const j = clip(sentence("j21", { category: "jargon", text: "Add a Terraform module for Kagu.", terms: ["Terraform", "Kagu"], outOfList: ["Terraform"] }));
     const vocab = [term("Kagu", 100), term("Qwen", 100)];
-    const r = fake("a", (x) => (x.id === "c01" ? "The Kagu ship arrives." : "Add a terraform module for Kagu."));
-    const out = await runBakeoff({ runners: [r], clips: [c, j], vocabulary: vocab });
-    const byClip = new Map(out.rows.map((x) => [x.clipId, x]));
-    expect(byClip.get("c01")?.falseCorrections).toBe(1);
-    expect(byClip.get("c01")?.falseCorrectionTerms).toEqual(["Kagu"]);
-    expect(byClip.get("j21")).toMatchObject({ falseCorrections: 0, termInListTotal: 1, termInListExact: 1, termOutListTotal: 1, termOutListExact: 0 });
+    const r = fake("a", (x) => (x.id === "c01" ? "The Kagu ship arrives." : "Add a terraform module for Kagu."), { usesVocabulary: true, vocabularyUsed: () => ["Kagu"] });
+    const none = fake("b", (x) => (x.id === "c01" ? "The cargo ship arrives." : "Add a terraform module for Kagu."));
+    const out = await runBakeoff({ runners: [r, none], clips: [c, j], vocabulary: vocab });
+    const row = (e: string, id: string) => out.rows.find((x) => x.engine === e && x.clipId === id)!;
+    expect(row("a", "c01")).toMatchObject({ falseCorrections: 1, falseCorrectionTerms: ["Kagu"] });
+    expect(row("a", "j21")).toMatchObject({ termGivenTotal: 1, termGivenExact: 1, termNotGivenTotal: 1, termNotGivenExact: 0, vocabularyUsedCount: 1 });
+    expect(row("b", "j21")).toMatchObject({ termGivenTotal: 0, termNotGivenTotal: 2, termNotGivenExact: 1 });
+    expect(out.engines[0]?.usedTerms).toEqual(["Kagu"]);
     const md = markdownReport(out, { generatedAt: "t", clipCount: 2 });
-    expect(md).toContain("False corrections");
-    expect(md).toMatch(/\| a \| 2\/\d+\/2 \|/);
+    expect(md).toContain("...on confusable sentences");
+    expect(md).toMatch(/\| a \| 2\/\d+\/2 \|.*\| 1 \| 1 \|/);
   });
   it("rows.json: every row validates against RowSchema", async () => {
     const out = await runBakeoff({ runners: [fake("a", () => "open PRs")], clips: [clip(sentence("s01"))], vocabulary: [] });

@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import type { Script, Sentence } from "./script.ts";
+import { sentenceHash, type Script, type Sentence } from "./script.ts";
 
 export const ClipEntrySchema = z.object({
   id: z.string(),
@@ -12,6 +12,14 @@ export const ClipEntrySchema = z.object({
   /** Seconds cut from the end so the Enter keypress is not in the clip. */
   trimmedTailSeconds: z.number().nonnegative().optional(),
   recordedAt: z.string(),
+  /** Kept clips: the exact sentence text the take was read from, a hash of it with its accepted spellings, and a hash of the whole script then. */
+  text: z.string().optional(),
+  sentenceHash: z.string().optional(),
+  scriptHash: z.string().optional(),
+}).superRefine((entry, ctx) => {
+  if (entry.status === "kept" && !(entry.file && entry.text !== undefined && entry.sentenceHash && entry.scriptHash)) {
+    ctx.addIssue({ code: "custom", message: `${entry.id}: a kept clip needs its file, text, sentenceHash and scriptHash` });
+  }
 });
 export type ClipEntry = z.infer<typeof ClipEntrySchema>;
 
@@ -58,7 +66,17 @@ export function nextPending(script: Script, manifest: Manifest, opts: { includeS
     const entry = byId.get(s.id);
     if (!entry) return true;
     if (entry.status === "skipped") return opts.includeSkipped === true;
+    if (entry.sentenceHash !== sentenceHash(s)) return true;
     return opts.fileExists && entry.file ? !opts.fileExists(entry.file) : false;
+  });
+}
+
+/** Kept clips whose sentence (text or accepted spellings) is not what the take was read from any more. */
+export function changedSinceRecording(script: Script, manifest: Manifest): { id: string; was: string; now: string }[] {
+  const byId = new Map(script.sentences.map((s) => [s.id, s]));
+  return manifest.clips.flatMap((c) => {
+    const s = byId.get(c.id);
+    return c.status === "kept" && s && c.sentenceHash !== sentenceHash(s) ? [{ id: c.id, was: c.text ?? "(unknown)", now: s.text }] : [];
   });
 }
 

@@ -5,7 +5,7 @@ import { parseDictateTest } from "../src/runners/apple.ts";
 import type { Runner } from "../src/runners/types.ts";
 import { parseWhisperSeconds, whisperRunner } from "../src/runners/whisper.ts";
 import { parseScript } from "../src/script.ts";
-import { whisperGlossaryPrompt, type VocabularyTerm } from "../src/vocabulary.ts";
+import { estimateWhisperTokens, whisperGlossaryPrompt, whisperGlossaryTerms, type VocabularyTerm } from "../src/vocabulary.ts";
 
 const script = parseScript({
   version: 1,
@@ -130,11 +130,21 @@ describe("runner parsing", () => {
     const r = whisperRunner({ cli: "whisper-cli", model: "/none.bin", exists: () => false }, "turbo");
     expect(await r.available()).toMatchObject({ ok: false });
   });
-  it("glossary prompt: Glossary format, highest priority last, within 120 estimated tokens", () => {
-    const many = Array.from({ length: 200 }, (_, i) => ({ term: `term${i}`, spoken: [], heardAs: [], source: "terms" as const, priority: 100 }));
+  it("glossary prompt: the whole list in Glossary format, least important first, and the used set fits 223 estimated tokens", () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({ term: `term${i}`, spoken: ["x"], heardAs: [], source: "terms" as const, priority: 100 }));
     const p = whisperGlossaryPrompt(many);
-    expect(p.startsWith("Glossary: ")).toBe(true);
-    expect(Math.ceil(p.length / 3)).toBeLessThanOrEqual(120);
+    expect(p.startsWith("Glossary: term199, term198")).toBe(true);
     expect(p.endsWith("term1, term0.")).toBe(true);
+    const used = whisperGlossaryTerms(many);
+    expect(used[0]).toBe("term0");
+    expect(used.length).toBeLessThan(200);
+    expect(estimateWhisperTokens(`Glossary: ${[...used].reverse().join(", ")}.`)).toBeLessThanOrEqual(223);
+    expect(estimateWhisperTokens(`Glossary: ${[...used, "term" + used.length].reverse().join(", ")}.`)).toBeGreaterThan(223);
   });
+  it("token estimate: lowercase letters and spaces half a token, other ASCII one, other characters their UTF-8 bytes", () => {
+    expect(estimateWhisperTokens("ab cd")).toBe(3);
+    expect(estimateWhisperTokens("AB")).toBe(2);
+    expect(estimateWhisperTokens("ğ")).toBe(2);
+  });
+
 });

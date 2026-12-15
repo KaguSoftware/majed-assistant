@@ -18,12 +18,13 @@ export interface Aggregate {
   termTotal: number;
   termExact: number;
   termCaseInsensitive: number;
-  termInListTotal: number;
-  termInListAccuracy: number | undefined;
-  termOutListTotal: number;
-  termOutListAccuracy: number | undefined;
-  /** List terms in the output that the reference does not contain, summed. */
+  termGivenTotal: number;
+  termGivenAccuracy: number | undefined;
+  termNotGivenTotal: number;
+  termNotGivenAccuracy: number | undefined;
+  /** List terms in the output that nothing in the reference explains, summed; and the same over the confusable sentences only. */
   falseCorrections: number;
+  falseCorrectionsConfusable: number;
   /** undefined when the group has no terms. */
   termAccuracy: number | undefined;
   termAccuracyCaseInsensitive: number | undefined;
@@ -40,7 +41,9 @@ export function aggregate(engine: string, group: string, rows: readonly Row[]): 
   const sum = (rs: readonly Row[], f: (r: Row) => number) => rs.reduce((a, r) => a + f(r), 0);
   const words = sum(ok, (r) => r.refWords);
   const termTotal = sum(ok, (r) => r.termTotal);
-  const audio = sum(ok, (r) => r.audioSeconds);
+  // A clip whose request was repeated after a 500 has no honest time: it is left out of the speed figures.
+  const timed = ok.filter((r) => !r.retried);
+  const audio = sum(timed, (r) => r.audioSeconds);
   const allWords = sum(rows, (r) => r.refWords);
   return {
     engine,
@@ -55,16 +58,17 @@ export function aggregate(engine: string, group: string, rows: readonly Row[]): 
     termTotal,
     termExact: sum(ok, (r) => r.termExact),
     termCaseInsensitive: sum(ok, (r) => r.termCaseInsensitive),
-    termInListTotal: sum(ok, (r) => r.termInListTotal),
-    termInListAccuracy: sum(ok, (r) => r.termInListTotal) === 0 ? undefined : sum(ok, (r) => r.termInListExact) / sum(ok, (r) => r.termInListTotal),
-    termOutListTotal: sum(ok, (r) => r.termOutListTotal),
-    termOutListAccuracy: sum(ok, (r) => r.termOutListTotal) === 0 ? undefined : sum(ok, (r) => r.termOutListExact) / sum(ok, (r) => r.termOutListTotal),
+    termGivenTotal: sum(ok, (r) => r.termGivenTotal),
+    termGivenAccuracy: sum(ok, (r) => r.termGivenTotal) === 0 ? undefined : sum(ok, (r) => r.termGivenExact) / sum(ok, (r) => r.termGivenTotal),
+    termNotGivenTotal: sum(ok, (r) => r.termNotGivenTotal),
+    termNotGivenAccuracy: sum(ok, (r) => r.termNotGivenTotal) === 0 ? undefined : sum(ok, (r) => r.termNotGivenExact) / sum(ok, (r) => r.termNotGivenTotal),
     falseCorrections: sum(ok, (r) => r.falseCorrections),
+    falseCorrectionsConfusable: sum(ok.filter((r) => r.category === "confusable"), (r) => r.falseCorrections),
     termAccuracy: termTotal === 0 ? undefined : sum(ok, (r) => r.termExact) / termTotal,
     termAccuracyCaseInsensitive: termTotal === 0 ? undefined : sum(ok, (r) => r.termCaseInsensitive) / termTotal,
     sentenceAccuracy: ok.length === 0 ? undefined : ok.filter((r) => r.sentenceExact).length / ok.length,
-    meanSeconds: ok.length === 0 ? 0 : sum(ok, (r) => r.seconds) / ok.length,
-    rtf: audio === 0 ? 0 : sum(ok, (r) => r.seconds) / audio,
+    meanSeconds: timed.length === 0 ? 0 : sum(timed, (r) => r.seconds) / timed.length,
+    rtf: audio === 0 ? 0 : sum(timed, (r) => r.seconds) / audio,
     speedComparable: rows.every((r) => r.speedComparable),
   };
 }
@@ -96,16 +100,21 @@ const werCell = (a: Aggregate, v: number) => `${pct(v)}${a.words < MIN_WORDS ? W
 const termCell = (a: Aggregate, v: number | undefined) => `${pct(v)}${a.termTotal > 0 && a.termTotal < MIN_TERMS ? WARN : ""}`;
 const speedCell = (a: Aggregate, v: string) => (a.speedComparable ? v : "n/a (not comparable)");
 
-const HEAD = ["Engine", "n (clips/words/terms)", "WER", "WER, failures as 100% (all clips)", "Term acc. exact", "in list", "out of list", "any case", "Sentence acc.", "False corrections", "s/clip", "RTF", "Empty", "Errors"];
+const HEAD = ["Engine", "n (clips/words/terms)", "WER", "WER, failures as 100% (same clips for every engine)", "Term acc. exact", "terms given", "terms not given", "any case", "Sentence acc.", "False corrections", "...on confusable sentences", "s/clip", "RTF", "Empty", "Errors"];
 
 function row(a: Aggregate, failureWer: number = a.werWithFailures): string {
-  const inCell = `${pct(a.termInListAccuracy)}${a.termInListTotal > 0 && a.termInListTotal < MIN_TERMS ? WARN : ""}`;
-  const outCell = `${pct(a.termOutListAccuracy)}${a.termOutListTotal > 0 && a.termOutListTotal < MIN_TERMS ? WARN : ""}`;
-  return `| ${a.engine} | ${a.clips}/${a.words}/${a.termTotal} | ${werCell(a, a.wer)} | ${werCell(a, failureWer)} | ${termCell(a, a.termAccuracy)} | ${inCell} | ${outCell} | ${termCell(a, a.termAccuracyCaseInsensitive)} | ${pct(a.sentenceAccuracy)} | ${a.falseCorrections} | ${speedCell(a, a.meanSeconds.toFixed(2))} | ${speedCell(a, a.rtf.toFixed(2))} | ${a.empty} | ${a.errored} |`;
+  const inCell = `${pct(a.termGivenAccuracy)}${a.termGivenTotal > 0 && a.termGivenTotal < MIN_TERMS ? WARN : ""}`;
+  const outCell = `${pct(a.termNotGivenAccuracy)}${a.termNotGivenTotal > 0 && a.termNotGivenTotal < MIN_TERMS ? WARN : ""}`;
+  return `| ${a.engine} | ${a.clips}/${a.words}/${a.termTotal} | ${werCell(a, a.wer)} | ${werCell(a, failureWer)} | ${termCell(a, a.termAccuracy)} | ${inCell} | ${outCell} | ${termCell(a, a.termAccuracyCaseInsensitive)} | ${pct(a.sentenceAccuracy)} | ${a.falseCorrections} | ${a.falseCorrectionsConfusable} | ${speedCell(a, a.meanSeconds.toFixed(2))} | ${speedCell(a, a.rtf.toFixed(2))} | ${a.empty} | ${a.errored} |`;
 }
 
 function table(lines: string[], title: string, group: string, engines: readonly EngineStatus[], rows: readonly Row[], lang?: Lang, allRows?: readonly Row[]) {
   lines.push(``, `## ${title}`, ``, `| ${HEAD.join(" | ")} |`, `|${HEAD.map(() => "---").join("|")}|`);
+  // The failure-inclusive column uses the clips every engine in this table was asked to do, errors counted, so the engines are comparable.
+  const pool = allRows ?? rows;
+  const engineIds = [...new Set(pool.map((r) => r.engine))];
+  const attempted = engineIds.map((id) => new Set(pool.filter((r) => r.engine === id).map((r) => r.clipId)));
+  const sameClips = new Set([...(attempted[0] ?? [])].filter((id) => attempted.every((a) => a.has(id))));
   for (const e of engines) {
     if (!e.availability.ok) {
       lines.push(`| ${e.id} | unavailable: ${e.availability.reason} |${" |".repeat(HEAD.length - 2)}`);
@@ -118,8 +127,8 @@ function table(lines: string[], title: string, group: string, engines: readonly 
     }
     const mine = rows.filter((r) => r.engine === e.id);
     if (mine.length === 0) continue;
-    const failures = allRows ? aggregate(e.id, "all-clips", allRows.filter((r) => r.engine === e.id)).werWithFailures : undefined;
-    lines.push(failures === undefined ? row(aggregate(e.id, group, mine)) : row(aggregate(e.id, group, mine), failures));
+    const failures = aggregate(e.id, "same-clips", pool.filter((r) => r.engine === e.id && sameClips.has(r.clipId))).werWithFailures;
+    lines.push(row(aggregate(e.id, group, mine), failures));
   }
   if (lang === "ar") {
     lines.push(``, `Arabic WER with spelling kept strict (no alef/ta marbuta/alef maqsura folding, digits as written):`, ``);
@@ -152,15 +161,23 @@ export interface ReportMeta {
   clipCount: number;
   /** noise clip id -> the clean clip it repeats. */
   repeatOf?: ReadonlyMap<string, string>;
+  /** The machine's load when the run started, so a slow run can be explained. */
+  load?: string;
 }
 
 /** Markdown summary. Headline: one table per language, then "all" over the clips every engine completed. Contains transcripts only for the `approved` list. */
 export function markdownReport(out: BakeoffOutput, meta: ReportMeta): string {
   const lines: string[] = [`# Dictation bake-off`, ``, `Generated ${meta.generatedAt}. ${meta.clipCount} clips recorded. ⚠ = fewer than ${MIN_WORDS} words (WER) or ${MIN_TERMS} terms (term accuracy): too few to trust.`];
+  if (meta.load) lines.push(``, `Machine at the start: ${meta.load}`);
   const withVocab = out.engines.filter((e) => e.vocabulary);
   if (withVocab.length) {
-    lines.push(``, `## Vocabulary handed to the "+" engines`, ``, `| Engine | Terms given | Terms it uses | Script answer terms among given | ...among used |`, `|---|---|---|---|---|`);
-    for (const e of withVocab) lines.push(`| ${e.id} | ${e.vocabulary!.given} | ${e.vocabulary!.used} | ${e.vocabulary!.answersGiven} | ${e.vocabulary!.answersUsed} |`);
+    lines.push(``, `## Vocabulary handed to the "+" engines`, ``, `| Engine | Terms given | Terms it uses | Script answer terms among given | ...among used | Loaded by the tool (its own count) |`, `|---|---|---|---|---|---|`);
+    for (const e of withVocab) {
+      const note = out.rows.find((r) => r.engine === e.id && r.note)?.note;
+      const loaded = note ? (/(\d+) terms$/.exec(note)?.[1] ?? "n/a") : "not reported";
+      lines.push(`| ${e.id} | ${e.vocabulary!.given} | ${e.vocabulary!.used} | ${e.vocabulary!.answersGiven} | ${e.vocabulary!.answersUsed} | ${loaded} |`);
+    }
+    lines.push(``, `Whisper's "terms it uses" is an estimate (whisper.cpp keeps the tail of its 224-token prompt window; the token count is a conservative guess, not a tokenizer).`);
   }
   for (const [lang, title] of [["en", "English"], ["ar", "Arabic"], ["tr", "Turkish"]] as const) {
     const rows = out.rows.filter((r) => r.lang === lang);
@@ -195,7 +212,7 @@ export function markdownReport(out: BakeoffOutput, meta: ReportMeta): string {
 
   const streaming = out.rows.filter((r) => r.lagSeconds !== undefined && !r.error);
   if (streaming.length) {
-    lines.push(``, `## Streaming latency (audio paced at real time)`, ``, `| Engine | Language | Clips | Mean time to first text (s) | Mean lag after the last audio chunk (s) |`, `|---|---|---|---|---|`);
+    lines.push(``, `## Streaming latency (audio paced at real time; language auto-detected)`, ``, `| Engine | Language | Clips | Mean time from speech onset to first text (s) | Mean lag after the last audio chunk (s) |`, `|---|---|---|---|---|`);
     for (const engine of [...new Set(streaming.map((r) => r.engine))]) {
       for (const lang of ["en", "ar", "tr"] as const) {
         const rs = streaming.filter((r) => r.engine === engine && r.lang === lang);
@@ -210,6 +227,6 @@ export function markdownReport(out: BakeoffOutput, meta: ReportMeta): string {
     lines.push(``, `## Noise minus clean (the same sentence read twice)`, ``, `| Engine | Pairs | WER clean | WER noise | Noise minus clean |`, `|---|---|---|---|---|`);
     for (const p of pairs) lines.push(`| ${p.engine} | ${p.pairs}${p.pairs < 5 ? WARN : ""} | ${pct(p.clean)} | ${pct(p.noise)} | ${p.delta >= 0 ? "+" : ""}${(p.delta * 100).toFixed(1)} pts |`);
   }
-  lines.push(``, `WER is corpus-level (total word errors / total reference words), lower is better; best match over the sentence's accepted spellings. Failures as 100% counts errored clips as all words wrong (in the all-languages table it covers every clip the engine was given, not only the common ones). \"False corrections\" counts list terms in the output that the reference does not contain; \"out of list\" terms are deliberately missing from the vocabulary. RTF = processing seconds / audio seconds; Engines whose timing is not a processing time (Apple's real-time replay, the cold Qwen3 command line, the paced stream) show n/a. Seconds are each runner's own figure: see the package README.`);
+  lines.push(``, `WER is corpus-level (total word errors / total reference words), lower is better; best match over the sentence's accepted spellings. Failures as 100% counts errored clips as all words wrong (over the clips every engine in the table was asked to do, so the engines are comparable). \"False corrections\" counts list terms in the output that the reference does not contain; \"terms given\" and \"terms not given\" split term accuracy by whether that engine was handed the term (its own limit, not the script). RTF = processing seconds / audio seconds; Engines whose timing is not a processing time (Apple's real-time replay, the cold Qwen3 command line, the paced stream) show n/a. Seconds are each runner's own figure: see the package README.`);
   return lines.join("\n") + "\n";
 }
