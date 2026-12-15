@@ -91,7 +91,10 @@ struct BrainApi {
     /// Sends a chat message and reads the answer as it streams. `onText` gets each piece the gate lets through, as it is written.
     /// `voice`: "continue" or "new" for push-to-talk, so it shares the brain's one voice conversation (30 minutes,
     /// kept across restarts). `onStarted` hears whether that conversation already had answers.
-    func chat(_ message: String, conversationId: String?, voice: String? = nil, gate: AnswerGate, onStarted: ((Bool) -> Void)? = nil, onText: @escaping (String) -> Void) async throws -> ChatOutcome {
+    /// `certainty` is how sure the recogniser was. Held, not sent: if the brain is to receive it, the body gets
+    /// `"recognition": {"unsure": Bool, "average": 0...1, "words": Int}` (see `recognitionField`).
+    func chat(_ message: String, conversationId: String?, voice: String? = nil, certainty: QuestionCertainty = .typed, gate: AnswerGate, onStarted: ((Bool) -> Void)? = nil, onText: @escaping (String) -> Void) async throws -> ChatOutcome {
+        _ = certainty
         var body: [String: Any] = ["message": message]
         if let conversationId { body["conversationId"] = conversationId }
         if let voice { body["voice"] = voice }
@@ -142,6 +145,19 @@ struct BrainApi {
     }
 }
 
+/// Holds the press's listener until the task takes it, so it is released as soon as it has answered.
+final class ListenerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var listener: HotkeyListener?
+    init(_ listener: HotkeyListener?) { self.listener = listener }
+    func take() -> HotkeyListener? {
+        lock.lock(); defer { lock.unlock() }
+        let taken = listener
+        listener = nil
+        return taken
+    }
+}
+
 final class PushToTalk: NSObject, NSApplicationDelegate {
     private let settings: Settings
     private let api: BrainApi
@@ -161,6 +177,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private let vocabulary: VocabularyStore
     /// The last hotkey question sent, while it can still be corrected. Shown and edited only, never logged.
     private var lastQuestion: String?
+    /// The timing report's engine for that question, so a corrected resend reports the same one.
+    private var lastQuestionEngine = "apple_english"
+    /// The vocabulary the running press started with, for its second try.
+    private var pressVocabulary: [String] = []
     private let correctItem = NSMenuItem(title: "Correct last question…", action: nil, keyEquivalent: "")
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
@@ -250,6 +270,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         SFSpeechRecognizer.requestAuthorization { _ in }
         // The newer speech engine (the one system dictation uses) for the hotkey, once its model is on this Mac.
         NewEngine.shared.prepare()
+        // The first press then has the vocabulary in memory; the file is never read on the main thread.
+        vocabulary.refreshInBackground()
         // Ask for the microphone at launch, so the prompt does not appear mid-sentence.
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
@@ -282,6 +304,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
     /// Updates the menu bar icon and the floating panel together.
     private func show(_ phase: Phase, _ text: String, detail: String? = nil, keepDetail: Bool = false, stayFor: TimeInterval? = nil) {
+        // Every end state (ready, a problem, an API failure, an error) ends the offer to correct the question.
+        if phase == .idle || phase == .problem { hud?.onClick = nil }
         if !keepDetail { lastDetail = detail }
         setMenu(phase, text)
         hud?.show(phase, text, detail: lastDetail, stayFor: stayFor)
@@ -314,7 +338,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Correct the question"
-        alert.informativeText = "Fix what was heard, then send it again. The answer to the old one stops."
+        alert.informativeText = "Fix what was heard, then send it again. The answer to the old one stops. If the old question made a draft, it is still waiting in the inbox."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
         field.stringValue = question
         alert.accessoryView = field
@@ -327,7 +351,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         work?.cancel()
         speaker.stop()
         wake?.pause()
-        work = Task { @MainActor in await self.answer(fixed, afterWake: false, log: StepLog(), engine: "apple_english") }
+        let engine = lastQuestionEngine
+        work = Task { @MainActor in await self.answer(fixed, afterWake: false, log: StepLog(), engine: engine) }
     }
 
     /// The answer has been spoken (or there was nothing to say): back to idle.
@@ -581,7 +606,14 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     // ── Recording ─────────────────────────────────────────────────────────────
 
     private func keyDown(_ language: DictationLanguage) {
-        guard recorder == nil else { return }
+        if recorder != nil {
+            // A press while recording: the key-up was lost, or another key was pressed. See `hotkeyEventEndsRecording`.
+            if let recording = pressedLanguage, let started = recordingStarted,
+               hotkeyEventEndsRecording(.press, key: language, recording: recording, heldFor: Date().timeIntervalSince(started)) {
+                endRecording()
+            }
+            return
+        }
         let key = settings.hotkey(for: language)?.label ?? settings.hotkey.label
         if live != nil {
             let end = settings.liveHotkeyEnabled ? "Press \(settings.liveHotkey.label) to end it first." : "End it from the menu first."
@@ -596,9 +628,9 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         // starts now (the new engine's model), so the key works once it is in.
         let engine = hotkeyEngine(language)
         if engine != .new { NewEngine.shared.download(language) }
-        if engine == .missing {
+        if let panel = missingLanguagePanel(language, engine: engine, downloading: NewEngine.shared.isDownloading(language), key: key) {
             recognitionLog.notice("hotkey press: no \(language.locale, privacy: .public) recogniser on this Mac")
-            show(.problem, "\(language.name) speech recognition is not on this Mac yet", detail: NewEngine.shared.isDownloading(language) ? "Its model is downloading now. Try \(key) again in a minute or two." : "Add \(language.name) under System Settings > Keyboard > Dictation, then try \(key) again.", stayFor: 5)
+            show(.problem, panel.title, detail: panel.detail, stayFor: 5)
             return
         }
         // Pressing the key while it is thinking or talking cuts it off and starts a new question.
@@ -632,8 +664,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         recordingStarted = Date()
         pressedLanguage = language
         // Apple's recogniser for this key's language listens while you talk, so the text is ready when the key is let go.
-        let words = vocabulary.current()
-        let live = HotkeyListener(language: language, vocabulary: words.strings, voiceProcessing: settings.voiceProcessing)
+        // The vocabulary is what is already in memory; the file is re-checked in the background, never here.
+        let words = vocabulary.snapshot()
+        pressVocabulary = words.strings
+        let live = HotkeyListener(language: language, settings: settings, vocabulary: words.strings)
         dictation = live.start() ? live : nil
         recognitionLog.notice("hotkey press: \(language.locale, privacy: .public) with the \(self.dictation?.engine ?? "no live", privacy: .public) engine, voice processing \(self.dictation?.processed == true ? "on" : "off", privacy: .public), vocabulary \(words.summary, privacy: .public)")
         show(.recording, language == .en ? "Listening…" : "Listening in \(language.name)…", detail: "Let go of \(key) when you are done.")
@@ -647,10 +681,19 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     }
 
     private func keyUp(_ language: DictationLanguage) {
-        // Only the key that started the recording ends it.
-        guard language == pressedLanguage, let recorder, let url = recordingURL, let started = recordingStarted else { return }
+        guard recorder != nil, let recording = pressedLanguage, let started = recordingStarted,
+              hotkeyEventEndsRecording(.release, key: language, recording: recording, heldFor: Date().timeIntervalSince(started))
+        else { return }
+        endRecording()
+    }
+
+    /// Ends the running recording and asks the question, in the language of the key that started it.
+    private func endRecording() {
+        guard let language = pressedLanguage, let recorder, let url = recordingURL, let started = recordingStarted else { return }
         pressedLanguage = nil
         let key = settings.hotkey(for: language)?.label ?? settings.hotkey.label
+        let words = pressVocabulary
+        pressVocabulary = []
         meter?.invalidate()
         meter = nil
         recorder.stop()
@@ -659,12 +702,15 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         recordingStarted = nil
         play("Pop")
         let length = Date().timeIntervalSince(started)
+        // Held in a box the task empties once the listener has answered, so its audio engine (and voice processing)
+        // is released then, not kept through the spoken answer.
+        let listener = ListenerBox(dictation)
         let live = dictation
         dictation = nil
         let loudest = live?.loudest
         recognitionLog.notice("hotkey press: held \(String(format: "%.1fs", length), privacy: .public), loudest \(loudest.map { String(format: "%.0f dB", $0) } ?? "unknown (live listening was off)", privacy: .public)")
         guard length >= shortestRecording, let audio = try? Data(contentsOf: url) else {
-            live?.cancel()
+            listener.take()?.cancel()
             try? FileManager.default.removeItem(at: url)
             show(.idle, "Too short", detail: "Hold \(key) while you speak.", stayFor: 2.5)
             setMenu(.idle, "Ready")
@@ -673,31 +719,34 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         }
         // The recording is private. It is sent to the brain on this Mac and deleted here straight away.
         try? FileManager.default.removeItem(at: url)
+        _ = live
         work = Task { @MainActor in
             var recognised: Heard?
             var recognitionSeconds: TimeInterval = 0
-            if let live {
+            var engine = HotkeyEngine.missing
+            if let current = listener.take() {
+                engine = current.kind
                 let began = ProcessInfo.processInfo.systemUptime
-                recognised = await live.finish(wait: liveWaitSeconds(recordSeconds: length))
+                recognised = await current.finish(wait: liveWaitSeconds(recordSeconds: length))
                 recognitionSeconds = ProcessInfo.processInfo.systemUptime - began
             }
             // A new press during the wait took over: this question is dropped, and its timer must not replace the new one.
             if Task.isCancelled { return }
-            await self.ask(audio, afterWake: false, language: language, recordSeconds: length, recognised: recognised, recognitionSeconds: recognitionSeconds, loudest: loudest)
+            await self.ask(audio, afterWake: false, language: language, recordSeconds: length, recognised: recognised, liveEngine: engine, vocabulary: words, recognitionSeconds: recognitionSeconds, loudest: loudest)
         }
     }
 
     // ── Ask, answer, speak ────────────────────────────────────────────────────
 
     @MainActor
-    private func ask(_ audio: Data, afterWake: Bool, language: DictationLanguage = .en, recordSeconds: TimeInterval? = nil, recognised: Heard? = nil, recognitionSeconds: TimeInterval = 0, loudest: Float? = nil) async {
+    private func ask(_ audio: Data, afterWake: Bool, language: DictationLanguage = .en, recordSeconds: TimeInterval? = nil, recognised: Heard? = nil, liveEngine: HotkeyEngine = .missing, vocabulary words: [String] = [], recognitionSeconds: TimeInterval = 0, loudest: Float? = nil) async {
         do {
             show(.working, "Transcribing…")
             var log = StepLog()
             if let recordSeconds { log.add("record", seconds: recordSeconds) }
             let uptime = { ProcessInfo.processInfo.systemUptime }
             var spoken: String?
-            var unsure = false
+            var certainty = QuestionCertainty.typed
             let engine = afterWake ? engineName(mode: settings.appleMode) : hotkeyEngineName(language)
             if afterWake {
                 // A wake-started recording is recognised on this Mac by Apple only. The phrase must be in Apple's English
@@ -719,13 +768,15 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 }
             } else {
                 var heard = recognised
-                if heard == nil {
-                    // Listening live gave nothing in time (a longer question often finishes after the wait): recognise
-                    // the whole recording once, on this Mac, in the same language, before asking to say it again.
+                if needsWholeRecording(recognised, engine: liveEngine) {
+                    // Listening live gave nothing in time (a longer question often finishes after the wait), or the older
+                    // engine ran out of time with only a partial result: recognise the whole recording once, on this
+                    // Mac, in the same language. The partial is used only if that comes back empty.
                     let began = uptime()
-                    heard = await recogniseHotkeyRecording(audio, language: language, vocabulary: vocabulary.current().strings)
+                    let whole = await recogniseHotkeyRecording(audio, language: language, settings: settings, vocabulary: words)
                     log.add("apple", seconds: recognitionSeconds + uptime() - began)
-                    // Not one recogniser gave a final result, live or from the recording: start the next press with fresh ones.
+                    heard = pickHotkeyHeard(live: recognised, whole: whole)
+                    // Not one recogniser gave a result, live or from the recording: start the next press with fresh ones.
                     if heard == nil { RecogniserPool.shared.reset() }
                 } else {
                     log.add("apple", seconds: recognitionSeconds)
@@ -733,9 +784,9 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 // Anything heard is used. Only empty text asks again; a low score is shown, not thrown away.
                 let outcome = hotkeyOutcome(heard)
                 recognitionLog.notice("hotkey press: \(describeHotkeyResult(heard), privacy: .public)")
-                if case .use(let text, let doubt) = outcome {
+                if case .use(let text, _) = outcome {
                     spoken = text
-                    unsure = doubt
+                    certainty = QuestionCertainty(heard, outcome: outcome)
                 }
             }
             // The whole-recording try can take up to 15 seconds. If the key was pressed again meanwhile, this question
@@ -751,7 +802,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 nothingAsked()
                 return
             }
-            await answer(transcript, afterWake: afterWake, unsure: unsure, log: log, engine: engine)
+            await answer(transcript, afterWake: afterWake, certainty: certainty, log: log, engine: engine)
         } catch is CancellationError {
             // A new press took over; it sets the status itself.
         } catch {
@@ -761,10 +812,13 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Sends a question's text to the brain and speaks the answer. `unsure`: the hotkey's recogniser was not sure of
-    /// the text, so the panel says so and a click (or "Correct last question…" in the menu) opens it to fix.
+    /// Sends a question's text to the brain and speaks the answer: the one place the helper sends a question.
+    /// `certainty.unsure`: the hotkey's recogniser was not sure of the text, so the panel says so and a click (or
+    /// "Correct last question…" in the menu) opens it to fix. The certainty is handed to `api.chat`, which does not
+    /// send it yet.
     @MainActor
-    private func answer(_ heard: String, afterWake: Bool, unsure: Bool = false, log: StepLog, engine: String) async {
+    private func answer(_ heard: String, afterWake: Bool, certainty: QuestionCertainty = .typed, log: StepLog, engine: String) async {
+        let unsure = certainty.unsure
         do {
             let timer = TurnTimer(log: log, engine: engine)
             turnTimer = timer
@@ -772,6 +826,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 lastQuestion = nil
             } else {
                 lastQuestion = heard
+                lastQuestionEngine = engine
             }
             correctItem.action = afterWake ? nil : #selector(correctLastQuestion)
             if unsure {
@@ -794,7 +849,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                     self.show(.working, continued ? "Thinking… (same conversation\(doubt))" : "Thinking… (new conversation\(doubt))", detail: unsure ? "You: \(heard) — click to correct it" : "You: \(heard)")
                 }
             }
-            let outcome = try await api.chat(heard, conversationId: afterWake ? conversations.id(afterWake: true) : nil, voice: voiceMode, gate: AnswerGate(afterWake: afterWake, allowlist: settings.wakeTools), onStarted: onStarted) { [weak self] text in
+            let outcome = try await api.chat(heard, conversationId: afterWake ? conversations.id(afterWake: true) : nil, voice: voiceMode, certainty: certainty, gate: AnswerGate(afterWake: afterWake, allowlist: settings.wakeTools), onStarted: onStarted) { [weak self] text in
                 // Streamed pieces arrive off the main thread. Each whole sentence is spoken as soon as it is written.
                 DispatchQueue.main.async {
                     guard let self, self.work == turn else { return }
@@ -843,9 +898,12 @@ func runCheck(_ settings: Settings) -> Bool {
         let key = settings.languageHotkeys[language].map { "\($0.label) (\(language.name))" } ?? "off (\(language.name))"
         print("hotkey \(language.rawValue)   \(key)\(settings.languageHotkeyProblems[language].map { "  (\($0))" } ?? "")")
     }
+    // These keys win over any other use of them while Push to Talk runs (VoiceOver, Emacs, Rectangle and the like).
+    print("keys        \(([DictationLanguage.en, .ar, .tr].compactMap { language in settings.hotkey(for: language).map { "\($0.label) \(language.name)" } }).joined(separator: ", ")) (taken from any other app that uses them)")
     print("voice proc. \(settings.voiceProcessing ? "on" : "off (VOICE_PROCESSING)")")
-    // A count or a code only: the terms themselves are never printed.
-    print("vocabulary  \(settings.vocabularyFile?.path ?? "no repo root found"): \(VocabularyStore(url: settings.vocabularyFile).current().summary)")
+    print("short form  \(settings.shortForm ? "on (VOICE_SHORT_FORM)" : "off")")
+    // The path after following symlinks, and a count or a code only: the terms themselves are never printed.
+    print("vocabulary  \(settings.vocabularyFile.map { $0.resolvingSymlinksInPath().path } ?? "no repo root found"): \(VocabularyStore(url: settings.vocabularyFile).current().summary)")
     print("env file    \(settings.envFile?.path ?? "not found (looked for .env.local next to pnpm-workspace.yaml)")")
     print("token       \(settings.token == nil ? "missing: set BRAIN_LOCAL_TOKEN in .env.local" : "found")")
     let done = DispatchSemaphore(value: 0)
@@ -885,12 +943,11 @@ func runAsk(_ settings: Settings, audioPath: String, outPath: String?) -> Never 
             let seconds = { (d: Duration) in String(format: "%.1fs", Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18) }
             var mark = clock.now
             let settings = settings
-            // The English key's rule: anything heard is used, only empty text is refused.
-            let recognised = await recogniseHotkeyRecording(audio, language: .en, vocabulary: VocabularyStore(url: settings.vocabularyFile).current().strings)
-            guard case .use(let heard, let unsure) = hotkeyOutcome(recognised), let recognised else {
-                throw ApiFailure(message: "Apple's on-device recogniser heard nothing")
+            guard let recognised = chooseApple(await recogniseRecording(audio, mode: settings.appleMode), mode: settings.appleMode, minimum: settings.appleMinConfidence) else {
+                throw ApiFailure(message: "Apple's on-device recogniser heard nothing usable")
             }
-            print("heard       \(heard)  (\(seconds(clock.now - mark)), apple \(recognised.locale)\(unsure ? ", not sure" : ""))")
+            let heard = recognised.text
+            print("heard       \(heard)  (\(seconds(clock.now - mark)), apple \(recognised.locale))")
             mark = clock.now
             var firstText: Duration?
             guard case .answered(let reply) = try await api.chat(heard, conversationId: nil, gate: AnswerGate(afterWake: false), onText: { _ in if firstText == nil { firstText = clock.now - mark } }) else {

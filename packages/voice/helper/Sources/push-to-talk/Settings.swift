@@ -488,6 +488,8 @@ struct Settings {
     var languageHotkeyProblems: [DictationLanguage: String] = [:]
     /** Apple's voice processing (echo and noise removal) on the hotkey's microphone. VOICE_PROCESSING=off turns it off. */
     var voiceProcessing: Bool = true
+    /** The `.shortForm` hint for the hotkey's new engine. Off unless VOICE_SHORT_FORM=on (see AnalyzerPlan.shortForm). */
+    var shortForm: Bool = false
     /** Set when VOICE_APPLE_MODE is set: the hotkey ignores it now, which `--check` says in one line. */
     var appleModeNote: String?
     /** The repo's root folder (the one with pnpm-workspace.yaml), found like the env file. Nil when not found. */
@@ -564,6 +566,7 @@ struct Settings {
         settings.languageHotkeys = languageKeys
         settings.languageHotkeyProblems = languageProblems
         settings.voiceProcessing = on("VOICE_PROCESSING")
+        settings.shortForm = optIn("VOICE_SHORT_FORM")
         if let mode = value("VOICE_APPLE_MODE") {
             settings.appleModeNote = "VOICE_APPLE_MODE=\(mode) is ignored by the hotkey (one key per language now); the wake phrase still reads it"
         }
@@ -574,15 +577,15 @@ struct Settings {
     }
 
     /// Finds the repo's .env.local by walking up from the app (or from ASSISTANT_ENV_FILE if set) and loads the settings.
-    /// The repo root is found the same way: the folder of ASSISTANT_ENV_FILE when it is set, otherwise the first folder
-    /// above the app that holds pnpm-workspace.yaml (whether or not it has a .env.local).
+    /// The repo root (`resolveRepoRoot(envFile:app:)`): the folder of ASSISTANT_ENV_FILE when it holds pnpm-workspace.yaml,
+    /// otherwise the first folder above the app that does (whether or not it has a .env.local).
     static func load() -> Settings {
         let environment = ProcessInfo.processInfo.environment
         let explicit = environment["ASSISTANT_ENV_FILE"].map { URL(fileURLWithPath: $0) }
         let file = explicit ?? findEnvFile(from: Bundle.main.bundleURL)
         let lines = file.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.map(parseEnvFile) ?? [:]
         var settings = from(environment: environment, file: lines, envFile: file)
-        settings.repoRoot = explicit.map { $0.deletingLastPathComponent() } ?? findRepoRoot(from: Bundle.main.bundleURL)
+        settings.repoRoot = resolveRepoRoot(envFile: explicit, app: Bundle.main.bundleURL)
         return settings
     }
 }
@@ -602,10 +605,13 @@ struct DictateTestOptions: Equatable {
     var language: DictationLanguage = .en
     var vocabulary: VocabularyChoice = .dataDir
     var out: String?
+    /// `--short-form` (true) or `--no-short-form` (false); nil follows VOICE_SHORT_FORM, as the hotkey does.
+    var shortForm: Bool? = nil
 }
 
-/// `--dictate-test clip.m4a [--locale en|ar|tr] [--vocabulary file.json | --no-vocabulary] [--out result.txt]`.
-/// Nil (usage) when the clip or a flag's value is missing, the locale is not en, ar or tr, or both vocabulary flags are given.
+/// `--dictate-test clip.m4a [--locale en|ar|tr] [--vocabulary file.json | --no-vocabulary] [--short-form | --no-short-form]
+/// [--out result.txt]`. Nil (usage) when the clip or a flag's value is missing, the locale is not en, ar or tr, or
+/// both flags of a pair are given.
 func parseDictateTestArguments(_ arguments: [String]) -> DictateTestOptions? {
     func value(_ flag: String) -> String?? {
         guard let index = arguments.firstIndex(of: flag) else { return .some(nil) }
@@ -627,6 +633,12 @@ func parseDictateTestArguments(_ arguments: [String]) -> DictateTestOptions? {
     } else if noVocabulary {
         options.vocabulary = .none
     }
+    switch (arguments.contains("--short-form"), arguments.contains("--no-short-form")) {
+    case (true, true): return nil
+    case (true, false): options.shortForm = true
+    case (false, true): options.shortForm = false
+    case (false, false): break
+    }
     return options
 }
 
@@ -641,6 +653,16 @@ func findEnvFile(from start: URL) -> URL? {
     guard let root = findRepoRoot(from: start) else { return nil }
     let file = root.appendingPathComponent(".env.local")
     return FileManager.default.fileExists(atPath: file.path) ? file : nil
+}
+
+/// The repo root: the folder of ASSISTANT_ENV_FILE if it holds pnpm-workspace.yaml, else the first folder at or above
+/// the app that does, else nil.
+func resolveRepoRoot(envFile: URL?, app: URL) -> URL? {
+    if let folder = envFile?.deletingLastPathComponent().standardizedFileURL,
+       FileManager.default.fileExists(atPath: folder.appendingPathComponent("pnpm-workspace.yaml").path) {
+        return folder
+    }
+    return findRepoRoot(from: app)
 }
 
 /// The first folder at or above `start` that holds pnpm-workspace.yaml (at most 12 levels up), or nil.
@@ -1052,7 +1074,6 @@ func runSelfTest() -> Bool {
     check("language keys: Arabic and Turkish on the same key leaves Turkish off", sameTwice.hotkey(for: .ar)?.label == "⌃⌥T" && sameTwice.hotkey(for: .tr) == nil && sameTwice.languageHotkeyProblems[.tr] != nil)
     check("language keys: Carbon ids are 1 English, 3 Arabic, 4 Turkish, none is the live key's 2", DictationLanguage.en.hotKeyId == 1 && DictationLanguage.ar.hotKeyId == 3 && DictationLanguage.tr.hotKeyId == 4 && !DictationLanguage.allCases.contains { $0.hotKeyId == liveHotKeyId } && DictationLanguage.from(hotKeyId: 3) == .ar && DictationLanguage.from(hotKeyId: 2) == nil)
     check("language keys: each key's recogniser is its own locale", DictationLanguage.en.locale == "en-US" && DictationLanguage.ar.locale == "ar-SA" && DictationLanguage.tr.locale == "tr-TR" && dictationLocales == ["en-US", "ar-SA", "tr-TR"])
-    check("apple mode: VOICE_APPLE_MODE no longer changes the hotkey and --check says so in one line; unset says nothing", Settings.from(environment: ["VOICE_APPLE_MODE": "english"], file: [:], envFile: nil).appleModeNote?.contains("ignored by the hotkey") == true && empty.appleModeNote == nil)
 
     // ── Voice processing ──
 
@@ -1129,13 +1150,73 @@ func runSelfTest() -> Bool {
     }())
     check("vocabulary: the summary for the log is a count or a code, never a term", VocabularyLoad.terms(["Kagu OS"]).summary == "1 terms" && VocabularyLoad.none("bad_shape").summary == "none (bad_shape)")
 
-    check("analyzer pieces: a revision replaces the result for the same audio, the rest stay in time order", {
-        var pieces = AnalyzerPieces()
-        pieces.add(start: 2, end: 3, text: "then look")
-        pieces.add(start: 0, end: 1.5, text: "open a VR")
-        pieces.add(start: 0, end: 1.6, text: "open a PR")
-        pieces.add(start: .nan, end: .nan, text: "untimed")
-        return pieces.texts.map { String($0.characters) } == ["open a PR", "then look", "untimed"]
+    // The shapes DictationTranscriber really sends (measured 15 Dec with a file-only probe, en-US): without a hint,
+    // final results in segments ("push it": one, 0.00-0.53 s, final; a 138 s press: six); with .shortForm, one
+    // cumulative result that is never final (finalisation time 0), 0.00 to the end, after the key is let go.
+    check("analyzer pieces (no hint): final segments are kept in order and the answer is final, as on main", {
+        var pieces = AnalyzerPieces<String>(keepsUnfinalised: false)
+        pieces.add(start: 0, end: 4.1, text: "Check my email for anything from the university.", isFinal: true)
+        pieces.add(start: 5.6, end: 8.9, text: "Then look for my professor's last message.", isFinal: true)
+        pieces.add(start: 10.4, end: 11.7, text: "And draft a short reply.", isFinal: true)
+        return pieces.texts.count == 3 && pieces.texts.first == "Check my email for anything from the university." && pieces.allFinal
+    }())
+    check("analyzer pieces (no hint): a result that is not final is dropped, as on main", {
+        var pieces = AnalyzerPieces<String>(keepsUnfinalised: false)
+        pieces.add(start: 0, end: 0.53, text: "Push it", isFinal: false)
+        return pieces.texts.isEmpty && pieces.allFinal
+    }())
+    check("analyzer pieces (short form): the one cumulative result is kept, replaces what it covers, and is marked not final", {
+        var pieces = AnalyzerPieces<String>(keepsUnfinalised: true)
+        pieces.add(start: 0, end: 0.53, text: "Push", isFinal: false)
+        pieces.add(start: 0, end: 0.53, text: "Push it", isFinal: false)
+        return pieces.texts == ["Push it"] && !pieces.allFinal
+    }())
+    check("analyzer pieces: silence sends nothing, which is no result", AnalyzerPieces<String>(keepsUnfinalised: true).texts.isEmpty && AnalyzerPieces<String>(keepsUnfinalised: false).texts.isEmpty)
+    check("not sure: an unfinalised short-form result is flagged even at high confidence", hotkeyOutcome(testHeard(text: "Push it", confidence: 0.9, locale: "en-US", isFinal: false)) == .use("Push it", unsure: true))
+
+    // ── The wake path keeps its recogniser exactly as before; the hotkey has its own plan ──
+
+    check("wake plan: English, no hint, final results only, no vocabulary, no voice processing, not a hotkey", AnalyzerPlan.wake == AnalyzerPlan(locale: "en-US", shortForm: false, vocabulary: [], voiceProcessing: false, isHotkey: false) && !AnalyzerPlan.wake.keepsUnfinalised)
+    check("hotkey plan: the key's locale, short form off by default, vocabulary, voice processing only on the microphone", {
+        let plan = AnalyzerPlan.hotkey(.ar, settings: empty, vocabulary: ["Kagu OS"], microphone: true)
+        let recording = AnalyzerPlan.hotkey(.ar, settings: empty, vocabulary: ["Kagu OS"], microphone: false)
+        return plan == AnalyzerPlan(locale: "ar-SA", shortForm: false, vocabulary: ["Kagu OS"], voiceProcessing: true, isHotkey: true) && !plan.keepsUnfinalised && !recording.voiceProcessing
+    }())
+    check("hotkey plan: VOICE_SHORT_FORM=on adds the hint and keeps unfinalised results; VOICE_PROCESSING=off leaves the microphone plain", {
+        let set = Settings.from(environment: ["VOICE_SHORT_FORM": "on", "VOICE_PROCESSING": "off"], file: [:], envFile: nil)
+        let plan = AnalyzerPlan.hotkey(.en, settings: set, vocabulary: [], microphone: true)
+        return !empty.shortForm && plan.shortForm && plan.keepsUnfinalised && !plan.voiceProcessing && !Settings.from(environment: ["VOICE_SHORT_FORM": "banana"], file: [:], envFile: nil).shortForm
+    }())
+    check("apple mode: VOICE_APPLE_MODE changes the wake question's mode but not the hotkey's recogniser or its rule", {
+        let english = Settings.from(environment: ["VOICE_APPLE_MODE": "english"], file: [:], envFile: nil)
+        let all = Settings.from(environment: ["VOICE_APPLE_MODE": "all"], file: [:], envFile: nil)
+        let samePlans = DictationLanguage.allCases.allSatisfy { AnalyzerPlan.hotkey($0, settings: english, vocabulary: [], microphone: true) == AnalyzerPlan.hotkey($0, settings: all, vocabulary: [], microphone: true) }
+        let weak = testHeard(text: "push it", confidence: 0.3, locale: "en-US")
+        // The wake rule still refuses what the hotkey uses, by mode.
+        return english.appleMode == .english && all.appleMode == .all && samePlans && hotkeyOutcome(weak) == .use("push it", unsure: true) && chooseApple([weak], mode: english.appleMode) == nil
+    }())
+
+    // ── The older engine's partial result, the key-up guard, the missing language ──
+
+    let oldPartial = testHeard(text: "what is on my", confidence: 0, locale: "ar-SA", isFinal: false)
+    let whole = testHeard(text: "what is on my calendar", confidence: 0.8, locale: "ar-SA")
+    check("second try: nothing live always runs the whole recording", needsWholeRecording(nil, engine: .new) && needsWholeRecording(nil, engine: .old) && needsWholeRecording(testHeard(text: " ", confidence: 0.9, locale: "en-US"), engine: .new))
+    check("second try: the older engine's partial result runs the whole recording, which wins if it heard anything", needsWholeRecording(oldPartial, engine: .old) && pickHotkeyHeard(live: oldPartial, whole: whole) == whole)
+    check("second try: the partial is used only when the whole recording comes back empty", pickHotkeyHeard(live: oldPartial, whole: nil) == oldPartial && pickHotkeyHeard(live: oldPartial, whole: testHeard(text: "", confidence: 0, locale: "ar-SA")) == oldPartial)
+    check("second try: a final result, or the new engine's answer even unfinalised, needs no second try", !needsWholeRecording(whole, engine: .old) && !needsWholeRecording(testHeard(text: "Push it", confidence: 0.8, locale: "en-US", isFinal: false), engine: .new))
+    check("key-up guard: its own key's release always ends the recording", hotkeyEventEndsRecording(.release, key: .ar, recording: .ar, heldFor: 0.2) && hotkeyEventEndsRecording(.release, key: .en, recording: .en, heldFor: 30))
+    check("key-up guard: another key, or a press, within the first second is ignored", !hotkeyEventEndsRecording(.release, key: .tr, recording: .en, heldFor: 0.5) && !hotkeyEventEndsRecording(.press, key: .ar, recording: .en, heldFor: 0.9) && !hotkeyEventEndsRecording(.press, key: .en, recording: .en, heldFor: 1))
+    check("key-up guard: after a second any language key's release or press ends it (a lost key-up)", hotkeyEventEndsRecording(.release, key: .tr, recording: .en, heldFor: 1.5) && hotkeyEventEndsRecording(.press, key: .en, recording: .en, heldFor: 4) && hotkeyEventEndsRecording(.press, key: .ar, recording: .tr, heldFor: 2))
+    check("missing language: the panel says so and how to fix it, or that it is downloading", {
+        let added = missingLanguagePanel(.ar, engine: .missing, downloading: false, key: "⌃⌥A")
+        let loading = missingLanguagePanel(.tr, engine: .missing, downloading: true, key: "⌃⌥T")
+        return added?.title == "Arabic speech recognition is not on this Mac yet" && added?.detail.contains("System Settings > Keyboard > Dictation") == true && loading?.detail.contains("downloading") == true && loading?.detail.contains("⌃⌥T") == true
+    }())
+    check("missing language: a language with either engine shows nothing", missingLanguagePanel(.ar, engine: .new, downloading: false, key: "⌃⌥A") == nil && missingLanguagePanel(.ar, engine: .old, downloading: true, key: "⌃⌥A") == nil)
+    check("certainty: the send point gets not sure, the average and the word count; a typed or corrected question is sure", {
+        let heard = testHeard(text: "send it", confidence: 0.3, locale: "en-US", words: [0.2, 0.4])
+        let certainty = QuestionCertainty(heard, outcome: hotkeyOutcome(heard))
+        return certainty.unsure && certainty.words == 2 && abs(certainty.average - 0.3) < 0.001 && !QuestionCertainty.typed.unsure
     }())
 
     // ── --dictate-test flags (the bake-off harness) ──
@@ -1144,6 +1225,19 @@ func runSelfTest() -> Bool {
     check("dictate-test flags: --locale picks the language key's recogniser", parseDictateTestArguments(["--dictate-test", "a.m4a", "--locale", "ar"])?.language == .ar && parseDictateTestArguments(["--locale", "TR", "--dictate-test", "a.m4a"])?.language == .tr && parseDictateTestArguments(["--dictate-test", "a.m4a", "--locale", "en"])?.language == .en)
     check("dictate-test flags: an unknown or missing locale is a usage error", parseDictateTestArguments(["--dictate-test", "a.m4a", "--locale", "fr"]) == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--locale"]) == nil)
     check("dictate-test flags: --vocabulary takes a file, --no-vocabulary none, both together is a usage error", parseDictateTestArguments(["--dictate-test", "a.m4a", "--vocabulary", "/v.json"])?.vocabulary == .file("/v.json") && parseDictateTestArguments(["--dictate-test", "a.m4a", "--no-vocabulary"])?.vocabulary == VocabularyChoice.none && parseDictateTestArguments(["--dictate-test", "a.m4a", "--vocabulary", "/v.json", "--no-vocabulary"]) == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--vocabulary", "--no-vocabulary"]) == nil)
+    check("dictate-test flags: --short-form and --no-short-form override VOICE_SHORT_FORM, both is a usage error", parseDictateTestArguments(["--dictate-test", "a.m4a"])?.shortForm == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--short-form"])?.shortForm == true && parseDictateTestArguments(["--dictate-test", "a.m4a", "--no-short-form"])?.shortForm == false && parseDictateTestArguments(["--dictate-test", "a.m4a", "--short-form", "--no-short-form"]) == nil)
+    check("repo root: ASSISTANT_ENV_FILE's folder counts only if it holds pnpm-workspace.yaml, otherwise the app's repo", {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("root-\(UUID().uuidString)")
+        let repo = dir.appendingPathComponent("repo"), app = repo.appendingPathComponent("packages/voice/helper/.build/release"), elsewhere = dir.appendingPathComponent("elsewhere")
+        try? FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        FileManager.default.createFile(atPath: repo.appendingPathComponent("pnpm-workspace.yaml").path, contents: Data())
+        let fromApp = resolveRepoRoot(envFile: elsewhere.appendingPathComponent(".env.local"), app: app)
+        let fromEnv = resolveRepoRoot(envFile: repo.appendingPathComponent(".env.local"), app: elsewhere)
+        let none = resolveRepoRoot(envFile: nil, app: elsewhere)
+        return fromApp?.standardizedFileURL.path == repo.standardizedFileURL.path && fromEnv?.standardizedFileURL.path == repo.standardizedFileURL.path && none == nil
+    }())
     check("dictate-test flags: no clip is a usage error, --out is kept", parseDictateTestArguments(["--dictate-test"]) == nil && parseDictateTestArguments(["--dictate-test", "--locale", "ar"]) == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--out", "r.txt"])?.out == "r.txt")
 
     for name in failures { print("FAILED  \(name)") }

@@ -201,7 +201,7 @@ final class LiveDictation {
                 recognitionLog.notice("hotkey live: voice processing would not start, listening without it")
                 if engine.isRunning { engine.stop() }
                 engine.inputNode.removeTap(onBus: 0)
-                try? engine.inputNode.setVoiceProcessingEnabled(false)
+                disableVoiceProcessing(engine)
                 processed = false
             }
         }
@@ -259,10 +259,15 @@ final class LiveDictation {
         }
     }
 
+    /// Every way out (finish, cancel, a failed start) comes through here, so voice processing never outlives the press.
     private func stopEngine() {
         if usesMicrophone {
             if engine.isRunning { engine.stop() }
             engine.inputNode.removeTap(onBus: 0)
+            if processed {
+                disableVoiceProcessing(engine)
+                processed = false
+            }
         }
         requests.forEach { $0.endAudio() }
     }
@@ -322,9 +327,9 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
 
 /// The hotkey's second try, when nothing came from listening live: the whole recording, with the same language's
 /// recogniser and vocabulary. Nil when nothing was heard.
-func recogniseHotkeyRecording(_ audio: Data, language: DictationLanguage, vocabulary: [String], limit: TimeInterval = 15) async -> Heard? {
+func recogniseHotkeyRecording(_ audio: Data, language: DictationLanguage, settings: Settings, vocabulary: [String], limit: TimeInterval = 15) async -> Heard? {
     if #available(macOS 26.0, *), NewEngine.shared.isReady(language) {
-        if let heard = await analyzeRecording(audio, limit: limit, hotkey: language, vocabulary: vocabulary) { return heard }
+        if let heard = await analyzeRecording(audio, limit: limit, plan: .hotkey(language, settings: settings, vocabulary: vocabulary, microphone: false)) { return heard }
         recognitionLog.notice("hotkey recording: the new engine heard nothing, trying the older one")
     }
     guard let recogniser = onDeviceRecogniser(language.locale) else {

@@ -101,6 +101,66 @@ func describeHotkeyResult(_ heard: Heard?) -> String {
     return "\(heard.locale) \(heard.isFinal ? "final" : "partial"), \(heard.words.count) words, average \(rounded(heard.confidence)), lowest \(rounded(heard.words.min() ?? 0)): \(verdict)"
 }
 
+/// Whether the hotkey's second try (the whole recording) runs after listening live. It runs when nothing came live,
+/// and when the older engine ran out of time with only a partial result (the Arabic and Turkish keys use it until
+/// their new-engine model is in). The new engine's results are complete once it answers, even when `.shortForm`
+/// leaves them unfinalised, so they never need it.
+func needsWholeRecording(_ live: Heard?, engine: HotkeyEngine) -> Bool {
+    guard let live, !live.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+    return engine == .old && !live.isFinal
+}
+
+/// What the hotkey acts on after the second try: the whole recording's text, or the live partial if that came back
+/// empty.
+func pickHotkeyHeard(live: Heard?, whole: Heard?) -> Heard? {
+    if let whole, !whole.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return whole }
+    return live
+}
+
+/// How sure the recogniser was of a question: carried to the one place the helper sends a question
+/// (`PushToTalk.answer`). Not sent to the brain yet; see `BrainApi.chat`.
+struct QuestionCertainty: Equatable {
+    var unsure: Bool
+    /// The mean word confidence, 0 to 1.
+    var average: Float
+    var words: Int
+
+    init(unsure: Bool, average: Float, words: Int) {
+        self.unsure = unsure
+        self.average = average
+        self.words = words
+    }
+
+    /// From a hotkey result and its outcome. A corrected or typed question is sure.
+    init(_ heard: Heard?, outcome: HotkeyOutcome) {
+        var doubt = false
+        if case .use(_, let unsure) = outcome { doubt = unsure }
+        self.init(unsure: doubt, average: heard?.confidence ?? 0, words: heard?.words.count ?? 0)
+    }
+
+    static let typed = QuestionCertainty(unsure: false, average: 1, words: 0)
+}
+
+/// A hotkey press or release while a recording runs.
+enum HotkeyEvent { case press, release }
+
+/// Whether a key event ends the running recording. Its own key's release always does. Any other language key's
+/// release, or any key pressed again, ends it once it has run for more than a second: a key-up can be lost (on `main`
+/// any release ended it), and a stuck recording would hold the microphone until the 115 s limit. Within the first
+/// second they are ignored, so brushing a second key while starting does not cut the question off.
+func hotkeyEventEndsRecording(_ event: HotkeyEvent, key: DictationLanguage, recording: DictationLanguage, heldFor: TimeInterval) -> Bool {
+    if event == .release && key == recording { return true }
+    return heldFor > 1
+}
+
+/// The panel's words when a language key has no recogniser on this Mac, or nil when it has one.
+func missingLanguagePanel(_ language: DictationLanguage, engine: HotkeyEngine, downloading: Bool, key: String) -> (title: String, detail: String)? {
+    guard engine == .missing else { return nil }
+    let title = "\(language.name) speech recognition is not on this Mac yet"
+    if downloading { return (title, "Its model is downloading now. Try \(key) again in a minute or two.") }
+    return (title, "Add \(language.name) under System Settings > Keyboard > Dictation, then try \(key) again.")
+}
+
 /// The engine name in the timing report. The brain accepts only "apple", "apple_english" and "whisper"
 /// (packages/voice/src/timing.ts), so the English key reports "apple_english" and the Arabic and Turkish keys "apple".
 func hotkeyEngineName(_ language: DictationLanguage) -> String { language == .en ? "apple_english" : "apple" }

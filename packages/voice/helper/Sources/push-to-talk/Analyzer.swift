@@ -19,7 +19,7 @@ final class AnalyzerDictation: @unchecked Sendable {
     private var format: AVAudioFormat?
     private var converter: AVAudioConverter?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
-    private var collecting: Task<[AttributedString], Error>?
+    private var collecting: Task<AnalyzerPieces<AttributedString>, Error>?
     private let engine = AVAudioEngine()
     private var usesMicrophone = false
     /// Guards `format`, `pending` and the converter, and keeps every buffer in order: audio that arrives before the
@@ -31,33 +31,22 @@ final class AnalyzerDictation: @unchecked Sendable {
     let peak = PeakMeter()
     /// Each finished piece of text, as it arrives. For `--dictate-test` only.
     var onResult: ((AttributedString) -> Void)?
-    /// The log line's verdict for the result. Wake recordings keep the English rule's words; the hotkey sets its own.
-    var describe: (Heard) -> String = { describeResult($0, mode: .english) }
-    /// Contextual strings for the recogniser (the hotkey's vocabulary). Never logged.
-    private let vocabulary: [String]
-    /// Apple's voice processing on the microphone (the hotkey only).
-    private let voiceProcessing: Bool
+    /// The log line's verdict for the result: the hotkey's words for a hotkey plan, the English rule's otherwise.
+    let describe: (Heard) -> String
+    /// How this recogniser is set up: hint, vocabulary, voice processing and which results it keeps.
+    let plan: AnalyzerPlan
     /// True once voice processing is on for this press, for the log.
     private(set) var processed = false
-    /// For the hotkey: keep results the analyzer never marks final, and drain the format converter at the end.
-    /// Keep results the analyzer never marks final. On macOS 27.2 (15 Dec, `--dictate-test` and a bare SpeechAnalyzer
-    /// probe) every result of a clip came back with isFinal false, even after finalizeAndFinishThroughEndOfInput, so
-    /// keeping only final ones gave nothing and the press fell back to the older recogniser or "I didn't catch that".
-    /// The converter also kept the last moment of audio (about 0.1 s of an 8192-frame read) until it was asked for
-    /// it, which it never was: "Kagu OS" at the end of a clip came back as "Cagro S". The hotkey sets this; wake
-    /// recordings keep the old behaviour, unchanged.
-    var isHotkey = false
 
-    /// The wake question's recordings use the defaults (no hints, no vocabulary, no voice processing), as before.
-    /// The hotkey passes `.shortForm` (Apple: audio "only expected to be a minute or so long"), its vocabulary, and
-    /// voice processing unless VOICE_PROCESSING=off.
-    init(locale: Locale = Locale(identifier: "en-US"), contentHints: Set<DictationTranscriber.ContentHint> = [], vocabulary: [String] = [], voiceProcessing: Bool = false) {
-        self.locale = locale
-        self.vocabulary = vocabulary
-        self.voiceProcessing = voiceProcessing
+    /// Wake recordings use `AnalyzerPlan.wake` (no hint, no vocabulary, no voice processing, final results only), as
+    /// before. The hotkey uses `AnalyzerPlan.hotkey`.
+    init(plan: AnalyzerPlan = .wake) {
+        self.plan = plan
+        locale = Locale(identifier: plan.locale)
+        describe = plan.isHotkey ? describeHotkeyResult : { describeResult($0, mode: .english) }
         transcriber = DictationTranscriber(
             locale: locale,
-            contentHints: contentHints,
+            contentHints: plan.shortForm ? [.shortForm] : [],
             transcriptionOptions: [.punctuation],
             reportingOptions: [],
             attributeOptions: [.transcriptionConfidence, .audioTimeRange]
@@ -101,28 +90,19 @@ final class AnalyzerDictation: @unchecked Sendable {
         input = continuation
         let transcriber = self.transcriber
         let onResult = self.onResult
-        let isHotkey = self.isHotkey
+        let keepsUnfinalised = plan.keepsUnfinalised
         collecting = Task {
-            guard isHotkey else {
-                var pieces: [AttributedString] = []
-                for try await result in transcriber.results where result.isFinal {
-                    pieces.append(result.text)
-                    onResult?(result.text)
-                }
-                return pieces
-            }
-            // The hotkey: every result counts, a later one replacing any earlier one for the same stretch of audio.
-            var pieces = AnalyzerPieces()
+            var pieces = AnalyzerPieces<AttributedString>(keepsUnfinalised: keepsUnfinalised)
             for try await result in transcriber.results {
-                pieces.add(start: CMTimeGetSeconds(result.range.start), end: CMTimeGetSeconds(CMTimeRangeGetEnd(result.range)), text: result.text)
+                pieces.add(start: CMTimeGetSeconds(result.range.start), end: CMTimeGetSeconds(CMTimeRangeGetEnd(result.range)), text: result.text, isFinal: result.isFinal)
                 onResult?(result.text)
             }
-            return pieces.texts
+            return pieces
         }
-        if !vocabulary.isEmpty {
+        if !plan.vocabulary.isEmpty {
             // Apple's limit is about 100 phrases in all; the store hands over at most that many.
             let context = AnalysisContext()
-            context.contextualStrings[.general] = Array(vocabulary.prefix(vocabularyLimit))
+            context.contextualStrings[.general] = Array(plan.vocabulary.prefix(vocabularyLimit))
             do {
                 try await analyzer.setContext(context)
             } catch {
@@ -169,18 +149,17 @@ final class AnalyzerDictation: @unchecked Sendable {
 
     private func openMicrophone() -> Bool {
         usesMicrophone = true
-        if voiceProcessing {
+        if plan.voiceProcessing {
             processed = enableVoiceProcessing(engine)
             if processed, startTap() { return true }
             if processed {
                 // It would not start with voice processing: try once more on the plain microphone.
                 recognitionLog.notice("new engine: voice processing would not start, listening without it")
                 stopMicrophone()
-                try? engine.inputNode.setVoiceProcessingEnabled(false)
-                processed = false
             }
         }
         if startTap() { return true }
+        stopMicrophone()
         usesMicrophone = false
         return false
     }
@@ -264,12 +243,12 @@ final class AnalyzerDictation: @unchecked Sendable {
             await cancel()
             return nil
         }
-        if isHotkey { drainConverter() }
+        if plan.isHotkey { drainConverter() }
         input?.finish()
         let began = ProcessInfo.processInfo.systemUptime
         let analyzer = self.analyzer
         let finishing = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
-        let pieces: [AttributedString]? = await withTaskGroup(of: [AttributedString]?.self) { group in
+        let pieces: AnalyzerPieces<AttributedString>? = await withTaskGroup(of: AnalyzerPieces<AttributedString>?.self) { group in
             group.addTask { [collecting] in
                 _ = try? await finishing.value
                 return try? await collecting?.value
@@ -288,8 +267,8 @@ final class AnalyzerDictation: @unchecked Sendable {
             await analyzer.cancelAndFinishNow()
             return nil
         }
-        let heard = heardFromAnalyzer(pieces, locale: locale.identifier(.bcp47))
-        recognitionLog.notice("new engine: \(pieces.count, privacy: .public) pieces after \(took, privacy: .public), loudest \(String(format: "%.0f dB", self.peak.value), privacy: .public); \(self.describe(heard), privacy: .public)")
+        let heard = heardFromAnalyzer(pieces.texts, locale: locale.identifier(.bcp47), isFinal: pieces.allFinal)
+        recognitionLog.notice("new engine: \(pieces.texts.count, privacy: .public) pieces after \(took, privacy: .public), loudest \(String(format: "%.0f dB", self.peak.value), privacy: .public); \(self.describe(heard), privacy: .public)")
         return heard.text.isEmpty ? nil : heard
     }
 
@@ -300,10 +279,15 @@ final class AnalyzerDictation: @unchecked Sendable {
         await analyzer.cancelAndFinishNow()
     }
 
+    /// Every way out (finish, cancel, a failed start) comes through here, so voice processing never outlives the press.
     private func stopMicrophone() {
         guard usesMicrophone else { return }
         if engine.isRunning { engine.stop() }
         engine.inputNode.removeTap(onBus: 0)
+        if processed {
+            disableVoiceProcessing(engine)
+            processed = false
+        }
     }
 }
 
@@ -323,6 +307,16 @@ func enableVoiceProcessing(_ engine: AVAudioEngine) -> Bool {
     return true
 }
 
+/// Switches voice processing off again on a stopped engine. A failure is logged as a code; nothing else can be done.
+func disableVoiceProcessing(_ engine: AVAudioEngine) {
+    do {
+        try engine.inputNode.setVoiceProcessingEnabled(false)
+    } catch {
+        let ns = error as NSError
+        recognitionLog.error("voice processing could not be turned off: \(ns.domain, privacy: .public) \(ns.code, privacy: .public)")
+    }
+}
+
 /// The first channel of a buffer as a one-channel buffer, or the buffer itself when it has one channel. Voice
 /// processing gives several channels (nine on this Mac) and puts the processed voice in the first.
 func firstChannel(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -338,24 +332,64 @@ func firstChannel(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
     return out
 }
 
-/// The analyzer's results by the stretch of audio they cover: a result replaces any earlier one it overlaps (a
-/// revision), and the rest are kept in time order.
-struct AnalyzerPieces {
-    private var pieces: [(start: Double, end: Double, text: AttributedString)] = []
+/// How one `AnalyzerDictation` is set up. Pure, so `--self-test` can pin both paths.
+struct AnalyzerPlan: Equatable {
+    var locale: String
+    /// `.shortForm` (VOICE_SHORT_FORM=on). Measured 15 Dec: with it, the analyzer sends one cumulative result that is
+    /// never final (finalisation time 0) and only after the key is let go (3.7 s after release for a 138 s press);
+    /// without it, results are final and come in segments while you talk. Off by default.
+    var shortForm: Bool
+    /// Contextual strings (the hotkey's vocabulary). Never logged.
+    var vocabulary: [String]
+    /// Apple's voice processing on the microphone.
+    var voiceProcessing: Bool
+    /// A hotkey press: the hotkey's log words, and the format converter is drained at the end (it held back the last
+    /// moment of audio, about 0.1 s of an 8192-frame read: "Kagu OS" at the end of a clip came back as "Cagro S").
+    var isHotkey: Bool
 
-    mutating func add(start: Double, end: Double, text: AttributedString) {
+    /// Without `.shortForm` only final results are kept, as on `main`. With it nothing is ever final, so every
+    /// result is kept (a later one replacing what it covers) and the answer is marked not final.
+    var keepsUnfinalised: Bool { shortForm }
+
+    /// Wake recordings: exactly as before this lane.
+    static let wake = AnalyzerPlan(locale: "en-US", shortForm: false, vocabulary: [], voiceProcessing: false, isHotkey: false)
+
+    /// A language key. `microphone` false for a recording or a test clip, which never get voice processing.
+    /// VOICE_APPLE_MODE plays no part.
+    static func hotkey(_ language: DictationLanguage, settings: Settings, vocabulary: [String], microphone: Bool) -> AnalyzerPlan {
+        AnalyzerPlan(locale: language.locale, shortForm: settings.shortForm, vocabulary: vocabulary, voiceProcessing: microphone && settings.voiceProcessing, isHotkey: true)
+    }
+}
+
+/// The analyzer's results, as it sends them. Final only (the default, as on `main`): each final result is kept in
+/// order and anything not final is dropped. Keeping unfinalised results (`.shortForm`): a result replaces any earlier
+/// one it overlaps (the cumulative result grows), and the rest stay in time order.
+struct AnalyzerPieces<Text> {
+    let keepsUnfinalised: Bool
+    private var pieces: [(start: Double, end: Double, text: Text, isFinal: Bool)] = []
+
+    init(keepsUnfinalised: Bool) { self.keepsUnfinalised = keepsUnfinalised }
+
+    mutating func add(start: Double, end: Double, text: Text, isFinal: Bool) {
+        guard keepsUnfinalised else {
+            if isFinal { pieces.append((start, end, text, true)) }
+            return
+        }
         if start.isFinite, end.isFinite, end > start {
             pieces.removeAll { $0.end > $0.start && $0.start < end && start < $0.end }
         }
-        pieces.append((start, end, text))
+        pieces.append((start, end, text, isFinal))
     }
 
-    var texts: [AttributedString] {
+    var texts: [Text] {
         pieces.enumerated().sorted { a, b in
             let x = a.element.start.isFinite ? a.element.start : .infinity, y = b.element.start.isFinite ? b.element.start : .infinity
             return x != y ? x < y : a.offset < b.offset
         }.map(\.element.text)
     }
+
+    /// False when any kept piece was never finalised, so the log and the "not sure" rule can say so.
+    var allFinal: Bool { pieces.allSatisfy(\.isFinal) }
 }
 
 /// A copy of a buffer, since the microphone reuses its own.
@@ -449,16 +483,18 @@ final class HotkeyListener {
     let language: DictationLanguage
     private var old: LiveDictation?
     private var fresh: AnyObject?
+    private let settings: Settings
     private let vocabulary: [String]
-    private let voiceProcessing: Bool
 
-    init(language: DictationLanguage, vocabulary: [String], voiceProcessing: Bool) {
+    init(language: DictationLanguage, settings: Settings, vocabulary: [String]) {
         self.language = language
+        self.settings = settings
         self.vocabulary = vocabulary
-        self.voiceProcessing = voiceProcessing
     }
 
     var engine: String { fresh != nil ? "new" : old != nil ? "old" : "none" }
+    /// Which engine is listening; `.missing` before `start`.
+    var kind: HotkeyEngine { fresh != nil ? .new : old != nil ? .old : .missing }
 
     /// Whether voice processing ended up on for this press, for the log.
     var processed: Bool {
@@ -480,16 +516,14 @@ final class HotkeyListener {
 
     private func begin(microphone: Bool, onResult: ((String) -> Void)? = nil) -> Bool {
         if #available(macOS 26.0, *), NewEngine.shared.isReady(language) {
-            let dictation = AnalyzerDictation(locale: Locale(identifier: language.locale), contentHints: [.shortForm], vocabulary: vocabulary, voiceProcessing: voiceProcessing)
-            dictation.describe = describeHotkeyResult
-            dictation.isHotkey = true
+            let dictation = AnalyzerDictation(plan: .hotkey(language, settings: settings, vocabulary: vocabulary, microphone: microphone))
             if let onResult { dictation.onResult = { onResult(String($0.characters)) } }
             if microphone ? dictation.begin() : dictation.beginWithoutMicrophone() {
                 fresh = dictation
                 return true
             }
         }
-        let dictation = LiveDictation(locale: language.locale, vocabulary: vocabulary, voiceProcessing: voiceProcessing)
+        let dictation = LiveDictation(locale: language.locale, vocabulary: vocabulary, voiceProcessing: microphone && settings.voiceProcessing)
         if let onResult { dictation.onResult = { _, result in onResult((result.isFinal ? "final: " : "partial: ") + result.bestTranscription.formattedString) } }
         guard microphone ? dictation.start() : dictation.startRecognisers() else { return false }
         old = dictation
@@ -514,21 +548,14 @@ final class HotkeyListener {
 }
 
 /// Recognises a finished recording with the new engine. Nil when it cannot run; empty text is returned as nil too.
-/// The wake question uses the defaults (English, no hints, no vocabulary); the hotkey's second try passes its own.
+/// The wake question uses `AnalyzerPlan.wake`, as before; the hotkey's second try passes its own plan.
 @available(macOS 26.0, *)
-func analyzeRecording(_ audio: Data, limit: TimeInterval = 15, hotkey language: DictationLanguage? = nil, vocabulary: [String] = []) async -> Heard? {
+func analyzeRecording(_ audio: Data, limit: TimeInterval = 15, plan: AnalyzerPlan = .wake) async -> Heard? {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("analyze-\(UUID().uuidString).m4a")
     guard (try? audio.write(to: url)) != nil else { return nil }
     defer { try? FileManager.default.removeItem(at: url) }
     guard let file = try? AVAudioFile(forReading: url) else { return nil }
-    let dictation: AnalyzerDictation
-    if let language {
-        dictation = AnalyzerDictation(locale: Locale(identifier: language.locale), contentHints: [.shortForm], vocabulary: vocabulary)
-        dictation.describe = describeHotkeyResult
-        dictation.isHotkey = true
-    } else {
-        dictation = AnalyzerDictation()
-    }
+    let dictation = AnalyzerDictation(plan: plan)
     guard await dictation.startAnalyzer() else { return nil }
     let frames: AVAudioFrameCount = 8192
     while let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames), (try? file.read(into: buffer, frameCount: frames)) != nil, buffer.frameLength > 0 {
@@ -537,10 +564,10 @@ func analyzeRecording(_ audio: Data, limit: TimeInterval = 15, hotkey language: 
     return await dictation.finish(wait: limit)
 }
 
-/// Turns the analyzer's finished pieces into a `Heard`: the text, and each word's confidence and timing from the
-/// attributes. A piece with no confidence attribute counts as 0 for its words.
+/// Turns the analyzer's pieces into a `Heard`: the text, and each word's confidence and timing from the attributes.
+/// A piece with no confidence attribute counts as 0 for its words. `isFinal` false when a piece was never finalised.
 @available(macOS 26.0, *)
-func heardFromAnalyzer(_ pieces: [AttributedString], locale: String) -> Heard {
+func heardFromAnalyzer(_ pieces: [AttributedString], locale: String, isFinal: Bool) -> Heard {
     var words: [Float] = []
     var parts: [Part] = []
     var texts: [String] = []
@@ -561,5 +588,5 @@ func heardFromAnalyzer(_ pieces: [AttributedString], locale: String) -> Heard {
     }
     let scored = words.filter { $0 > 0 }
     let confidence = scored.isEmpty ? 0 : scored.reduce(0, +) / Float(scored.count)
-    return Heard(text: texts.joined(separator: " "), confidence: confidence, locale: locale, isFinal: true, words: words, parts: parts)
+    return Heard(text: texts.joined(separator: " "), confidence: confidence, locale: locale, isFinal: isFinal, words: words, parts: parts)
 }

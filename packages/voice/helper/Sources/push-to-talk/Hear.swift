@@ -90,7 +90,10 @@ func runHear(audioPath: String, outPath: String?) -> Never {
 ///   outcome: used | used, not sure (…) | asked to say it again | not on this Mac
 /// It never asks for the speech-recognition permission (a prompt from a process with no window hangs): the new engine
 /// does not need it, and the older one is refused with a line saying so.
-/// `push-to-talk --dictate-test clip.m4a [--locale en|ar|tr] [--vocabulary f.json | --no-vocabulary] [--out result.txt]`
+/// The whole clip is always recognised too, for the harness; the outcome follows the hotkey's own rule
+/// (`needsWholeRecording`, `pickHotkeyHeard`).
+/// `push-to-talk --dictate-test clip.m4a [--locale en|ar|tr] [--vocabulary f.json | --no-vocabulary]
+///  [--short-form | --no-short-form] [--out result.txt]`
 func runDictateTest(_ options: DictateTestOptions) -> Never {
     var lines: [String] = []
     let lock = NSLock()
@@ -101,7 +104,8 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
         exit(code)
     }
     let language = options.language
-    let settings = Settings.load()
+    var settings = Settings.load()
+    if let shortForm = options.shortForm { settings.shortForm = shortForm }
     let quote = { (heard: Heard?) in "\"\(heard?.text ?? "")\"" }
     // However Apple behaves, the test ends: what was found so far is written.
     DispatchQueue.global().asyncAfter(deadline: .now() + 120) { note("gave up after 120s"); finish(3) }
@@ -130,7 +134,7 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
             note("vocabulary off (--no-vocabulary)")
         }
         let engine = hotkeyEngine(language)
-        note(String(format: "clip %.1fs, locale %@ (%@), engine %@", seconds, language.rawValue, language.locale, "\(engine)"))
+        note(String(format: "clip %.1fs, locale %@ (%@), engine %@, short form %@", seconds, language.rawValue, language.locale, "\(engine)", settings.shortForm ? "on" : "off"))
         guard engine != .missing else {
             note("new engine: the \(language.locale) model is not installed; old engine: not on this Mac or not allowed")
             note("outcome: not on this Mac (the panel would say so)")
@@ -139,7 +143,7 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
         let name = engine == .new ? "new" : "old"
         let began = ProcessInfo.processInfo.systemUptime
         let at = { String(format: "%5.2fs", ProcessInfo.processInfo.systemUptime - began) }
-        let listener = HotkeyListener(language: language, vocabulary: vocabulary.strings, voiceProcessing: false)
+        let listener = HotkeyListener(language: language, settings: settings, vocabulary: vocabulary.strings)
         guard listener.startForTest(onResult: { text in note("\(at()) piece: \"\(text)\"") }) else { note("could not start the \(language.locale) recogniser"); finish(1) }
         let frames: AVAudioFrameCount = 2048
         let pace = Double(frames) / format.sampleRate
@@ -153,10 +157,10 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
         note("\(name) engine live (\(String(format: "%.2fs", ProcessInfo.processInfo.systemUptime - letGo)) after letting go): \(quote(live))")
         note("live verdict: \(describeHotkeyResult(live))")
         guard let audio = try? Data(contentsOf: url) else { finish(1) }
-        let whole = await recogniseHotkeyRecording(audio, language: language, vocabulary: vocabulary.strings)
+        let whole = await recogniseHotkeyRecording(audio, language: language, settings: settings, vocabulary: vocabulary.strings)
         note("\(name) engine recording: \(quote(whole)) — \(describeHotkeyResult(whole))")
-        // What the hotkey acts on: the live result, or the whole recording when nothing came live.
-        let used = live ?? whole
+        // What the hotkey acts on: the live result, or the whole recording when the hotkey would run it.
+        let used = needsWholeRecording(live, engine: listener.kind) ? pickHotkeyHeard(live: live, whole: whole) : live
         if let used { note("words: [\(used.words.map { String(format: "%.2f", $0) }.joined(separator: " "))]") }
         switch hotkeyOutcome(used) {
         case .askAgain:
