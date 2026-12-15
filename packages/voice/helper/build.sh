@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds the push-to-talk helper, signs it ad hoc and wraps it in
+# Builds the push-to-talk helper, signs it (helpers/sign.sh) and wraps it in
 # .build/PushToTalk.app, which is what macOS shows the microphone prompt for.
-# Rebuilding changes the signature, so macOS asks for the microphone again.
+# With SIGN_IDENTITY (env or .env.local) the signature, and so the permissions, survive rebuilds.
 set -e
 cd "$(dirname "$0")"
 swift build -c release || {

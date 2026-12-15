@@ -12,6 +12,14 @@
 # requirement stays the same and nothing is reset.
 set -e
 APP="$1"; ID="$2"; shift 2
+# make-signing-identity.sh writes SIGN_IDENTITY to .env.local, which build.sh (by hand or from the updater) never
+# loads, so every build was signed ad hoc and lost its permissions (11 Dec). Read it from there when it isn't set.
+if [ -z "${SIGN_IDENTITY:-}" ]; then
+  ENV_FILE="$(cd "$(dirname "$0")/.." && pwd)/.env.local"
+  if [ -f "$ENV_FILE" ]; then
+    SIGN_IDENTITY=$(sed -n 's/^SIGN_IDENTITY=//p' "$ENV_FILE" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")
+  fi
+fi
 # Finder attributes on the copied files make codesign refuse the bundle.
 xattr -cr "$APP"
 codesign --force --sign "${SIGN_IDENTITY:--}" --identifier "$ID" "$APP"
