@@ -119,6 +119,9 @@ describe("vocabulary safety: untrusted text never becomes an instruction", () =>
 
   it("vocabulary safety: PR words skip plain words, Title Case words, bare domains and paths", () => {
     expect(prTitleWords("Update Kagu Software website attacker.example /etc/passwd ./run.sh Dashboard")).toEqual([]);
+    expect(prTitleWords("use next.js and node.js here")).toEqual(["next.js", "node.js"]);
+    expect(prTitleWords("see evil.com attacker.example site.org x.dev a.io foo.net")).toEqual([]);
+    expect(prTitleWords("open app.js/../secret")).toEqual([]);
     expect(prTitleWords("fix booking-flow in mufasaSystem v2beta")).toEqual(["booking-flow", "mufasaSystem", "v2beta"]);
   });
 

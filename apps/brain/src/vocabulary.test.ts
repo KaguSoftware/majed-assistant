@@ -50,7 +50,16 @@ beforeAll(async () => {
   await writeFile(path.join(reposDir, "TouchPadel", ".git", "config"), '[remote "origin"]\n\turl = git@github.com:KaguSoftware/TouchPadel.git\n');
   await writeFile(path.join(reposDir, "mufasaSystem", ".git", "config"), '[remote "origin"]\n\turl = https://github.com/majed/mufasaSystem.git\n');
   await mkdir(path.join(reposDir, "plain-folder"));
-  await makeRepo("re");
+  await mkdir(path.join(reposDir, "ProjectNoGit"));
+  await writeFile(path.join(reposDir, "ProjectNoGit", "index.html"), "x");
+  await mkdir(path.join(reposDir, "re"));
+  await writeFile(path.join(reposDir, "re", "a.txt"), "x");
+  await mkdir(path.join(reposDir, "baby"));
+  await writeFile(path.join(reposDir, "baby", "a.txt"), "x");
+  await mkdir(path.join(reposDir, "checkout-container", "inner", ".git"), { recursive: true });
+  await mkdir(path.join(reposDir, "worktree-container", "inner"), { recursive: true });
+  await writeFile(path.join(reposDir, "worktree-container", "inner", ".git"), "gitdir: /x\n");
+  await makeRepo("ab");
   await makeRepo("site-backup-2026-12-08");
   await makeRepo("old-site.bak");
   await makeRepo("site-backup");
@@ -141,9 +150,29 @@ describe("vocabulary repos", () => {
     const names = (await listRepos(reposDir)).map((r) => r.name);
     expect(names).not.toContain("majed-assistant-review");
   });
-  it("vocabulary: dot folders, backups, folders without a .git directory, short names and plain files are not listed", async () => {
+  it("vocabulary: dot folders, backups, empty folders, checkout containers, short names and plain files are not listed", async () => {
     const names = (await listRepos(reposDir)).map((r) => r.name);
-    expect(names.sort()).toEqual(["TouchPadel", "kagu-os", "mufasaSystem"].sort());
+    expect(names.sort()).toEqual(["ProjectNoGit", "TouchPadel", "kagu-os", "mufasaSystem"].sort());
+  });
+  it("vocabulary: a non-empty folder with no .git is a project at priority 50, a git repo is at 80", async () => {
+    const { vocabulary } = await generateVocabulary(inputs());
+    expect(vocabulary.terms.find((t) => t.term === "ProjectNoGit")).toMatchObject({ source: "repo", priority: 50 });
+    expect(vocabulary.terms.find((t) => t.term === "TouchPadel")).toMatchObject({ priority: 80 });
+  });
+  it("vocabulary: re, baby, an empty folder and a checkout container are not terms", async () => {
+    const { vocabulary } = await generateVocabulary(inputs());
+    const terms = vocabulary.terms.map((t) => t.term);
+    for (const bad of ["re", "baby", "plain-folder", "checkout-container", "worktree-container"]) expect(terms, bad).not.toContain(bad);
+  });
+  it("vocabulary: a git repo and a non-git folder with the same spoken form dedupe to the priority-80 entry", () => {
+    const v = assemble(
+      [
+        { term: "touch-padel", heardAs: [], source: "repo", priority: 50 },
+        { term: "TouchPadel", heardAs: [], source: "repo", priority: 80 },
+      ],
+      NOW,
+    );
+    expect(v.terms).toEqual([expect.objectContaining({ term: "TouchPadel", priority: 80 })]);
   });
   it("vocabulary: a dated backup folder is not listed as a repo", async () => {
     expect((await listRepos(reposDir)).map((r) => r.name)).not.toContain("site-backup-2026-12-08");

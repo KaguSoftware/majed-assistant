@@ -5,7 +5,7 @@
  * Each source fails soft: it is skipped and noted, and the file is still written.
  *
  * Priority (higher is more important), the whole rule:
- *   terms.json 100, repo names 80, people 70, current branches 60, PR title words 40.
+ *   terms.json 100, repo names 80, people 70, current branches 60, non-git project folders 50, PR title words 40.
  * Terms are deduplicated ignoring case, keeping the highest priority, and the file holds at most MAX_TERMS terms.
  *
  * PR titles, branch names and Kagu OS names are untrusted text. Every term goes through `cleanTerm` first, and a
@@ -34,7 +34,7 @@ const REFRESH_AFTER_MS = 60 * 60 * 1000;
 /** The doctor warns when the file is older than this (the refresh runs hourly). */
 export const VOCABULARY_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
-export const PRIORITY = { terms: 100, repo: 80, person: 70, branch: 60, pr: 40 } as const satisfies Record<string, number>;
+export const PRIORITY = { terms: 100, repo: 80, person: 70, branch: 60, project: 50, pr: 40 } as const satisfies Record<string, number>;
 
 export const vocabularyPath = (dataDir: string): string => path.join(dataDir, VOCABULARY_FILE);
 
@@ -143,7 +143,7 @@ const DOMAIN = /^[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|app|co|ai|xyz|me|us|
 
 /**
  * Distinctive words from a PR title, never the sentence: only identifiers count (an internal capital, a digit, a
- * hyphen, an underscore or a slash). Plain and Title Case words, bare domains and paths do not. At most 5 per title,
+ * hyphen, an underscore, a slash, or a dot between letters as in next.js, but never a domain ending in a common TLD). Plain and Title Case words, bare domains and paths do not. At most 5 per title,
  * each one a single token, duplicates removed first.
  */
 export function prTitleWords(title: string): string[] {
@@ -153,7 +153,8 @@ export function prTitleWords(title: string): string[] {
     if (/^[./~]/.test(token) || DOMAIN.test(token.replace(/[^\p{L}\p{N}]+$/u, ""))) continue;
     const word = token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
     if (word.length < 4 || !/\p{L}/u.test(word)) continue;
-    const identifier = /\p{Ll}\p{Lu}/u.test(word) || /\p{N}/u.test(word) || /[\p{L}\p{N}][-_/][\p{L}\p{N}]/u.test(word);
+    if (/\.[^\s/]*\//u.test(word)) continue;
+    const identifier = /\p{Ll}\p{Lu}/u.test(word) || /\p{N}/u.test(word) || /[\p{L}\p{N}][-_/][\p{L}\p{N}]/u.test(word) || /\p{L}\.\p{L}/u.test(word);
     if (!identifier) continue;
     const cleaned = externalTerm(word);
     if (cleaned && !cleaned.includes(" ") && !out.includes(cleaned)) out.push(cleaned);
@@ -166,11 +167,14 @@ export function prTitleWords(title: string): string[] {
 
 const BACKUP_FOLDER = /(?:\.bak|-bak|-backup|-old|-worktrees| copy(?: \d+)?)(?:[-_. ]?\d[\d-]*)?$/i;
 const MIN_REPO_NAME = 3;
+const MIN_PROJECT_NAME = 5;
 const MAX_OWNERS = 5;
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 export interface RepoInfo {
   name: string;
+  /** True for a git repo (priority 80); false for a project folder with no .git (priority 50). */
+  git: boolean;
   /** The current branch of the repo and of each of its worktrees, without main and master. */
   branches: string[];
   /** GitHub owners from the repo's remotes, read from .git/config. */
@@ -178,7 +182,8 @@ export interface RepoInfo {
 }
 
 /**
- * The repos in `dir`: folders whose `.git` is a directory. Skipped: dot folders, backups (`*.bak`, `*-backup`,
+ * The repos in `dir`: folders whose `.git` is a directory (priority 80), plus project folders with no `.git` at all (priority 50:
+ * not empty, not a container of checkouts, name of 5+ characters). Skipped: dot folders, backups (`*.bak`, `*-backup`,
  * `*-backup-2026-12-08`, `* copy`, `*-worktrees`), folders that are not repos (no `.git`) and worktrees of another
  * repo (`.git` is a file), and names under 3 characters. Branches come from .git/HEAD and the HEAD of each worktree under .git/worktrees, owners
  * from .git/config: no git command, no network.
@@ -189,8 +194,16 @@ export async function listRepos(dir: string): Promise<RepoInfo[]> {
   for (const name of entries.sort()) {
     if (name.startsWith(".") || name.length < MIN_REPO_NAME || BACKUP_FOLDER.test(name)) continue;
     const folder = path.join(dir, name);
+    const info = await stat(folder).catch(() => undefined);
+    if (!info?.isDirectory()) continue;
     const git = await stat(path.join(folder, ".git")).catch(() => undefined);
-    if (!git?.isDirectory()) continue;
+    if (git?.isFile()) continue;
+    if (!git) {
+      if (name.length < MIN_PROJECT_NAME || !(await isProjectFolder(folder))) continue;
+      repos.push({ name, git: false, branches: [], owners: [] });
+      continue;
+    }
+    if (!git.isDirectory()) continue;
     const gitDir = path.join(folder, ".git");
     const heads = [path.join(gitDir, "HEAD")];
     for (const wt of await readdir(path.join(gitDir, "worktrees")).catch(() => [])) heads.push(path.join(gitDir, "worktrees", wt, "HEAD"));
@@ -199,9 +212,19 @@ export async function listRepos(dir: string): Promise<RepoInfo[]> {
       const branch = await branchOf(head);
       if (branch) branches.add(branch);
     }
-    repos.push({ name, branches: [...branches], owners: await ownersOf(path.join(gitDir, "config")) });
+    repos.push({ name, git: true, branches: [...branches], owners: await ownersOf(path.join(gitDir, "config")) });
   }
   return repos;
+}
+
+/** A folder with no .git is a project when it has something in it and is not a container of checkouts (a child with a .git file or directory). */
+async function isProjectFolder(folder: string): Promise<boolean> {
+  const children = (await readdir(folder).catch(() => [])).filter((c) => c !== ".DS_Store");
+  if (children.length === 0) return false;
+  for (const child of children) {
+    if (await stat(path.join(folder, child, ".git")).then(() => true, () => false)) return false;
+  }
+  return true;
 }
 
 async function branchOf(headFile: string): Promise<string | undefined> {
@@ -286,7 +309,7 @@ export async function generateVocabulary(inputs: VocabularyInputs): Promise<{ vo
     repos = await listRepos(inputs.reposDir);
     return repos.flatMap((r) => {
       const term = externalTerm(r.name);
-      return term ? [{ term, heardAs: [], source: "repo" as const, priority: PRIORITY.repo }] : [];
+      return term ? [{ term, heardAs: [], source: "repo" as const, priority: r.git ? PRIORITY.repo : PRIORITY.project }] : [];
     });
   });
 
