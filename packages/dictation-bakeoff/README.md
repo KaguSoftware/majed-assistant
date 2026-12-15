@@ -91,12 +91,14 @@ given flatters the "+" variants. The report shows the cost: 8 jargon sentences u
 **One order for every engine.** His own glossary comes first, in this order: Kagu OS, Kagu, PR, PRs, GitHub, pull
 request, Claude Code, Supabase, WhatsApp, launchd, worktree, Ollama. This mirrors the live system, where
 `prompts/terms.json` (priority 100) ranks before everything else; these are his everyday words by his own description
-of his work, not picked from the script. After them the sources take turns (glossary, repo, glossary, person, repo,
+of his work, not picked from the script. All 12 are nevertheless answer terms in the script, because they are his
+everyday words, so accuracy on terms an engine was given flatters the "+" variants; the out-of-list and confusable
+sentences are what show the cost. After them the sources take turns (glossary, repo, glossary, person, repo,
 glossary, branch, repo, glossary, PR words, repeat) and within a source the terms are ranked by a hash of the term (not
 alphabetical, not influenced by the script). The file's priorities fall from 100 to 1 along that order, so every reader
 that sorts by priority gets the same order. Only one spelling of each name is in the list ("Kagu", as the script spells
 it; a test refuses two terms that differ only by case). Every engine is given the whole file; each uses what its own
-limit allows from the front: Apple and Qwen3's hotwords what the helper or tool takes (the helper loaded 99 of 100),
+limit allows from the front: Apple and Qwen3's hotwords what the helper or tool takes (the helper loads all 100),
 whisper what fits its prompt window.
 
 Whisper gets the whole list as `Glossary: ...`, least important first, because whisper.cpp keeps the last 224 tokens of a
