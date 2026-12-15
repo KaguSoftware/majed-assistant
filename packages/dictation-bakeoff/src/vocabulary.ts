@@ -84,3 +84,8 @@ export function whisperGlossaryPrompt(terms: readonly VocabularyTerm[], maxToken
   const picked = whisperGlossaryTerms(terms, maxTokens);
   return picked.length ? glossaryLine([...picked].reverse()) : "";
 }
+
+/** A term from the list made safe to hand to an engine's prompt or hotword list: control characters out, 60 characters at most. */
+export function cleanVocabularyTerm(term: string): string {
+  return term.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+}

@@ -22,6 +22,10 @@ export const TranscriptionSchema = z.object({
   text: z.string(),
   /** Processing time for this clip. What it covers is stated by each runner. */
   seconds: z.number().nonnegative(),
+  /** Streaming engines: seconds from the start of the audio to the first partial text. */
+  firstDeltaSeconds: z.number().nonnegative().optional(),
+  /** Streaming engines: seconds from the last audio chunk to the completed transcript. */
+  lagSeconds: z.number().nonnegative().optional(),
 });
 export type Transcription = z.infer<typeof TranscriptionSchema>;
 
@@ -41,5 +45,7 @@ export interface Runner {
   /** Which of the given terms this engine really uses, after its own limit. Default: all of them. */
   vocabularyUsed?(vocabulary: readonly VocabularyTerm[]): string[];
   available(): Promise<Availability>;
+  /** Starts whatever the runner needs (a shared server). Throwing marks the engine unavailable. Idempotent. */
+  prepare?(): Promise<void>;
   transcribe(clip: Clip, options: TranscribeOptions): Promise<Transcription>;
 }

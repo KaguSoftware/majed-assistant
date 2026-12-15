@@ -18,9 +18,9 @@ export class ExecError extends Error {
 }
 
 /** Child process with an argv array (no shell). Rejects with an ExecError on non-zero exit or timeout. */
-export function exec(file: string, args: readonly string[], timeoutMs = 120_000): Promise<ExecResult> {
+export function exec(file: string, args: readonly string[], timeoutMs = 120_000, env?: Record<string, string>): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
-    execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) }, (error, stdout, stderr) => {
       if (error) reject(new ExecError(`${file} failed: ${error.message}\n${stderr}`.trim(), (error as NodeJS.ErrnoException).code ?? null, stdout, stderr));
       else resolve({ stdout, stderr });
     });
