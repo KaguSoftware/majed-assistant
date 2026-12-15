@@ -1,0 +1,37 @@
+import { z } from "zod";
+import type { Lang } from "../script.ts";
+import type { VocabularyTerm } from "../vocabulary.ts";
+
+export interface Clip {
+  id: string;
+  /** Absolute path of a 16 kHz mono 16-bit WAV. */
+  path: string;
+  durationSeconds: number;
+}
+
+export type Availability = { ok: true } | { ok: false; reason: string };
+
+export interface TranscribeOptions {
+  lang: Lang;
+  /** Highest priority first. Plain variants ignore it. */
+  vocabulary?: readonly VocabularyTerm[];
+}
+
+export const TranscriptionSchema = z.object({
+  text: z.string(),
+  /** Processing time for this clip. What it covers is stated by each runner. */
+  seconds: z.number().nonnegative(),
+});
+export type Transcription = z.infer<typeof TranscriptionSchema>;
+
+/** One speech engine (or one variant of it). A new engine is one small file that returns this. */
+export interface Runner {
+  id: string;
+  label: string;
+  /** Languages the runner can be scored on; clips in other languages are skipped, not scored as errors. Default all. */
+  languages?: readonly Lang[];
+  /** Whether the variant is given the vocabulary. */
+  usesVocabulary?: boolean;
+  available(): Promise<Availability>;
+  transcribe(clip: Clip, options: TranscribeOptions): Promise<Transcription>;
+}
