@@ -282,6 +282,19 @@ describe("updater: it shows life in the log", () => {
   });
 });
 
+describe("updater: a dry run", () => {
+  it("updater: a dry run with nothing new says it is up to date and writes no state", async () => {
+    const logs: string[] = [];
+    const { state } = fresh([]);
+    state.remote = "aaa";
+    const { exec } = fakeShell(state);
+    const o = base(logs);
+    await update({ ...o, exec, dryRun: true });
+    expect(logs).toEqual(["up to date at aaa"]);
+    expect(() => readFileSync(path.join(o.dataDir, "updater-state.json"), "utf8")).toThrow();
+  });
+});
+
 describe("updater: no two runs at once", () => {
   it("updater lock: a second run is refused while the first is alive and allowed after a dead pid", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "lock-"));

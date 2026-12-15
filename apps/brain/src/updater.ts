@@ -149,10 +149,11 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
   const since = applied ?? from;
   if (since === to) {
     const quiet = state.upToDate?.sha === to && now - state.upToDate.at < UP_TO_DATE_EVERY_MS;
-    if (!quiet && !o.dryRun) {
+    if (o.dryRun) o.log(`up to date at ${to.slice(0, 7)}`);
+    else if (!quiet) {
       o.log(`up to date at ${to.slice(0, 7)}`);
       await saveState(o.dataDir, { ...state, applied: to, upToDate: { sha: to, at: now } });
-    } else if (!o.dryRun && state.applied !== to) await saveState(o.dataDir, { ...state, applied: to });
+    } else if (state.applied !== to) await saveState(o.dataDir, { ...state, applied: to });
     return { updated: false, problems: [] };
   }
   const changed = (await git("diff", "--name-only", since, to)).split("\n").filter(Boolean);
