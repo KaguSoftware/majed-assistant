@@ -44,6 +44,10 @@ describe("vocabulary reader", () => {
     const shuffled: Vocabulary = { ...sample, terms: [term("C", 70), term("A", 90), term("B", 80)] };
     expect(topTerms(shuffled, 2).map((t) => t.term)).toEqual(["A", "B"]);
   });
+  it("vocabulary reader: topTerms keeps the file's order for equal priorities", () => {
+    const tied: Vocabulary = { ...sample, terms: [term("B", 80), term("A", 80), term("C", 80)] };
+    expect(topTerms(tied, 3).map((t) => t.term)).toEqual(["B", "A", "C"]);
+  });
   it("vocabulary reader: an uppercase spoken form throws a VocabularyError", async () => {
     const file = path.join(dir, "case.json");
     await writeFile(file, JSON.stringify({ ...sample, terms: [{ ...term("A", 1), spoken: ["Touch Padel"] }] }));

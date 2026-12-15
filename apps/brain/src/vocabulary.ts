@@ -278,7 +278,7 @@ const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 export interface RepoInfo {
   name: string;
-  /** True for a git repo (priority 80); false for a project folder with no .git (priority 50). */
+  /** True for a git repo; false for a project folder with no .git. Both rank by recent use (80 to 89 in the top 10); outside it a repo is 80 and a project 50. */
   git: boolean;
   /** The current branch of the repo and of each of its worktrees, without main and master. */
   branches: string[];
@@ -357,7 +357,11 @@ export async function listRepos(dir: string): Promise<RepoInfo[]> {
       }
     }
     if (container) repos.push(...childRepos);
-    else if (name.length >= MIN_PROJECT_NAME) repos.push({ name, git: false, branches: [], owners: [], touchedMs: (await lstatOf(folder))?.mtimeMs ?? 0, branchTouched: {} });
+    else if (name.length >= MIN_PROJECT_NAME) {
+      // A project's last use: the newest mtime of the folder and its direct children (no recursion, symlinks not followed).
+      const times = await Promise.all([folder, ...children.map((c) => path.join(folder, c))].map(async (f) => (await lstatOf(f))?.mtimeMs ?? 0));
+      repos.push({ name, git: false, branches: [], owners: [], touchedMs: Math.max(...times), branchTouched: {} });
+    }
   }
   return repos;
 }
@@ -411,6 +415,8 @@ export interface VocabularyInputs {
 
 interface Candidate {
   term: string;
+  /** When it was last used (ms); ties in priority are written most recent first, then by term. Not part of the file. */
+  recency?: number;
   heardAs: string[];
   source: VocabularySource;
   priority: number;
@@ -458,13 +464,12 @@ export async function generateVocabulary(inputs: VocabularyInputs): Promise<{ vo
       const term = externalTerm(r.name);
       return term ? [{ term, git: r.git, touchedMs: r.touchedMs }] : [];
     });
-    const gitRanked = kept.filter((r) => r.git).sort((a, b) => b.touchedMs - a.touchedMs || (a.term < b.term ? -1 : 1));
-    return kept.map((r) => ({
-      term: r.term,
-      heardAs: [],
-      source: "repo" as const,
-      priority: r.git ? bandPriority(PRIORITY.repo, gitRanked.indexOf(r)) : PRIORITY.project,
-    }));
+    // Repos and project folders are ranked together: the 10 most recent get 89 to 80; outside them a repo is 80, a project 50.
+    const ranked = [...kept].sort((a, b) => b.touchedMs - a.touchedMs || (a.term < b.term ? -1 : 1));
+    return kept.map((r) => {
+      const rank = ranked.indexOf(r);
+      return { term: r.term, recency: r.touchedMs, heardAs: [], source: "repo" as const, priority: rank < 10 ? bandPriority(PRIORITY.repo, rank) : r.git ? PRIORITY.repo : PRIORITY.project };
+    });
   });
 
   await track("branches", async () => {
@@ -476,7 +481,7 @@ export async function generateVocabulary(inputs: VocabularyInputs): Promise<{ vo
       }
     }
     const ranked = [...best].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-    return ranked.map(([term], rank) => ({ term, heardAs: [], source: "branch" as const, priority: bandPriority(PRIORITY.branch, rank) }));
+    return ranked.map(([term, touched], rank) => ({ term, recency: touched, heardAs: [], source: "branch" as const, priority: bandPriority(PRIORITY.branch, rank) }));
   });
 
   await track("prs", async () => {
@@ -510,7 +515,7 @@ export function assemble(candidates: readonly Candidate[], now: Date): Vocabular
       const words = spokenForm(c.term).split(" ").filter(Boolean).length;
       return words > 0 && words <= MAX_SPOKEN_WORDS;
     })
-    .sort((a, b) => b.priority - a.priority || (a.term < b.term ? -1 : a.term > b.term ? 1 : 0));
+    .sort((a, b) => b.priority - a.priority || (b.recency ?? 0) - (a.recency ?? 0) || (a.term < b.term ? -1 : a.term > b.term ? 1 : 0));
   const byKey = new Map<string, Candidate>();
   for (const c of sorted) {
     const keys = [`t:${c.term.toLowerCase()}`, `s:${spokenForm(c.term)}`];

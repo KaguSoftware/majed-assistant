@@ -27,7 +27,7 @@ export type VocabularyTerm = z.infer<typeof VocabularyTermSchema>;
 export const VocabularySchema = z.object({
   version: z.literal(VOCABULARY_VERSION),
   generatedAt: z.iso.datetime({ offset: true }),
-  /** Sorted by priority, highest first (ties by term), so the top N are the first N. */
+  /** Sorted by priority descending, ties in the writer's order (the generator writes the most recently used first), so the top N are the first N. */
   terms: z.array(VocabularyTermSchema),
 });
 export type Vocabulary = z.infer<typeof VocabularySchema>;
@@ -65,8 +65,8 @@ export async function readVocabulary(file: string): Promise<Vocabulary> {
   return parsed.data;
 }
 
-/** The `n` most important terms: sorted here by priority (ties by term), so a hand-edited file still gives the right ones. */
+/** The `n` most important terms: a stable sort by priority only, so equal priorities keep the file's order and a hand-edited file still gives the right ones. */
 export function topTerms(vocabulary: Vocabulary, n: number): VocabularyTerm[] {
-  const byPriority = [...vocabulary.terms].sort((a, b) => b.priority - a.priority || (a.term < b.term ? -1 : a.term > b.term ? 1 : 0));
+  const byPriority = [...vocabulary.terms].sort((a, b) => b.priority - a.priority);
   return byPriority.slice(0, Math.max(0, Math.trunc(n)));
 }

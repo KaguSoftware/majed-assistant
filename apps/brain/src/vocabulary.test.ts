@@ -164,9 +164,10 @@ describe("vocabulary repos", () => {
     const names = (await listRepos(reposDir)).map((r) => r.name);
     expect(names.sort()).toEqual(["ConstructionOS", "LongHeadRepo", "ProjectNoGit", "TouchPadel", "eduways-academy", "inner", "kagu-os", "mufasaSystem"].sort());
   });
-  it("vocabulary: a non-empty folder with no .git is a project at priority 50, a git repo is at 80", async () => {
+  it("vocabulary: a non-empty folder with no .git is a project term and a git repo ranks from 80", async () => {
     const { vocabulary } = await generateVocabulary(inputs());
-    expect(vocabulary.terms.find((t) => t.term === "ProjectNoGit")).toMatchObject({ source: "repo", priority: 50 });
+    expect(vocabulary.terms.find((t) => t.term === "ProjectNoGit")).toMatchObject({ source: "repo" });
+    expect(vocabulary.terms.find((t) => t.term === "ProjectNoGit")!.priority).toBeGreaterThanOrEqual(50);
     expect(vocabulary.terms.find((t) => t.term === "TouchPadel")!.priority).toBeGreaterThanOrEqual(80);
   });
   it("vocabulary: re, baby, an empty folder and a checkout container are not terms", async () => {
@@ -650,5 +651,71 @@ describe("vocabulary ranking by recent use", () => {
     const { vocabulary } = await ranked({ termsFile: terms, listPeople: async () => people });
     const prompt = whisperPrompt(topTerms(vocabulary, 100).map((t) => t.term), { budget: 150 })!;
     expect(prompt.endsWith("mid-00-repo, zzz-new, Kagu OS, KAGU.")).toBe(true);
+  });
+});
+
+describe("vocabulary ranking of projects with repos, and ties by recency", () => {
+  const day = 86_400_000;
+  const ago = (days: number) => new Date(Date.now() - days * day);
+  async function repoAged(dir: string, name: string, days: number): Promise<void> {
+    const git = path.join(dir, name, ".git");
+    await mkdir(git, { recursive: true });
+    await writeFile(path.join(git, "HEAD"), "ref: refs/heads/main\n");
+    await utimes(path.join(git, "HEAD"), ago(days), ago(days));
+  }
+  async function projectAged(dir: string, name: string, folderDays: number, childDays: number): Promise<void> {
+    await mkdir(path.join(dir, name), { recursive: true });
+    const child = path.join(dir, name, "notes.txt");
+    await writeFile(child, "x");
+    await utimes(child, ago(childDays), ago(childDays));
+    await utimes(path.join(dir, name), ago(folderDays), ago(folderDays));
+  }
+  const gen = (dir: string) => generateVocabulary(inputs({ reposDir: dir, termsFile: "/nonexistent/terms.json", listPrTitles: async () => [], listPeople: async () => [] }));
+
+  it("vocabulary ranking: a recently touched project folder outranks an older git repo", async () => {
+    const dir = path.join(root, "mixed-1");
+    await repoAged(dir, "old-git-repo", 300);
+    await projectAged(dir, "RecentProject", 400, 1);
+    const { vocabulary } = await gen(dir);
+    const pri = (t: string) => vocabulary.terms.find((x) => x.term === t)!.priority;
+    expect(pri("RecentProject")).toBe(89);
+    expect(pri("RecentProject")).toBeGreaterThan(pri("old-git-repo"));
+  });
+  it("vocabulary ranking: a project folder outside the 10 most recent stays at 50 and a repo there stays at 80", async () => {
+    const dir = path.join(root, "mixed-2");
+    for (let i = 0; i < 12; i++) await repoAged(dir, `recent-repo-${String(i).padStart(2, "0")}`, 1 + i);
+    await projectAged(dir, "AncientProject", 500, 500);
+    await repoAged(dir, "ancient-repo", 600);
+    const { vocabulary } = await gen(dir);
+    const pri = (t: string) => vocabulary.terms.find((x) => x.term === t)!.priority;
+    expect(pri("AncientProject")).toBe(50);
+    expect(pri("ancient-repo")).toBe(80);
+    for (const t of vocabulary.terms) {
+      expect(Number.isInteger(t.priority)).toBe(true);
+      expect(t.priority).toBeGreaterThanOrEqual(0);
+      expect(t.priority).toBeLessThanOrEqual(100);
+    }
+  });
+  it("vocabulary ranking: a project's last use is the newest of the folder and its direct children, not deeper files", async () => {
+    const dir = path.join(root, "mixed-3");
+    for (let i = 0; i < 11; i++) await repoAged(dir, `filler-repo-${String(i).padStart(2, "0")}`, 5 + i);
+    await projectAged(dir, "DeepProject", 400, 400);
+    await mkdir(path.join(dir, "DeepProject", "sub"), { recursive: true });
+    await writeFile(path.join(dir, "DeepProject", "sub", "deep.txt"), "x");
+    await utimes(path.join(dir, "DeepProject", "sub", "deep.txt"), ago(0), ago(0));
+    await utimes(path.join(dir, "DeepProject", "sub"), ago(400), ago(400));
+    await utimes(path.join(dir, "DeepProject"), ago(400), ago(400));
+    const { vocabulary } = await gen(dir);
+    expect(vocabulary.terms.find((t) => t.term === "DeepProject")!.priority).toBe(50);
+  });
+  it("vocabulary ranking: of two repos at 80, the more recent one comes first in the file and in topTerms", async () => {
+    const dir = path.join(root, "mixed-4");
+    // names run opposite to age: the older repo sorts first alphabetically
+    for (let age = 1; age <= 13; age++) await repoAged(dir, `repo-${String(100 - age)}`, age);
+    const { vocabulary } = await gen(dir);
+    const at80 = vocabulary.terms.filter((t) => t.priority === 80).map((t) => t.term);
+    expect(at80).toEqual(["repo-90", "repo-89", "repo-88", "repo-87"]);
+    expect(topTerms(vocabulary, 13).at(-1)!.term).toBe("repo-87");
+    expect(topTerms(vocabulary, 13).map((t) => t.term).slice(9)).toEqual(at80);
   });
 });
