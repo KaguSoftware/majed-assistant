@@ -73,6 +73,8 @@ export function createTranscriber(config: VoiceConfig, run: Run, engine?: Whispe
       const text = heard.text.replace(/\s+/g, " ").trim();
       if (!text) throw new VoiceError("no_speech", "No speech was found.");
       // On a short or silent clip Whisper can answer with the prompt itself: that is no speech.
+      // Accepted: on the auto path a real utterance made only of two or more glossary terms, in the prompt's order, is dropped as an echo too (live talk then hears an empty transcript).
+      // Accepted: an echo followed by other words is not caught.
       if (usable && isPromptEcho(text, usable)) throw new VoiceError("no_speech", "No speech was found.");
       return { text, language: language.data, durationMs: heard.durationMs };
     } finally {

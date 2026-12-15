@@ -106,8 +106,13 @@ export function createVoiceRoutes(config: Pick<VoiceConfig, "access">, engines: 
         const hint = hintParam === null ? undefined : LanguageSchema.safeParse(hintParam);
         if (hint && !hint.success) return json(422, "unsupported_language", "language must be en, ar or tr.");
         const timer = new StepTimer();
-        const glossary = await engines.glossary?.().catch(() => undefined);
-        const transcript = await timer.time("total", () => engines.transcribe(audio, hint?.data, timer, glossary));
+        const transcript = await timer.time("total", async () => {
+          // An Arabic or Turkish clip never gets the glossary, so the file is not even read for it. A reload shows as the "glossary" step.
+          const read = engines.glossary;
+          const wantsGlossary = read && hint?.data !== "ar" && hint?.data !== "tr";
+          const glossary = wantsGlossary ? await timer.time("glossary", async () => read().catch(() => undefined)) : undefined;
+          return engines.transcribe(audio, hint?.data, timer, glossary);
+        });
         logTimings(log, "phone transcribe", timer.steps());
         return Response.json(TranscribeResponseSchema.parse(transcript));
       }),

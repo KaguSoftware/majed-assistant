@@ -9,12 +9,16 @@ import type { Logger } from "@assistant/mcp-server";
 import { readVocabulary, topTerms } from "./vocabulary.js";
 import { whisperPrompt } from "./whisper-prompt.js";
 
+/** The most terms taken from the file. Whisper's token budget (150, the reviewed maximum) usually cuts the list well before this. */
 export const GLOSSARY_TERMS = 100;
+export const GLOSSARY_BUDGET = 150;
+/** A vocabulary file is a few KB; one over this is not read. */
+export const MAX_VOCABULARY_BYTES = 1024 * 1024;
 
 export type Glossary = () => Promise<string | undefined>;
 
 export function createGlossary(options: { file: string; log?: Pick<Logger, "warn">; terms?: number }): Glossary {
-  let cached: { mtimeMs: number; size: number; prompt: string | undefined } | undefined;
+  let cached: { key: string; prompt: string | undefined } | undefined;
   let lastCode: string | undefined;
   const fail = (code: string): undefined => {
     if (code !== lastCode) options.log?.warn("vocabulary glossary not used", { code });
@@ -28,19 +32,25 @@ export function createGlossary(options: { file: string; log?: Pick<Logger, "warn
     } catch (error) {
       cached = undefined;
       const code = (error as NodeJS.ErrnoException).code;
-      // A file that is not there yet is normal (the brain writes it a moment after start): no prompt, nothing to log.
-      if (code === "ENOENT") return undefined;
+      // A file that is not there yet is normal (the brain writes it a moment after start): no prompt, one logged code per change.
+      if (code === "ENOENT") return fail("VOCABULARY_MISSING");
       return fail(`VOCABULARY_${typeof code === "string" && /^[A-Z0-9_]{2,30}$/.test(code) ? code : "UNREADABLE"}`);
     }
-    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.prompt;
+    // The key is the file's identity, so a file swapped in with the same size and modification time is still noticed.
+    const key = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    if (cached?.key === key) return cached.prompt;
+    if (info.size > MAX_VOCABULARY_BYTES) {
+      cached = { key, prompt: undefined };
+      return fail("VOCABULARY_TOO_LARGE");
+    }
     try {
       const vocabulary = await readVocabulary(options.file);
-      const prompt = whisperPrompt(topTerms(vocabulary, options.terms ?? GLOSSARY_TERMS).map((t) => t.term));
-      cached = { mtimeMs: info.mtimeMs, size: info.size, prompt };
+      const prompt = whisperPrompt(topTerms(vocabulary, options.terms ?? GLOSSARY_TERMS).map((t) => t.term), { budget: GLOSSARY_BUDGET });
+      cached = { key, prompt };
       lastCode = undefined;
       return prompt;
     } catch {
-      cached = { mtimeMs: info.mtimeMs, size: info.size, prompt: undefined };
+      cached = { key, prompt: undefined };
       return fail("VOCABULARY_INVALID");
     }
   };
