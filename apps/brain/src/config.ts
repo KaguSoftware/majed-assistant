@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -25,6 +26,8 @@ const EnvSchema = z.object({
   /** Majed's user id in the Kagu OS Supabase project. */
   ASSISTANT_OWNER_USER_ID: optional(z.uuid()),
   SYSTEM_PROMPT_PATH: optional(z.string().min(1)),
+  /** The folder that holds Majed's repos, whose names go into vocabulary.json. Default: ~/Developer/repos. */
+  VOCABULARY_REPOS_DIR: optional(z.string().min(1)),
 
   OLLAMA_HOST: z.url().default("http://127.0.0.1:11434"),
   /** The instruct build: no thinking, so most answers start in well under a second. */
@@ -87,6 +90,7 @@ export interface Config {
   enableDummyTools: boolean;
   ownerUserId: string | undefined;
   systemPromptPath: string;
+  vocabularyReposDir: string;
   ollamaHost: string;
   qwenModel: string;
   qwenThinkingModel: string | undefined;
@@ -124,6 +128,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     enableDummyTools: e.BRAIN_ENABLE_DUMMY_TOOLS,
     ownerUserId: e.ASSISTANT_OWNER_USER_ID,
     systemPromptPath: path.resolve(REPO_ROOT, e.SYSTEM_PROMPT_PATH ?? "prompts/system.md"),
+    vocabularyReposDir: path.resolve(e.VOCABULARY_REPOS_DIR ?? path.join(os.homedir(), "Developer", "repos")),
     ollamaHost: e.OLLAMA_HOST.replace(/\/+$/, ""),
     qwenModel: e.QWEN_MODEL,
     qwenThinkingModel: e.QWEN_THINKING_MODEL,

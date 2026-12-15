@@ -7,6 +7,7 @@ import { loadEnvFile } from "./env.js";
 import { createMcpApp } from "./mcp-http.js";
 import { shouldWarmUp } from "./model-memory.js";
 import { createApi } from "./server.js";
+import { startVocabularyRefresh } from "./vocabulary.js";
 
 const DOCTOR_EVERY_MS = 15 * 60 * 1000;
 const FLUSH_EVERY_MS = 60 * 1000;
@@ -14,7 +15,7 @@ const FLUSH_EVERY_MS = 60 * 1000;
 loadEnvFile();
 const config = loadConfig();
 // ASSISTANT_PROCESS marks this as the brain service, the only process that may hold the WhatsApp send helper's port.
-const { brain, auth, mcpRuns, cloud, store, host, check } = await composeBrain(config, { ...process.env, ASSISTANT_PROCESS: "brain" });
+const { brain, auth, mcpRuns, cloud, store, host, vocabulary, check } = await composeBrain(config, { ...process.env, ASSISTANT_PROCESS: "brain" });
 
 // Before anything can be approved: drafts a crash left half-run (a WhatsApp send) become failed, once. Never rerun.
 const interrupted = await brain.gateway.recoverInterrupted().catch(() => []);
@@ -40,7 +41,9 @@ process.stderr.write(`${formatDoctor(brain.health?.checks ?? [])}\n`);
 // The memory check still runs first, so a full Mac skips the load instead of swapping.
 if (config.qwenPreload || shouldWarmUp(config.qwenModel)) void brain.preload().then((ready) => host.log.info(ready ? "qwen: prompt and tools read, ready for the first question" : "qwen: preload skipped (Ollama did not answer, or not enough free memory); the first question loads it"));
 
+// vocabulary.json for the speech engines: written now (in the background) and then every hour.
 const timers = [
+  startVocabularyRefresh(vocabulary, config.dataDir, host.log),
   setInterval(() => void doctor().catch(() => {}), DOCTOR_EVERY_MS),
   setInterval(() => void cloud.flush().catch(() => {}), FLUSH_EVERY_MS),
 ];
