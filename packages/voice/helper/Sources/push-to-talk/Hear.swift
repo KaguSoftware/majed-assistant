@@ -87,7 +87,7 @@ func runHear(audioPath: String, outPath: String?) -> Never {
 /// when nothing came live. Lines the bake-off harness reads (ENGINE is "new" or "old"):
 ///   ENGINE engine live (0.12s after letting go): "<text>"        ("" when nothing was heard)
 ///   ENGINE engine recording: "<text>" — <describeHotkeyResult>   (for example `en-US final, 2 words, average 0.81, lowest 0.62: used`)
-///   outcome: used | used, not sure (…) | asked to say it again | not on this Mac
+///   outcome: used | used, not sure (…) | held back, unsure approval (…) | asked to say it again | not on this Mac
 /// It never asks for the speech-recognition permission (a prompt from a process with no window hangs): the new engine
 /// does not need it, and the older one is refused with a line saying so.
 /// The whole clip is always recognised too, for the harness; the outcome follows the hotkey's own rule
@@ -162,7 +162,13 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
         // What the hotkey acts on: the live result, or the whole recording when the hotkey would run it.
         let used = needsWholeRecording(live, engine: listener.kind) ? pickHotkeyHeard(live: live, whole: whole) : live
         if let used { note("words: [\(used.words.map { String(format: "%.2f", $0) }.joined(separator: " "))]") }
-        switch hotkeyOutcome(used) {
+        let outcome = hotkeyOutcome(used)
+        if holdsBackApproval(outcome), case .use(let text, _) = outcome {
+            note("outcome: held back, unsure approval (asked to say it again clearly)")
+            note("text: \"\(text)\"")
+            finish(0)
+        }
+        switch outcome {
         case .askAgain:
             note("outcome: asked to say it again")
         case .use(let text, let unsure):

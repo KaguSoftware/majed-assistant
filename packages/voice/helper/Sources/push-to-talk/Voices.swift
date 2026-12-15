@@ -131,14 +131,87 @@ struct QuestionCertainty: Equatable {
         self.words = words
     }
 
-    /// From a hotkey result and its outcome. A corrected or typed question is sure.
+    /// From a hotkey result and its outcome.
     init(_ heard: Heard?, outcome: HotkeyOutcome) {
         var doubt = false
         if case .use(_, let unsure) = outcome { doubt = unsure }
         self.init(unsure: doubt, average: heard?.confidence ?? 0, words: heard?.words.count ?? 0)
     }
 
-    static let typed = QuestionCertainty(unsure: false, average: 1, words: 0)
+    /// A typed or corrected question: sure, its own words.
+    static func typed(_ text: String) -> QuestionCertainty {
+        QuestionCertainty(unsure: false, average: 1, words: text.split(whereSeparator: { $0.isWhitespace }).count)
+    }
+
+    /// A wake question, from what the wake path already has: the result its rule chose and the question's words.
+    /// The wake rule has already refused anything unclear, so it is never unsure here. No wake rule changes.
+    static func wake(best: Heard?, question: String) -> QuestionCertainty {
+        QuestionCertainty(unsure: false, average: best?.confidence ?? 0, words: question.split(whereSeparator: { $0.isWhitespace }).count)
+    }
+}
+
+/// The `recognition` field of the `/v1/chat` body: `{"unsure": Bool, "average": 0...1, "words": Int}`. The average is
+/// rounded to 3 decimals and kept between 0 and 1.
+func recognitionField(_ certainty: QuestionCertainty) -> [String: Any] {
+    // A decimal, so the JSON says 0.812 and not 0.81200000000000006.
+    let average = NSDecimalNumber(string: String(format: "%.3f", Double(max(0, min(1, certainty.average)))), locale: Locale(identifier: "en_US_POSIX"))
+    return ["unsure": certainty.unsure, "average": average, "words": max(0, certainty.words)]
+}
+
+/// The `/v1/chat` body. `recognition` is set for every hotkey, wake and corrected question; nil (`--ask`) leaves it
+/// out, as on `main`.
+func chatBody(message: String, conversationId: String?, voice: String?, certainty: QuestionCertainty?) -> [String: Any] {
+    var body: [String: Any] = ["message": message]
+    if let conversationId { body["conversationId"] = conversationId }
+    if let voice { body["voice"] = voice }
+    if let certainty { body["recognition"] = recognitionField(certainty) }
+    return body
+}
+
+// ── Spoken approval, as the brain matches it ────────────────────────────────
+// A copy of `isApprovalCommand` in apps/brain/src/voice-approval.ts (main, 15 Dec): the same words, lead words,
+// anchoring, punctuation, 60-character limit and case-insensitivity. It is kept in step BY HAND: when the brain's
+// lists change, change these too (the self-checks hold the brain's own test table).
+
+/// Words that mean "send it" (the brain's YES).
+let approvalWords = #"(?:approved?|confirm(?:ed)?|go ahead|do it|send it|send|onaylıyorum|onayla|onaylandı|onaylı|gönder|موافق|ارسل|أرسل|ابعت|ابعث|ابعتها|ارسلها)"#
+/// Leading filler that may come before the approval word, never on its own (the brain's LEAD).
+let approvalLeadWords = #"(?:yes|yeah|yep|ok(?:ay)?|sure|please|bro|man|then|now|evet|tamam|ايوه|نعم|تمام|yalla|يلا)"#
+private let approvalPattern = try! NSRegularExpression(
+    pattern: #"^(?:\#(approvalLeadWords)[\s,.!]+)*\#(approvalWords)(?:[\s,.!]+(?:\#(approvalWords)|\#(approvalLeadWords)|it|that|this|the message|now|please))*[\s.!]*$"#,
+    options: [.caseInsensitive])
+
+/// True when the brain would take this text as a spoken approval.
+func looksLikeApproval(_ message: String) -> Bool {
+    let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    // JavaScript's length counts UTF-16 units.
+    guard !text.isEmpty, text.utf16.count <= 60 else { return false }
+    return approvalPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+}
+
+/// True when a hotkey result must be held back: the recogniser was not sure of it, and it would approve a draft.
+/// A clipped "don't send it" heard as "send it" must never approve anything.
+func holdsBackApproval(_ outcome: HotkeyOutcome) -> Bool {
+    guard case .use(let text, let unsure) = outcome, unsure else { return false }
+    return looksLikeApproval(text)
+}
+
+/// What the panel shows and the helper says when an unsure approval is held back, in the key's language.
+func heldApprovalLines(_ language: DictationLanguage, heard: String) -> (title: String, detail: String, spoken: String) {
+    switch language {
+    case .en:
+        return ("Not sure I heard your approval",
+                "I heard \"\(heard)\", but not clearly. Nothing was approved. Hold the key and say it again clearly.",
+                "I'm not sure I heard your approval. Say it again clearly.")
+    case .tr:
+        return ("Onayını duyduğumdan emin değilim",
+                "\"\(heard)\" duydum ama net değildi. Hiçbir şey onaylanmadı. Tuşu basılı tut ve tekrar net söyle.",
+                "Onayını duyduğumdan emin değilim. Lütfen tekrar net söyle.")
+    case .ar:
+        return ("لست متأكدًا من أنني سمعت موافقتك",
+                "سمعت \"\(heard)\"، لكن ليس بوضوح. لم تتم الموافقة على أي شيء. اضغط على المفتاح باستمرار وقلها مرة أخرى بوضوح.",
+                "لست متأكدًا من أنني سمعت موافقتك. قلها مرة أخرى بوضوح.")
+    }
 }
 
 /// A hotkey press or release while a recording runs.

@@ -1216,7 +1216,36 @@ func runSelfTest() -> Bool {
     check("certainty: the send point gets not sure, the average and the word count; a typed or corrected question is sure", {
         let heard = testHeard(text: "send it", confidence: 0.3, locale: "en-US", words: [0.2, 0.4])
         let certainty = QuestionCertainty(heard, outcome: hotkeyOutcome(heard))
-        return certainty.unsure && certainty.words == 2 && abs(certainty.average - 0.3) < 0.001 && !QuestionCertainty.typed.unsure
+        return certainty.unsure && certainty.words == 2 && abs(certainty.average - 0.3) < 0.001 && QuestionCertainty.typed("open a PR on Kagu OS") == QuestionCertainty(unsure: false, average: 1, words: 6)
+    }())
+
+    // ── The recognition field and unsure approvals (Majed's call, 15 Dec: the helper holds them back, the brain refuses them) ──
+
+    func json(_ body: [String: Any]) -> String { String(data: try! JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]), encoding: .utf8)! }
+    check("chat body: a sure hotkey question sends recognition next to voice", json(chatBody(message: "approved", conversationId: nil, voice: "continue", certainty: QuestionCertainty(unsure: false, average: 0.8123, words: 1))) == #"{"message":"approved","recognition":{"average":0.812,"unsure":false,"words":1},"voice":"continue"}"#)
+    check("chat body: an unsure hotkey question says so", json(chatBody(message: "open PRs", conversationId: nil, voice: "new", certainty: QuestionCertainty(unsure: true, average: 0.3, words: 2))) == #"{"message":"open PRs","recognition":{"average":0.3,"unsure":true,"words":2},"voice":"new"}"#)
+    check("chat body: a wake question sends recognition with the wake path's values and no voice, unsure false", json(chatBody(message: "what time is it", conversationId: "c1", voice: nil, certainty: .wake(best: testHeard(text: "Hey habibi what time is it", confidence: 0.9, locale: "en-US"), question: "what time is it"))) == #"{"conversationId":"c1","message":"what time is it","recognition":{"average":0.9,"unsure":false,"words":4}}"#)
+    check("chat body: without a certainty (--ask) there is no recognition field, as on main", json(chatBody(message: "hi", conversationId: nil, voice: nil, certainty: nil)) == #"{"message":"hi"}"#)
+    check("chat body: the average stays between 0 and 1", (recognitionField(QuestionCertainty(unsure: true, average: 1.7, words: -2))["average"] as? NSDecimalNumber) == 1 && (recognitionField(QuestionCertainty(unsure: true, average: 1.7, words: -2))["words"] as? Int) == 0)
+
+    // The brain's own table (apps/brain/src/voice-approval.safety.test.ts), plus Majed's cases.
+    for text in ["approved", "Approved.", "approve", "yes send it", "send it", "go ahead", "okay approved", "send it bro", "onayla", "gönder", "evet gönder", "ارسل", "موافق", "  SEND IT!  ", "tamam onaylıyorum", "yalla ابعتها"] {
+        check("approval match: \"\(text)\" is an approval, as the brain says", looksLikeApproval(text))
+    }
+    for text in ["yes", "ok", "send it to Sara instead", "send a message to Ali", "approved, but change the time to 5", "what did I approve yesterday", "", "don't send it", "open a PR on Kagu OS", "please", String(repeating: "send it ", count: 8)] {
+        check("approval match: \"\(text)\" is not an approval, as the brain says", !looksLikeApproval(text))
+    }
+    check("held approval: an unsure \"send it\" (from a clipped \"don't send it\") is held back", holdsBackApproval(hotkeyOutcome(testHeard(text: "send it", confidence: 0.3, locale: "en-US"))))
+    check("held approval: an unfinalised approval is held back too", holdsBackApproval(hotkeyOutcome(testHeard(text: "Approved.", confidence: 0.9, locale: "en-US", isFinal: false))))
+    check("held approval: a sure approval is sent as before", !holdsBackApproval(hotkeyOutcome(testHeard(text: "approved", confidence: 0.85, locale: "en-US"))))
+    check("held approval: an unsure question that is not an approval is sent, flagged", !holdsBackApproval(hotkeyOutcome(testHeard(text: "open a PR on Kagu OS", confidence: 0.3, locale: "en-US"))) && hotkeyOutcome(testHeard(text: "open a PR on Kagu OS", confidence: 0.3, locale: "en-US")) == .use("open a PR on Kagu OS", unsure: true))
+    check("held approval: nothing heard is not held back, it asks again", !holdsBackApproval(.askAgain))
+    check("held approval: Turkish and Arabic approvals are held back when unsure", holdsBackApproval(hotkeyOutcome(testHeard(text: "gönder", confidence: 0.2, locale: "tr-TR"))) && holdsBackApproval(hotkeyOutcome(testHeard(text: "موافق", confidence: 0.2, locale: "ar-SA"))))
+    check("held approval: the panel and the spoken line say it is the approval that was not heard, in the key's language", {
+        let en = heldApprovalLines(.en, heard: "send it"), tr = heldApprovalLines(.tr, heard: "gönder"), ar = heldApprovalLines(.ar, heard: "موافق")
+        return en.title == "Not sure I heard your approval" && en.detail == "I heard \"send it\", but not clearly. Nothing was approved. Hold the key and say it again clearly." && en.spoken == "I'm not sure I heard your approval. Say it again clearly."
+            && tr.detail.contains("\"gönder\"") && speechLanguage(tr.spoken) == "tr" && speechLanguage(tr.title) == "tr"
+            && ar.detail.contains("\"موافق\"") && speechLanguage(ar.spoken) == "ar" && speechLanguage(ar.title) == "ar"
     }())
 
     // ── --dictate-test flags (the bake-off harness) ──

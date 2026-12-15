@@ -91,13 +91,10 @@ struct BrainApi {
     /// Sends a chat message and reads the answer as it streams. `onText` gets each piece the gate lets through, as it is written.
     /// `voice`: "continue" or "new" for push-to-talk, so it shares the brain's one voice conversation (30 minutes,
     /// kept across restarts). `onStarted` hears whether that conversation already had answers.
-    /// `certainty` is how sure the recogniser was. Held, not sent: if the brain is to receive it, the body gets
-    /// `"recognition": {"unsure": Bool, "average": 0...1, "words": Int}` (see `recognitionField`).
-    func chat(_ message: String, conversationId: String?, voice: String? = nil, certainty: QuestionCertainty = .typed, gate: AnswerGate, onStarted: ((Bool) -> Void)? = nil, onText: @escaping (String) -> Void) async throws -> ChatOutcome {
-        _ = certainty
-        var body: [String: Any] = ["message": message]
-        if let conversationId { body["conversationId"] = conversationId }
-        if let voice { body["voice"] = voice }
+    /// `certainty`: how sure the recogniser was, sent as `"recognition": {"unsure", "average", "words"}` so the brain
+    /// refuses an unsure spoken approval too. Nil (`--ask`) sends no such field, as on `main`.
+    func chat(_ message: String, conversationId: String?, voice: String? = nil, certainty: QuestionCertainty? = nil, gate: AnswerGate, onStarted: ((Bool) -> Void)? = nil, onText: @escaping (String) -> Void) async throws -> ChatOutcome {
+        let body = chatBody(message: message, conversationId: conversationId, voice: voice, certainty: certainty)
         let request = try request("v1/chat", contentType: "application/json", body: JSONSerialization.data(withJSONObject: body))
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
@@ -179,6 +176,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private var lastQuestion: String?
     /// The timing report's engine for that question, so a corrected resend reports the same one.
     private var lastQuestionEngine = "apple_english"
+    /// True while a fixed notice (a held-back approval) is spoken: its panel stays, and no answer follows it.
+    private var noticeSpeaking = false
     /// The vocabulary the running press started with, for its second try.
     private var pressVocabulary: [String] = []
     private let correctItem = NSMenuItem(title: "Correct last question…", action: nil, keyEquivalent: "")
@@ -239,10 +238,21 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
 
         speaker.onSentence = { [weak self] sentence in
             guard let self else { return }
+            // A fixed notice keeps its own panel.
+            if self.noticeSpeaking { return }
             if let log = self.turnTimer?.sentence() { self.report(log, engine: self.turnTimer?.engine) }
             self.show(.speaking, "Speaking…", detail: sentence)
         }
-        speaker.onDone = { [weak self] in self?.finished() }
+        speaker.onDone = { [weak self] in
+            guard let self else { return }
+            if self.noticeSpeaking {
+                self.noticeSpeaking = false
+                self.setMenu(.idle, "Ready")
+                self.resumeWake()
+                return
+            }
+            self.finished()
+        }
 
         if settings.token == nil {
             show(.problem, "BRAIN_LOCAL_TOKEN is not set in .env.local", stayFor: 8)
@@ -352,7 +362,21 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         speaker.stop()
         wake?.pause()
         let engine = lastQuestionEngine
-        work = Task { @MainActor in await self.answer(fixed, afterWake: false, log: StepLog(), engine: engine) }
+        work = Task { @MainActor in await self.answer(fixed, afterWake: false, certainty: .typed(fixed), log: StepLog(), engine: engine) }
+    }
+
+    /// An approval the recogniser was not sure of was held back: the panel and one spoken line, in the key's language,
+    /// say it is his approval that was not heard and that nothing was approved. No click to correct it, and "Correct
+    /// last question…" is off: an approval is spoken again or pressed in the inbox, never typed.
+    private func heldBackApproval(_ heard: String, language: DictationLanguage) {
+        lastQuestion = nil
+        correctItem.action = nil
+        let lines = heldApprovalLines(language, heard: heard)
+        show(.idle, lines.title, detail: lines.detail, stayFor: 8)
+        setMenu(.idle, "Ready")
+        noticeSpeaking = true
+        speaker.begin()
+        speaker.finish(fallback: lines.spoken)
     }
 
     /// The answer has been spoken (or there was nothing to say): back to idle.
@@ -637,6 +661,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         work?.cancel()
         work = nil
         speaker.stop()
+        noticeSpeaking = false
         hud?.onClick = nil
         // The hotkey recording is the question now; the wake phrase waits until it is answered.
         wake?.pause()
@@ -746,7 +771,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             if let recordSeconds { log.add("record", seconds: recordSeconds) }
             let uptime = { ProcessInfo.processInfo.systemUptime }
             var spoken: String?
-            var certainty = QuestionCertainty.typed
+            var certainty: QuestionCertainty?
             let engine = afterWake ? engineName(mode: settings.appleMode) : hotkeyEngineName(language)
             if afterWake {
                 // A wake-started recording is recognised on this Mac by Apple only. The phrase must be in Apple's English
@@ -765,6 +790,8 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                     return
                 case .question(let text):
                     spoken = text
+                    // Read only, for the recognition field: the same choice `wakeQuestion` made, no rule changes.
+                    certainty = .wake(best: chooseApple(results, mode: settings.appleMode, minimum: settings.appleMinConfidence), question: text)
                 }
             } else {
                 var heard = recognised
@@ -784,6 +811,13 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 // Anything heard is used. Only empty text asks again; a low score is shown, not thrown away.
                 let outcome = hotkeyOutcome(heard)
                 recognitionLog.notice("hotkey press: \(describeHotkeyResult(heard), privacy: .public)")
+                if holdsBackApproval(outcome), case .use(let text, _) = outcome {
+                    // An approval the recogniser was not sure of ("send it" from a clipped "don't send it") is never
+                    // sent: he is asked to say it again clearly. The brain refuses one as well.
+                    recognitionLog.notice("hotkey press: held: unsure approval, \(heard?.words.count ?? 0, privacy: .public) words, average \(String(format: "%.2f", heard?.confidence ?? 0), privacy: .public)")
+                    heldBackApproval(text, language: language)
+                    return
+                }
                 if case .use(let text, _) = outcome {
                     spoken = text
                     certainty = QuestionCertainty(heard, outcome: outcome)
@@ -817,8 +851,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     /// "Correct last question…" in the menu) opens it to fix. The certainty is handed to `api.chat`, which does not
     /// send it yet.
     @MainActor
-    private func answer(_ heard: String, afterWake: Bool, certainty: QuestionCertainty = .typed, log: StepLog, engine: String) async {
+    private func answer(_ heard: String, afterWake: Bool, certainty: QuestionCertainty? = nil, log: StepLog, engine: String) async {
+        let certainty = certainty ?? .typed(heard)
         let unsure = certainty.unsure
+        noticeSpeaking = false
         do {
             let timer = TurnTimer(log: log, engine: engine)
             turnTimer = timer
