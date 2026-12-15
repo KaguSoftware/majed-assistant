@@ -11,21 +11,42 @@ const get = (url: string, host = PAGE_HOST) => handle({ method: "GET", url, host
  * Runs the page's script in a sandbox with a fake LiveKit room, a fake page
  * server and a fake helper, recording what the helper is told and in what order.
  */
-function runPage(options: { embedded?: boolean; agentJoins?: boolean; tokenStatus?: number; clientLoaded?: boolean } = {}) {
+function runPage(options: { embedded?: boolean; agentJoins?: boolean; tokenStatus?: number; clientLoaded?: boolean; muteFails?: boolean } = {}) {
   const { embedded = true, agentJoins = true, tokenStatus = 200, clientLoaded = true } = options;
   const script = /<script>\n([\s\S]*?)<\/script>/.exec(PAGE)![1]!;
   const messages: Array<{ state: string; detail?: string }> = [];
   const events: string[] = [];
   const timers: Array<() => void> = [];
   let tokenRequests = 0;
-  const element = () => ({ textContent: "", disabled: false, onclick: undefined as undefined | (() => unknown) });
+  const micCalls: boolean[] = [];
+  const element = () => {
+    const attributes: Record<string, string> = {};
+    return {
+      textContent: "",
+      disabled: false,
+      hidden: false,
+      onclick: undefined as undefined | (() => unknown),
+      attributes,
+      setAttribute(name: string, value: string) {
+        attributes[name] = value;
+      },
+    };
+  };
   const button = element();
-  const elements: Record<string, ReturnType<typeof element>> = { go: button, state: element() };
+  const mute = { ...element(), hidden: true };
+  const muteLabel = element();
+  const state = element();
+  const elements: Record<string, ReturnType<typeof element>> = { go: button, state, mute, muteLabel };
   const handlers = new Map<string, (...args: unknown[]) => void>();
   const remote = new Map<string, unknown>();
   const room = {
     remoteParticipants: remote,
-    localParticipant: { setMicrophoneEnabled: async () => undefined },
+    localParticipant: {
+      setMicrophoneEnabled: async (enabled: boolean) => {
+        if (options.muteFails && !enabled) throw new Error("no track");
+        micCalls.push(enabled);
+      },
+    },
     on(event: string, handler: (...args: unknown[]) => void) {
       handlers.set(event, handler);
       return room;
@@ -91,7 +112,11 @@ function runPage(options: { embedded?: boolean; agentJoins?: boolean; tokenStatu
     messages,
     events,
     button,
-    room: clientLoaded ? room : undefined,
+    mute,
+    muteLabel,
+    state,
+    micCalls,
+    room:clientLoaded ? room : undefined,
     get tokenRequests() {
       return tokenRequests;
     },
@@ -176,6 +201,64 @@ describe("page server", () => {
     await page.stop();
     expect(page.events.slice(-2)).toEqual(["disconnect", "post:ended"]);
     expect(page.button.disabled).toBe(true);
+  });
+
+  it("page: the mute button shows only during a conversation, and is labelled for screen readers", async () => {
+    expect(PAGE).toMatch(/<button id="mute"[^>]*aria-label="Mute microphone" aria-pressed="false" hidden>/);
+    const page = runPage();
+    expect(page.mute.hidden).toBe(true);
+    await page.settle();
+    expect(page.mute.hidden).toBe(false);
+    await page.stop();
+    expect(page.mute.hidden).toBe(true);
+  });
+
+  it("page: muting turns the microphone off and says so, and unmuting turns it back on", async () => {
+    const page = runPage();
+    await page.settle();
+    await page.mute.onclick!();
+    expect(page.micCalls).toEqual([true, false]);
+    expect(page.mute.attributes["aria-pressed"]).toBe("true");
+    expect(page.muteLabel.textContent).toBe("Muted");
+    expect(page.state.textContent).toBe("Muted, not listening");
+    await page.mute.onclick!();
+    expect(page.micCalls).toEqual([true, false, true]);
+    expect(page.mute.attributes["aria-pressed"]).toBe("false");
+    expect(page.muteLabel.textContent).toBe("Mute");
+    expect(page.state.textContent).toBe("Listening");
+  });
+
+  it("page: mute stays on while the assistant speaks and goes back to listening, and never leaves the room", async () => {
+    const page = runPage();
+    await page.settle();
+    await page.mute.onclick!();
+    page.room!.agentState("speaking");
+    expect(page.state.textContent).toBe("Speaking");
+    page.room!.agentState("listening");
+    expect(page.state.textContent).toBe("Muted, not listening");
+    expect(page.mute.attributes["aria-pressed"]).toBe("true");
+    expect(page.micCalls).toEqual([true, false]);
+    expect(page.events).not.toContain("disconnect");
+  });
+
+  it("page: when muting fails, the button does not claim the microphone is off", async () => {
+    const page = runPage({ muteFails: true });
+    await page.settle();
+    await page.mute.onclick!();
+    expect(page.mute.attributes["aria-pressed"]).not.toBe("true");
+    expect(page.state.textContent).toBe("Could not mute: no track");
+    expect(page.mute.disabled).toBe(false);
+  });
+
+  it("page: a new conversation starts unmuted", async () => {
+    const page = runPage({ embedded: false });
+    await page.button.onclick!();
+    await page.mute.onclick!();
+    await page.button.onclick!();
+    await page.button.onclick!();
+    expect(page.micCalls).toEqual([true, false, true]);
+    expect(page.mute.attributes["aria-pressed"]).toBe("false");
+    expect(page.state.textContent).toBe("Listening");
   });
 
   it("page: loads nothing from the web, only its own livekit-client.js", () => {

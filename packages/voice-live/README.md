@@ -73,6 +73,18 @@ pnpm exec tsx --env-file=../../.env.local src/smoke.ts
 - **Talking over the answer:** the audio pauses within about half a second. Once my words are transcribed (2 to 3 s later), the old answer and its brain request are dropped and the agent answers what I said. If it was only noise, the answer resumes after 4 s.
 - **The first 3 s of a conversation's first answer cannot be interrupted.** That is LiveKit's echo-cancellation warmup, and it happens once per session.
 
+## Muting the microphone
+
+The page has a Mute button next to Stop, for when people around me are talking. Muted, it turns red with a crossed-out microphone and the line below says "Muted, not listening". It stays muted until I press it again or the conversation ends; a new conversation starts unmuted.
+
+- **In the page:** the microphone track is muted (`setMicrophoneEnabled(false)`), so only silence is sent. The microphone itself stays open, so macOS still shows it in use and unmuting is immediate.
+- **In the worker** (`src/mic-mute.ts`): it follows the track's mute state in the room, drops audio before voice detection and Whisper, and throws away what it had half heard.
+- **The answer is not touched.** It keeps playing, and one that my voice had paused resumes.
+
+Muting drops everything that has not become a turn yet, including a finished question still being transcribed (2 to 3 s). Wait for "Thinking" before muting if the question should count. The idle limit still runs while muted, and the menu bar icon still says listening.
+
+The worker's half also works for the phone, but the Kagu OS app has no button for it yet: `src/components/assistant/live-talk-button.tsx` needs the same toggle, calling `room.localParticipant.setMicrophoneEnabled(!muted)`, with `aria-label="Mute microphone"`, `aria-pressed`, and its state reset when the conversation ends. The token and the brain need no change.
+
 ## Interrupted answers
 
 When I cut an answer off, the turn keeps only what I heard, with the stop reason `interrupted`, so the next turn's context holds only that and the logs do not count it as an error. Approved in docs/PLAN.md, Round 2 item 7, and the spoken-text route on 8 Dec.
