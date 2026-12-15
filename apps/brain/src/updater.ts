@@ -17,7 +17,7 @@
  * left alone and the notification says why. `pnpm --filter brain run update --dry-run` shows what it would do.
  */
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { REPO_ROOT } from "./config.js";
@@ -66,7 +66,11 @@ const QUICK_TIMEOUT_MS = 60_000;
 export const execTimeout = (options: { timeoutMs?: number }) => options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
 const UPDATER_PLIST = "apps/brain/launchd/com.majed.assistant.updater.plist";
-const UP_TO_DATE_EVERY_MS = 3_600_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const LOCK_STALE_MS = 2 * HOUR_MS;
+/** The app each helper's build.sh makes inside its .build folder. */
+const HELPER_APPS: Record<string, string> = { "packages/voice/helper": "PushToTalk.app", "helpers/whatsapp-send": "WhatsAppSendHelper.app", "helpers/eventkit": "EventKitHelper.app" };
 
 /** What the updater remembers between runs. Anything that does not match counts as nothing remembered. */
 const StateSchema = z.object({
@@ -74,31 +78,91 @@ const StateSchema = z.object({
   applied: z.string().min(1).optional(),
   /** `<commit> <step>` of the failure already notified. */
   notified: z.string().optional(),
-  upToDate: z.object({ sha: z.string(), at: z.number() }).optional(),
+  /** The last failure, so the same commit is not retried more than once an hour. A new commit resets it. */
+  failed: z.object({ sha: z.string(), step: z.string(), at: z.number() }).optional(),
+  /** The last line written for a waiting reason, so it is repeated at most once an hour. */
+  quiet: z.object({ text: z.string(), at: z.number() }).optional(),
+  dirtySince: z.number().optional(),
+  dirtyNotified: z.boolean().optional(),
 });
 type State = z.infer<typeof StateSchema>;
+type Patch = { [K in keyof State]?: State[K] | undefined };
 const STATE_FILE = "updater-state.json";
 
-async function loadState(dataDir: string): Promise<State> {
+async function loadState(dataDir: string): Promise<{ state: State; status: "ok" | "missing" | "invalid" }> {
+  let text: string;
   try {
-    return StateSchema.parse(JSON.parse(await readFile(path.join(dataDir, STATE_FILE), "utf8")));
+    text = await readFile(path.join(dataDir, STATE_FILE), "utf8");
+  } catch (error) {
+    return { state: {}, status: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "invalid" };
+  }
+  try {
+    return { state: StateSchema.parse(JSON.parse(text)), status: "ok" };
   } catch {
-    return {};
+    return { state: {}, status: "invalid" };
   }
 }
-const saveState = (dataDir: string, state: State) => mkdir(dataDir, { recursive: true }).then(() => writeFile(path.join(dataDir, STATE_FILE), JSON.stringify(state)));
+/** Written to a temp file in the same folder and renamed, so a crash never leaves half a file. */
+async function saveState(dataDir: string, state: State): Promise<void> {
+  await mkdir(dataDir, { recursive: true });
+  const file = path.join(dataDir, STATE_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(state));
+  await rename(tmp, file);
+}
 
-/** Runs `fn` only when no other run is alive: data/updater.lock holds the pid, and a dead pid's lock is stale. */
-export async function withLock<T>(dataDir: string, pid: number, isAlive: (pid: number) => boolean, fn: () => Promise<T>): Promise<T> {
+export class LockedError extends Error {}
+export interface LockProbe {
+  isAlive: (pid: number) => boolean;
+  exec: Exec;
+}
+
+/** A lock is stale when its pid is gone, is not an updater run any more, or the file is more than two hours old. */
+async function lockIsStale(file: string, pid: number, probe: LockProbe): Promise<boolean> {
+  const info = await stat(file).catch(() => undefined);
+  if (!info) return true;
+  if (Date.now() - info.mtimeMs > LOCK_STALE_MS) return true;
+  const holder = Number.parseInt(await readFile(file, "utf8").catch(() => ""), 10);
+  // Empty or not a number: another start is writing it right now.
+  if (!Number.isInteger(holder)) return false;
+  if (holder === pid || !probe.isAlive(holder)) return true;
+  const command = await probe.exec("ps", ["-o", "command=", "-p", String(holder)], { timeoutMs: QUICK_TIMEOUT_MS }).catch(() => "");
+  return !/updater/.test(command);
+}
+
+/** Runs `fn` only when no other run holds data/updater.lock. The lock is created exclusively, so two starts cannot both win. */
+export async function withLock<T>(dataDir: string, pid: number, probe: LockProbe, fn: () => Promise<T>): Promise<T> {
   const file = path.join(dataDir, "updater.lock");
   await mkdir(dataDir, { recursive: true });
-  const holder = Number.parseInt(await readFile(file, "utf8").catch(() => ""), 10);
-  if (Number.isInteger(holder) && holder !== pid && isAlive(holder)) throw new Error(`the updater is already running (pid ${holder})`);
-  await writeFile(file, String(pid));
+  const take = () =>
+    writeFile(file, String(pid), { flag: "wx" }).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "EEXIST") return false;
+        throw error;
+      },
+    );
+  if (!(await take())) {
+    if (!(await lockIsStale(file, pid, probe))) throw new LockedError("the updater is already running");
+    await rm(file, { force: true });
+    if (!(await take())) throw new LockedError("the updater is already running");
+  }
   try {
     return await fn();
   } finally {
     await rm(file, { force: true });
+  }
+}
+
+/** One run, alone: a second start logs one line and ends quietly; a dry run only reads, so it takes no lock. */
+export async function updateLocked(o: UpdateOptions, lock: { pid: number; isAlive: (pid: number) => boolean; exec?: Exec }): Promise<UpdateResult> {
+  if (o.dryRun) return update(o);
+  try {
+    return await withLock(o.dataDir, lock.pid, { isAlive: lock.isAlive, exec: lock.exec ?? o.exec }, () => update(o));
+  } catch (error) {
+    if (!(error instanceof LockedError)) throw error;
+    o.log(`${error.message}; nothing to do this time`);
+    return { updated: false, problems: [], skipped: error.message };
   }
 }
 
@@ -110,11 +174,9 @@ export interface UpdateOptions {
   log: (line: string) => void;
   /** Where updater-state.json lives (the brain's data folder). */
   dataDir: string;
-  /** The clock, for the hourly "up to date" line. */
+  /** The clock, for the hourly lines and the back-off. */
   now?: () => number;
   dryRun?: boolean;
-  /** For the notification; off in tests. */
-  notify?: (title: string, text: string) => Promise<void>;
 }
 
 export interface UpdateResult {
@@ -123,38 +185,71 @@ export interface UpdateResult {
   to?: string;
   problems: string[];
   skipped?: string;
-  /** A failure that has not been notified for this commit and step yet. */
+  /** Show `notification` once: a failure not yet notified for this commit and step, a long skip, a changed updater plist. */
   notify?: boolean;
+  notification?: { title: string; text: string };
 }
 
 export async function update(o: UpdateOptions): Promise<UpdateResult> {
   const git = (...args: string[]) => o.exec("git", ["-C", o.repo, ...args], { timeoutMs: QUICK_TIMEOUT_MS }).then((s) => s.trim());
   const isAncestor = (a: string, b: string) => o.exec("git", ["-C", o.repo, "merge-base", "--is-ancestor", a, b], { timeoutMs: QUICK_TIMEOUT_MS }).then(() => true, () => false);
   const now = (o.now ?? Date.now)();
+  const loaded = await loadState(o.dataDir);
+  let state = loaded.state;
+  const save = async (patch: Patch) => {
+    state = { ...state, ...patch } as State;
+    if (!o.dryRun) await saveState(o.dataDir, state);
+  };
+  /** A line that is repeated while nothing changes is written at most once an hour. */
+  const say = async (text: string) => {
+    if (!o.dryRun && state.quiet?.text === text && now - state.quiet.at < HOUR_MS) return;
+    o.log(text);
+    await save({ quiet: { text, at: now } });
+  };
+  const skip = async (reason: string): Promise<UpdateResult> => {
+    await say(`skipped: ${reason}`);
+    return { updated: false, problems: [], skipped: reason };
+  };
+
   const branch = await git("rev-parse", "--abbrev-ref", "HEAD");
-  if (branch !== "main") return { updated: false, problems: [], skipped: `the checkout is on ${branch}, not main` };
+  if (branch !== "main") return skip(`the checkout is on ${branch}, not main`);
   // Untracked files are fine (data/, .env.local are ignored anyway); changes to tracked files are not.
   if ((await git("status", "--porcelain", "--untracked-files=no")) !== "") {
-    return { updated: false, problems: [], skipped: "the checkout has local changes, so nothing was pulled" };
+    const since = state.dirtySince ?? now;
+    if (state.dirtySince === undefined) await save({ dirtySince: since });
+    const result = await skip("the checkout has local changes, so nothing was pulled");
+    if (now - since > DAY_MS && !state.dirtyNotified) {
+      await save({ dirtyNotified: true });
+      const text = "The updater has been skipping for a day: local changes in the checkout.";
+      return { ...result, notify: true, notification: { title: "Assistant is not updating", text } };
+    }
+    return result;
   }
-  await git("fetch", "--quiet", "origin", "main");
+  if (state.dirtySince !== undefined) await save({ dirtySince: undefined, dirtyNotified: undefined });
+  try {
+    await git("fetch", "--quiet", "origin", "main");
+  } catch (error) {
+    return skip(`could not fetch main: ${(error as Error).message.trim().split("\n")[0]}`);
+  }
   const from = await git("rev-parse", "HEAD");
   const to = await git("rev-parse", "origin/main");
-  if (from !== to && !(await isAncestor(from, to))) {
-    return { updated: false, problems: [], skipped: "main here has commits that are not on GitHub, so nothing was pulled" };
+  if (from !== to && !(await isAncestor(from, to))) return skip("main here has commits that are not on GitHub, so nothing was pulled");
+
+  if (loaded.status !== "ok" && !o.dryRun) {
+    // Whatever is checked out is taken as fully applied: there is no way to know better.
+    o.log(loaded.status === "missing" ? `first run: treating ${from.slice(0, 7)} as already installed` : `the state file was unreadable, so a retry that was pending is lost: treating ${from.slice(0, 7)} as already installed`);
+    await save({});
   }
-  const state = await loadState(o.dataDir);
-  // What the steps are planned from: the last fully applied commit, else the commit before this fast-forward.
+  // What the steps are planned from: the last fully applied commit when HEAD has it, else the commit checked out now.
   const applied = state.applied && (await isAncestor(state.applied, to)) ? state.applied : undefined;
-  const since = applied ?? from;
-  if (since === to) {
-    const quiet = state.upToDate?.sha === to && now - state.upToDate.at < UP_TO_DATE_EVERY_MS;
-    if (o.dryRun) o.log(`up to date at ${to.slice(0, 7)}`);
-    else if (!quiet) {
-      o.log(`up to date at ${to.slice(0, 7)}`);
-      await saveState(o.dataDir, { ...state, applied: to, upToDate: { sha: to, at: now } });
-    } else if (state.applied !== to) await saveState(o.dataDir, { ...state, applied: to });
+  const since = applied && (await isAncestor(applied, from)) ? applied : from;
+  if (since === to && from === to) {
+    await say(`up to date at ${to.slice(0, 7)}`);
+    if (!o.dryRun && state.applied !== to) await save({ applied: to });
     return { updated: false, problems: [] };
+  }
+  if (!o.dryRun && state.failed?.sha === to && now - state.failed.at < HOUR_MS) {
+    return skip(`the retry of "${state.failed.step}" at ${to.slice(0, 7)} waits until an hour after it failed`);
   }
   const changed = (await git("diff", "--name-only", since, to)).split("\n").filter(Boolean);
   const plan = planFor(changed);
@@ -179,9 +274,33 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
     }
   };
 
+  /** build.sh deletes the old app before it makes the new one, so keep a copy (ditto keeps the signature) and put it back on failure. */
+  const rebuild = async (dir: string) => {
+    if (problems.length) return;
+    const appName = HELPER_APPS[dir];
+    const app = appName ? path.join(o.repo, dir, ".build", appName) : undefined;
+    const backupRoot = path.join(o.dataDir, "updater-backup");
+    const copy = appName ? path.join(backupRoot, path.basename(dir), appName) : undefined;
+    let kept = false;
+    try {
+      if (app && copy) {
+        await mkdir(path.dirname(copy), { recursive: true });
+        kept = await o.exec("ditto", [app, copy], { timeoutMs: QUICK_TIMEOUT_MS }).then(() => true, () => false);
+      }
+      const ok = await step(`rebuild ${dir}`, "/bin/sh", [path.join(o.repo, dir, "build.sh")], path.join(o.repo, dir), 900_000);
+      if (!ok && kept && app && copy) {
+        await rm(app, { recursive: true, force: true });
+        if (await o.exec("ditto", [copy, app], { timeoutMs: QUICK_TIMEOUT_MS }).then(() => true, () => false)) o.log(`restored the old ${appName} after the failed build`);
+        else o.log(`FAIL could not restore the old ${appName}; its copy is in ${copy}`);
+      }
+    } finally {
+      await rm(backupRoot, { recursive: true, force: true });
+    }
+  };
+
   if (from !== to) await step("pull", "git", ["-C", o.repo, "merge", "--ff-only", "--quiet", to]);
   if (plan.install) await step("pnpm install", o.pnpm, ["install", "--frozen-lockfile"]);
-  for (const dir of plan.rebuild) await step(`rebuild ${dir}`, "/bin/sh", [path.join(o.repo, dir, "build.sh")], path.join(o.repo, dir), 900_000);
+  for (const dir of plan.rebuild) await rebuild(dir);
   if (plan.restartBrain) await step("restart the brain", "launchctl", ["kickstart", "-k", `gui/${o.uid}/${BRAIN_LABEL}`]);
   if (plan.restartLive) for (const label of LIVE_LABELS) await step(`restart ${label}`, "launchctl", ["kickstart", "-k", `gui/${o.uid}/${label}`]);
   if (plan.reopenPushToTalk && problems.length === 0) {
@@ -199,14 +318,17 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
   if (problems.length) {
     const key = `${to} ${failedStep}`;
     const first = state.notified !== key;
-    // Remember where the retry starts from: the fast-forward may already have moved HEAD, so "before it" is lost otherwise.
-    await saveState(o.dataDir, { ...state, applied: since, notified: key });
-    return { updated: false, from, to, problems, ...(first ? { notify: true } : {}) };
+    // Remember where the retry starts from (the fast-forward may already have moved HEAD) and when to try again.
+    await save({ applied: since, notified: key, failed: { sha: to, step: failedStep, at: now } });
+    const text = `${problems.length} step(s) failed. See data/updater.log.`;
+    return { updated: false, from, to, problems, ...(first ? { notify: true, notification: { title: "Assistant update had a problem", text } } : {}) };
   }
   // Every step passed: this commit counts as applied.
-  const { notified: _done, ...rest } = state;
-  await saveState(o.dataDir, { ...rest, applied: to });
-  if (changed.includes(UPDATER_PLIST)) o.log("the updater's own agent changed: run pnpm run autostart (it is not reloaded while it runs)");
+  await save({ applied: to, notified: undefined, failed: undefined });
+  if (changed.includes(UPDATER_PLIST)) {
+    o.log("the updater's own agent changed: run pnpm run autostart (it is not reloaded while it runs)");
+    return { updated: true, from, to, problems, notify: true, notification: { title: "Assistant updated", text: "The updater's own agent changed: run pnpm run autostart to load it." } };
+  }
   return { updated: true, from, to, problems };
 }
 
@@ -241,10 +363,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
   };
   try {
-    const result = await withLock(dataDir, process.pid, isAlive, () => update({ repo: REPO_ROOT, uid: process.getuid?.() ?? 501, pnpm, exec: realExec, log, dryRun, dataDir }));
-    if (result.skipped && result.skipped !== "dry run") log(`skipped: ${result.skipped}`);
-    if (result.updated && result.problems.length === 0) await notify("Assistant updated", "The latest version is running.");
-    else if (result.notify) await notify("Assistant update had a problem", `${result.problems.length} step(s) failed. See data/updater.log.`);
+    const result = await updateLocked({ repo: REPO_ROOT, uid: process.getuid?.() ?? 501, pnpm, exec: realExec, log, dryRun, dataDir }, { pid: process.pid, isAlive });
+    if (result.notify && result.notification) await notify(result.notification.title, result.notification.text);
+    else if (result.updated && result.problems.length === 0) await notify("Assistant updated", "The latest version is running.");
     if (result.problems.length) process.exitCode = 1;
   } catch (error) {
     log(`FAIL ${(error as Error).message}`);

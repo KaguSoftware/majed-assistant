@@ -1,18 +1,19 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { DEFAULT_TIMEOUT_MS, execTimeout, planFor, update, withLock, type Exec } from "./updater.js";
+import { DEFAULT_TIMEOUT_MS, execTimeout, planFor, update, updateLocked, withLock, type Exec } from "./updater.js";
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 /** A fake shell: git answers from `state`, every other command is recorded and succeeds unless listed in `fail`. */
-function fakeShell(state: { branch?: string; dirty?: string; head: string; remote: string; changed: string[]; ancestor?: boolean }, fail: string[] = []) {
+function fakeShell(state: { branch?: string; dirty?: string; head: string; remote: string; changed: string[]; ancestor?: boolean; isAncestor?: (a: string, b: string) => boolean }, fail: string[] = []) {
   const calls: string[] = [];
   const exec: Exec = async (cmd, args) => {
     const line = [cmd, ...args].join(" ");
     calls.push(line);
+    if (fail.some((f) => line.includes(f))) throw new Error(`${line} failed`);
     if (cmd === "git") {
       const sub = args.slice(2);
       if (sub[0] === "rev-parse" && sub[1] === "--abbrev-ref") return `${state.branch ?? "main"}\n`;
@@ -21,11 +22,11 @@ function fakeShell(state: { branch?: string; dirty?: string; head: string; remot
       if (sub[0] === "rev-parse" && sub[1] === "HEAD") return `${state.head}\n`;
       if (sub[0] === "rev-parse" && sub[1] === "origin/main") return `${state.remote}\n`;
       if (sub[0] === "merge-base") {
-        if (state.ancestor === false) throw new Error("not an ancestor");
+        if (state.ancestor === false || (state.isAncestor && !state.isAncestor(sub[2]!, sub[3]!))) throw new Error("not an ancestor");
         return "";
       }
       if (sub[0] === "diff") return state.changed.join("\n");
-      if (sub[0] === "merge" && !fail.some((f) => line.includes(f))) state.head = state.remote;
+      if (sub[0] === "merge") state.head = state.remote;
     }
     if (fail.some((f) => line.includes(f))) throw new Error(`${line} failed`);
     return "";
@@ -194,10 +195,12 @@ describe("updater: a failed step is retried and never restarts anything", () => 
     const fail = ["pnpm install"];
     const { exec, calls } = fakeShell(state, fail);
     const o = base();
-    await update({ ...o, exec });
+    let t = 1_000_000;
+    await update({ ...o, exec, now: () => t });
     fail.length = 0;
     calls.length = 0;
-    const second = await update({ ...o, exec });
+    t += 3_600_001;
+    const second = await update({ ...o, exec, now: () => t });
     expect(calls).toContain("pnpm install --frozen-lockfile");
     expect(calls).toContain("launchctl kickstart -k gui/501/com.majed.assistant.brain");
     expect(second).toMatchObject({ updated: true, problems: [] });
@@ -208,11 +211,13 @@ describe("updater: a failed step is retried and never restarts anything", () => 
     const fail = ["packages/voice/helper/build.sh"];
     const { exec, calls } = fakeShell(state, fail);
     const o = base();
-    await update({ ...o, exec });
+    let t = 1_000_000;
+    await update({ ...o, exec, now: () => t });
     expect(restarts(calls)).toEqual([]);
     fail.length = 0;
     calls.length = 0;
-    await update({ ...o, exec });
+    t += 3_600_001;
+    await update({ ...o, exec, now: () => t });
     expect(calls).toContain("/bin/sh /r/packages/voice/helper/build.sh");
     expect(calls).toContain("open /r/packages/voice/helper/.build/PushToTalk.app");
   });
@@ -252,9 +257,11 @@ describe("updater: a failed step is retried and never restarts anything", () => 
     const { state } = fresh(["pnpm-lock.yaml"]);
     const { exec } = fakeShell(state, ["pnpm install"]);
     const o = base();
-    const first = await update({ ...o, exec });
-    const second = await update({ ...o, exec });
-    const third = await update({ ...o, exec });
+    let t = 1_000_000;
+    const run = async () => update({ ...o, exec, now: () => (t += 3_600_001) });
+    const first = await run();
+    const second = await run();
+    const third = await run();
     expect([first.notify, second.notify, third.notify]).toEqual([true, undefined, undefined]);
     expect(second.problems).toHaveLength(1);
   });
@@ -296,24 +303,73 @@ describe("updater: a dry run", () => {
 });
 
 describe("updater: no two runs at once", () => {
-  it("updater lock: a second run is refused while the first is alive and allowed after a dead pid", async () => {
+  const lockDir = () => {
     const dir = mkdtempSync(path.join(tmpdir(), "lock-"));
     dirs.push(dir);
+    return dir;
+  };
+  const ps = (command: string): Exec => async () => command;
+  const probe = (alive: (pid: number) => boolean, command = "node tsx src/updater.ts") => ({ isAlive: alive, exec: ps(command) });
+
+  it("updater lock: a second run is refused while the first is alive and is an updater", async () => {
+    const dir = lockDir();
     let inner: string | undefined;
-    const alive = (pid: number) => pid === 111;
-    await withLock(dir, 111, alive, async () => {
-      inner = await withLock(dir, 222, alive, async () => "ran").catch((e: Error) => e.message);
+    await withLock(dir, 111, probe(() => true), async () => {
+      inner = await withLock(dir, 222, probe(() => true), async () => "ran").catch((e: Error) => e.message);
     });
     expect(inner).toMatch(/already running/);
+  });
+
+  it("updater lock: a lock of a dead pid is stale", async () => {
+    const dir = lockDir();
     writeFileSync(path.join(dir, "updater.lock"), "999");
-    expect(await withLock(dir, 222, alive, async () => "ran")).toBe("ran");
+    expect(await withLock(dir, 222, probe(() => false), async () => "ran")).toBe("ran");
+  });
+
+  it("updater lock: a lock whose pid now runs something that is not an updater is stale", async () => {
+    const dir = lockDir();
+    writeFileSync(path.join(dir, "updater.lock"), "999");
+    expect(await withLock(dir, 222, probe(() => true, "/bin/zsh -l"), async () => "ran")).toBe("ran");
+  });
+
+  it("updater lock: a lock file older than two hours is stale even when its pid is an alive updater", async () => {
+    const dir = lockDir();
+    const file = path.join(dir, "updater.lock");
+    writeFileSync(file, "999");
+    const old = new Date(Date.now() - 3 * 3_600_000);
+    utimesSync(file, old, old);
+    expect(await withLock(dir, 222, probe(() => true), async () => "ran")).toBe("ran");
+  });
+
+  it("updater lock: two starts at the same moment, only one wins", async () => {
+    const dir = lockDir();
+    const run = (pid: number) => withLock(dir, pid, probe(() => true), async () => { await new Promise((r) => setTimeout(r, 20)); return "ran"; }).catch(() => "refused");
+    const results = await Promise.all([run(1), run(2)]);
+    expect(results.sort()).toEqual(["ran", "refused"]);
   });
 
   it("updater lock: the lock file is removed after the run, even when it throws", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "lock-"));
-    dirs.push(dir);
-    await withLock(dir, 1, () => false, async () => { throw new Error("x"); }).catch(() => "");
-    expect(await withLock(dir, 2, () => true, async () => "ran")).toBe("ran");
+    const dir = lockDir();
+    await withLock(dir, 1, probe(() => false), async () => { throw new Error("x"); }).catch(() => "");
+    expect(existsSync(path.join(dir, "updater.lock"))).toBe(false);
+  });
+
+  it("updater lock: a run locked out logs one line, is not a failure, and a dry run does not take the lock", async () => {
+    const dir = lockDir();
+    writeFileSync(path.join(dir, "updater.lock"), "999");
+    const logs: string[] = [];
+    const { state } = fresh([]);
+    state.remote = "aaa";
+    const { exec } = fakeShell(state);
+    const lock = { pid: 222, isAlive: () => true, exec: ps("node tsx src/updater.ts") };
+    const out = await updateLocked({ ...base(logs), dataDir: dir, exec }, lock);
+    expect(out).toMatchObject({ updated: false, problems: [] });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).not.toContain("FAIL");
+    const dry = await updateLocked({ ...base(logs), dataDir: dir, exec, dryRun: true }, lock);
+    expect(logs.at(-1)).toBe("up to date at aaa");
+    expect(dry.problems).toEqual([]);
+    expect(readFileSync(path.join(dir, "updater.lock"), "utf8")).toBe("999");
   });
 });
 
@@ -324,5 +380,159 @@ describe("updater: its own agent", () => {
     const { exec } = fakeShell(state);
     await update({ ...base(logs), exec });
     expect(logs.some((l) => l.includes("the updater's own agent changed: run pnpm run autostart"))).toBe(true);
+  });
+
+  it("updater: a pulled change to its own plist also notifies, once", async () => {
+    const { state } = fresh(["apps/brain/launchd/com.majed.assistant.updater.plist"]);
+    const { exec } = fakeShell(state);
+    const o = base();
+    const first = await update({ ...o, exec });
+    const second = await update({ ...o, exec });
+    expect(first.notify).toBe(true);
+    expect(first.notification?.text).toContain("pnpm run autostart");
+    expect(second.notify).toBeUndefined();
+  });
+});
+
+describe("updater: a failed helper build keeps the old app", () => {
+  const WA = "/r/helpers/whatsapp-send/.build/WhatsAppSendHelper.app";
+  const changed = ["helpers/whatsapp-send/Sources/whatsapp-send-helper/main.swift"];
+
+  it("updater: a failed helper build puts the old app back, logs it, and restarts nothing", async () => {
+    const logs: string[] = [];
+    const { state } = fresh(changed);
+    const { exec, calls } = fakeShell(state, ["helpers/whatsapp-send/build.sh"]);
+    const o = base(logs);
+    await update({ ...o, exec });
+    const backup = calls.find((c) => c.startsWith(`ditto ${WA} `))?.slice(`ditto ${WA} `.length);
+    expect(backup, "the old app is copied aside first").toContain(o.dataDir);
+    expect(calls).toContain(`ditto ${backup} ${WA}`);
+    expect(calls.findIndex((c) => c === `ditto ${backup} ${WA}`)).toBeGreaterThan(calls.findIndex((c) => c.endsWith("build.sh")));
+    expect(logs.some((l) => l.includes("restored the old WhatsAppSendHelper.app"))).toBe(true);
+    expect(restarts(calls)).toEqual([]);
+    expect(existsSync(path.join(o.dataDir, "updater-backup"))).toBe(false);
+  });
+
+  it("updater: a successful helper build deletes the copy and does not restore it", async () => {
+    const { state } = fresh(changed);
+    const { exec, calls } = fakeShell(state);
+    const o = base();
+    await update({ ...o, exec });
+    expect(calls.filter((c) => c.startsWith("ditto "))).toHaveLength(1);
+    expect(existsSync(path.join(o.dataDir, "updater-backup"))).toBe(false);
+  });
+
+  it("updater: a failing step is not retried within the hour, and is retried after it", async () => {
+    const logs: string[] = [];
+    const { state } = fresh(["pnpm-lock.yaml"]);
+    const { exec, calls } = fakeShell(state, ["pnpm install"]);
+    const o = base(logs);
+    let t = 1_000_000;
+    const run = () => update({ ...o, exec, now: () => t });
+    await run();
+    t += 300_000;
+    calls.length = 0;
+    const early = await run();
+    expect(calls.some((c) => c.startsWith("pnpm "))).toBe(false);
+    expect(early.skipped).toMatch(/retry/);
+    t += 300_000;
+    await run();
+    expect(logs.filter((l) => l.startsWith("skipped:") && /retry/.test(l))).toHaveLength(1);
+    t += 3_600_000;
+    calls.length = 0;
+    await run();
+    expect(calls).toContain("pnpm install --frozen-lockfile");
+  });
+
+  it("updater: a new commit is tried at once, even right after a failure", async () => {
+    const { state } = fresh(["pnpm-lock.yaml"]);
+    const { exec, calls } = fakeShell(state, ["pnpm install"]);
+    const o = base();
+    await update({ ...o, exec });
+    state.remote = "ccc";
+    calls.length = 0;
+    await update({ ...o, exec });
+    expect(calls).toContain("pnpm install --frozen-lockfile");
+  });
+});
+
+describe("updater: the first run and a lost state", () => {
+  it("updater: with no state file the first run says what it assumes, once", async () => {
+    const logs: string[] = [];
+    const { state } = fresh([]);
+    state.remote = "aaa";
+    const { exec } = fakeShell(state);
+    const o = base(logs);
+    await update({ ...o, exec });
+    await update({ ...o, exec });
+    expect(logs.filter((l) => l === "first run: treating aaa as already installed")).toHaveLength(1);
+  });
+
+  it("updater: a state file that cannot be read is said so, with what is assumed, once", async () => {
+    const logs: string[] = [];
+    const { state } = fresh([]);
+    state.remote = "aaa";
+    const { exec } = fakeShell(state);
+    const o = base(logs);
+    writeFileSync(path.join(o.dataDir, "updater-state.json"), "not json");
+    await update({ ...o, exec });
+    await update({ ...o, exec });
+    expect(logs.filter((l) => /state file .*unreadable.*treating aaa as already installed/.test(l))).toHaveLength(1);
+  });
+
+  it("updater: the state file is written whole through a temp file, leaving nothing else behind", async () => {
+    const { state } = fresh(["apps/brain/src/brain.ts"]);
+    const { exec } = fakeShell(state);
+    const o = base();
+    await update({ ...o, exec });
+    expect(readdirSync(o.dataDir)).toEqual(["updater-state.json"]);
+    expect(JSON.parse(readFileSync(path.join(o.dataDir, "updater-state.json"), "utf8"))).toMatchObject({ applied: "bbb" });
+  });
+
+  it("updater: when the applied commit is ahead of a checkout that was reset, it fast-forwards instead of saying up to date", async () => {
+    const logs: string[] = [];
+    const { state } = fresh(["apps/brain/src/brain.ts"]);
+    const { exec, calls } = fakeShell({ ...state, isAncestor: (a, b) => !(a === "bbb" && b === "aaa") });
+    const o = base(logs);
+    writeFileSync(path.join(o.dataDir, "updater-state.json"), JSON.stringify({ applied: "bbb" }));
+    await update({ ...o, exec });
+    expect(calls).toContain("git -C /r merge --ff-only --quiet bbb");
+    expect(calls).toContain("git -C /r diff --name-only aaa bbb");
+    expect(logs.some((l) => l.startsWith("up to date"))).toBe(false);
+  });
+});
+
+describe("updater: it does not fill the log while it waits", () => {
+  it("updater: skipping for local changes is logged once an hour, and a fetch failure the same", async () => {
+    for (const cause of ["dirty", "fetch"] as const) {
+      const logs: string[] = [];
+      const { state } = fresh(["apps/brain/src/brain.ts"]);
+      const { exec } = fakeShell(cause === "dirty" ? { ...state, dirty: " M a.ts" } : state, cause === "fetch" ? ["fetch"] : []);
+      const o = base(logs);
+      let t = 1_000_000;
+      for (let i = 0; i < 4; i++) await update({ ...o, exec, now: () => (t += 300_000) });
+      expect(logs.filter((l) => l.startsWith("skipped:")), cause).toHaveLength(1);
+      t += 3_600_000;
+      await update({ ...o, exec, now: () => t });
+      expect(logs.filter((l) => l.startsWith("skipped:")), cause).toHaveLength(2);
+    }
+  });
+
+  it("updater: a tree that stays dirty for more than a day notifies once", async () => {
+    const { state } = fresh(["apps/brain/src/brain.ts"]);
+    const { exec } = fakeShell({ ...state, dirty: " M a.ts" });
+    const o = base();
+    let t = 1_000_000;
+    const run = () => update({ ...o, exec, now: () => t });
+    const first = await run();
+    t += 23 * 3_600_000;
+    const early = await run();
+    t += 2 * 3_600_000;
+    const late = await run();
+    t += 3_600_000;
+    const after = await run();
+    expect([first.notify, early.notify, after.notify]).toEqual([undefined, undefined, undefined]);
+    expect(late.notify).toBe(true);
+    expect(late.notification?.text).toContain("skipping for a day: local changes in the checkout");
   });
 });
