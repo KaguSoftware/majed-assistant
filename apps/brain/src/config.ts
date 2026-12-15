@@ -28,6 +28,8 @@ const EnvSchema = z.object({
   SYSTEM_PROMPT_PATH: optional(z.string().min(1)),
   /** The folder that holds Majed's repos, whose names go into vocabulary.json. Default: ~/Developer/repos. */
   VOCABULARY_REPOS_DIR: optional(z.string().min(1)),
+  /** GitHub logins, comma-separated, whose open PR titles may feed vocabulary.json besides mine (bots never count). */
+  VOCABULARY_PR_AUTHORS: optional(z.string()),
 
   OLLAMA_HOST: z.url().default("http://127.0.0.1:11434"),
   /** The instruct build: no thinking, so most answers start in well under a second. */
@@ -91,6 +93,7 @@ export interface Config {
   ownerUserId: string | undefined;
   systemPromptPath: string;
   vocabularyReposDir: string;
+  vocabularyPrAuthors: string[];
   ollamaHost: string;
   qwenModel: string;
   qwenThinkingModel: string | undefined;
@@ -129,6 +132,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ownerUserId: e.ASSISTANT_OWNER_USER_ID,
     systemPromptPath: path.resolve(REPO_ROOT, e.SYSTEM_PROMPT_PATH ?? "prompts/system.md"),
     vocabularyReposDir: path.resolve(e.VOCABULARY_REPOS_DIR ?? path.join(os.homedir(), "Developer", "repos")),
+    vocabularyPrAuthors: (e.VOCABULARY_PR_AUTHORS ?? "").split(",").map((a) => a.trim()).filter((a) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(a)),
     ollamaHost: e.OLLAMA_HOST.replace(/\/+$/, ""),
     qwenModel: e.QWEN_MODEL,
     qwenThinkingModel: e.QWEN_THINKING_MODEL,

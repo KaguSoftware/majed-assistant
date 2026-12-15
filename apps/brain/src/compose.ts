@@ -72,7 +72,7 @@ export async function composeDoctor(
   const vocabulary: VocabularyInputs = {
     termsFile: path.join(path.dirname(config.systemPromptPath), "terms.json"),
     reposDir: config.vocabularyReposDir,
-    listPrTitles: ghPrTitles(),
+    listPrTitles: ghPrTitles({ extraAuthors: config.vocabularyPrAuthors }),
     listPeople: kaguosPeopleNames({ supabase: config.supabase, kaguos: host.kaguos, fetch: host.fetch }),
     now: () => new Date(),
   };

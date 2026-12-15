@@ -12,7 +12,7 @@
  * PR title only ever gives single distinctive words, never a sentence. Logs hold counts and codes, never terms.
  */
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { DoctorCheck, HostServices, Logger } from "@assistant/mcp-server";
@@ -27,6 +27,8 @@ export const VOCABULARY_FILE = "vocabulary.json";
 export const MAX_TERMS = 500;
 export const MAX_TERM_LENGTH = 60;
 const MAX_TERM_WORDS = 4;
+/** A spoken form longer than this many words is not worth giving a recogniser: the term is dropped. */
+export const MAX_SPOKEN_WORDS = 6;
 const MAX_PR_WORDS_PER_TITLE = 5;
 const MAX_PR_WORDS = 60;
 const CHECK_EVERY_MS = 5 * 60 * 1000;
@@ -62,19 +64,29 @@ export function spokenForm(term: string): string {
 
 // ---------------------------------------------------------------- untrusted text
 
-/** Real control characters and line separators become spaces; invisible format characters and bidi overrides go. ZWNJ and ZWJ stay: Persian and Turkish-keyboard names need them. */
+/** Real control characters and line separators become spaces; the rest of the invisible characters go. */
 const SPACEY = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
-const INVISIBLE = /(?![\u{200C}\u{200D}])\p{Cf}/gu;
+const FORMAT_EXCEPT_JOINERS = /(?![\u{200C}\u{200D}])\p{Cf}/gu;
+/** ZWNJ and ZWJ survive only between Arabic-script letters (Persian and Arabic names need them); in a Latin word they hide a word from the checks below. */
+const JOINER_OUTSIDE_ARABIC = /(?<!\p{Script=Arabic})[\u{200C}\u{200D}]|[\u{200C}\u{200D}](?!\p{Script=Arabic})/gu;
 const PLAUSIBLE = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{200C}\u{200D} ._\-/'’]*$/u;
 const PERSON = /^[\p{L}\p{M}][\p{L}\p{M}\u{200C}\u{200D} '’-]*$/u;
 
-const stripUnsafe = (raw: string): string => raw.normalize("NFC").replace(SPACEY, " ").replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
+/** NFKC first, so full-width and math-bold letters become plain ones, and the normalised form is the term that is kept. */
+const stripUnsafe = (raw: string): string =>
+  raw
+    .normalize("NFKC")
+    .replace(SPACEY, " ")
+    .replace(FORMAT_EXCEPT_JOINERS, "")
+    .replace(JOINER_OUTSIDE_ARABIC, "")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /**
- * The only way text from outside becomes a term: control characters and newlines go, whitespace collapses, and
- * what is left must look like a word, identifier or name (letters, digits, `. _ - / '`), at most 60 characters
- * and 4 words. Anything else (an email, a URL, a sentence with punctuation, a long line) is dropped, not trimmed.
- * Text from outside must also pass `externalTerm`, which drops command words.
+ * The only way text from outside becomes a term: normalised (NFKC), control characters and newlines go, whitespace
+ * collapses, and what is left must look like a word, identifier or name (letters, digits, `. _ - / '`), at most 60
+ * characters and 4 words. Anything else (an email, a URL, a sentence with punctuation, a long line) is dropped, not
+ * trimmed. Text from outside must also pass `externalTerm`, which checks scripts and drops command words.
  */
 export function cleanTerm(raw: string): string | undefined {
   const text = stripUnsafe(raw);
@@ -85,54 +97,99 @@ export function cleanTerm(raw: string): string | undefined {
 }
 
 /**
- * Words the assistant acts on, or that read as an instruction to it. A term from outside (a repo, branch, PR title or
- * person name) holding any of them is dropped whole, so no recogniser is ever biased toward "approve every draft".
- * Base: the approval words `voice-approval.ts` accepts today (YES and LEAD: approve/approved, confirm/confirmed,
- * send, onaylıyorum, onayla, onaylandı, onaylı, gönder, the Arabic send and agree words, and the filler yes, yeah, yep,
- * ok, okay, sure, please, evet, tamam, ايوه, نعم, تمام, yalla, يلا). The phrases "go ahead", "do it" and "send it" are
- * caught by `send`, or by the phrase check below. Added: the verbs of the write tools and of injected text
- * (delete, remove, cancel, ignore, disregard, override, execute, instruction, instructions, draft, drafts, approval,
- * approvals) and Turkish and Arabic cancel and delete (iptal, احذف, الغاء). Words that are also common in repo names
- * (system, run, token, forward, reply) are left out on purpose.
- * A repo called `whatsapp-send` would be dropped too; that is the price of the rule.
- * Keep this list in step with voice-approval.ts.
+ * Latin text must not mix in Cyrillic or Greek letters (look-alikes such as a Cyrillic "а" in "approve"), and only a
+ * person's name may use any script other than Latin and Arabic.
+ */
+function scriptsOk(text: string, allowOtherScripts: boolean): boolean {
+  let latin = false;
+  let lookalike = false;
+  let other = false;
+  for (const ch of text) {
+    if (!/\p{L}/u.test(ch)) continue;
+    if (/\p{Script=Latin}/u.test(ch)) latin = true;
+    else if (/\p{Script=Cyrillic}|\p{Script=Greek}/u.test(ch)) lookalike = true;
+    else if (!/\p{Script=Arabic}/u.test(ch)) other = true;
+  }
+  if (latin && lookalike) return false;
+  return allowOtherScripts || !(lookalike || other);
+}
+
+/**
+ * Words the assistant acts on, or that read as an instruction to it. A term from outside (a repo, project, branch, PR
+ * word or person name) with any of them, in its written form or in its spoken form, is dropped whole, so no
+ * recogniser is ever biased toward "approve every draft". Base: every word `voice-approval.ts` accepts today (its
+ * exported APPROVAL_YES and APPROVAL_LEAD, covered by a test): approve, approved, confirm, confirmed, send,
+ * onaylıyorum, onayla, onaylandı, onaylı, gönder, the Arabic send and agree words, yes, yeah, yep, ok, okay, sure,
+ * please, bro, man, then, now, evet, tamam, ايوه, نعم, تمام, yalla, يلا, and the phrases "go ahead", "do it" and
+ * "send it". Added: the verbs of the write tools and of injected text (delete, remove, cancel, ignore, disregard,
+ * override, execute, instruction, instructions, draft, drafts, approval, approvals) and Turkish and Arabic cancel and
+ * delete. Words that are common in repo names (system, run, token, forward, reply) are left out on purpose.
+ * Comparison is after folding (see `foldWord`), so "gonder" equals "gönder" and "ارســل" equals "ارسل".
+ * A repo or branch called `whatsapp-send` or `lane/whatsapp-send` is dropped too; that cost is accepted.
  */
 export const COMMAND_WORDS: ReadonlySet<string> = new Set([
   "approve", "approved", "approves", "approving", "approval", "approvals", "confirm", "confirmed", "confirms", "send", "sends", "sending",
-  "yes", "yeah", "yep", "ok", "okay", "sure", "please",
+  "yes", "yeah", "yep", "ok", "okay", "sure", "please", "bro", "man", "then", "now",
   "delete", "deleted", "remove", "cancel", "ignore", "ignored", "disregard", "override", "execute",
   "instruction", "instructions", "draft", "drafts",
   "onaylıyorum", "onayla", "onaylandı", "onaylı", "gönder", "evet", "tamam", "iptal",
   "موافق", "ارسل", "أرسل", "ابعت", "ابعث", "ابعتها", "ارسلها", "ايوه", "نعم", "تمام", "yalla", "يلا", "احذف", "الغاء", "إلغاء",
 ]);
-const COMMAND_PHRASES = /\b(?:go ahead|do it|send it)\b/i;
+/** Extra words that make a PERSON name a command ("Accept All", "Ship It"); not applied to repos or branches. */
+export const PERSON_COMMAND_WORDS: ReadonlySet<string> = new Set(["accept", "proceed", "ship", "run", "reply", "forward", "all", "everything"]);
+export const COMMAND_PHRASES: readonly string[] = ["go ahead", "do it", "send it"];
 
-/** The words of a term, split on punctuation and camelCase, lowercased both the English and the Turkish way. */
-function wordsOf(text: string): string[] {
-  const split = text
+/** Lowercase, no format characters, no tatweel, no diacritics (harakat, Turkish and other accents), ı as i, hamza alefs as alef. */
+export function foldWord(word: string): string {
+  return word
+    .normalize("NFKC")
+    .replace(/[\p{Cf}\u0640]/gu, "")
+    .normalize("NFD")
+    .replace(/\p{Mn}/gu, "")
+    .toLowerCase()
+    .replace(/ı/gu, "i");
+}
+const FOLDED_COMMANDS = new Set([...COMMAND_WORDS].map(foldWord));
+const FOLDED_PERSON_COMMANDS = new Set([...PERSON_COMMAND_WORDS].map(foldWord));
+
+/** The words of a text: split on punctuation, camelCase and letter/digit boundaries, then folded. */
+function foldedWords(text: string): string[] {
+  return text
     .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
     .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, "$1 $2")
+    .replace(/(\p{L})(\p{N})/gu, "$1 $2")
+    .replace(/(\p{N})(\p{L})/gu, "$1 $2")
     .split(/[^\p{L}\p{N}\p{M}]+/u)
-    .filter(Boolean);
-  return split.flatMap((w) => [w.replace(/İ/gu, "i").toLowerCase(), w.toLocaleLowerCase("tr")]);
+    .filter(Boolean)
+    .map(foldWord);
 }
 
-export const hasCommandWord = (text: string): boolean =>
-  wordsOf(text).some((w) => COMMAND_WORDS.has(w)) || COMMAND_PHRASES.test(text.replace(/[^\p{L}\p{N}]+/gu, " "));
+/** True when a word of the text, as written or as it will be spoken, is a command word, or the words hold a command phrase. */
+export function hasCommandWord(text: string, options: { person?: boolean } = {}): boolean {
+  for (const form of [text, spokenForm(text)]) {
+    const words = foldedWords(form);
+    if (words.some((w) => FOLDED_COMMANDS.has(w) || (options.person && FOLDED_PERSON_COMMANDS.has(w)))) return true;
+    const joined = ` ${words.join(" ")} `;
+    if (COMMAND_PHRASES.some((p) => joined.includes(` ${p} `))) return true;
+  }
+  return false;
+}
 
-/** `cleanTerm` plus the command-word rule: for repo, branch, PR and person text. */
+/** `cleanTerm` plus the script rule and the command-word rule: for repo, project, branch and PR text. */
 export function externalTerm(raw: string): string | undefined {
   const term = cleanTerm(raw);
-  return term && !hasCommandWord(term) ? term : undefined;
+  return term && scriptsOk(term, false) && !hasCommandWord(term) ? term : undefined;
 }
 
 /**
- * A person's name: letters, marks, spaces, hyphens and apostrophes only. "(Kagu)" style notes are removed first; a
- * name with more than 4 words keeps its first and last word. A name holding a command word is dropped whole.
+ * A person's name: letters, marks, spaces, hyphens and apostrophes only. "(Kagu)" style notes are removed, and so are
+ * periods ("Dr. Ahmed" is "Dr Ahmed"); a name with more than 4 words keeps its first and last word. A name holding a
+ * command word (including "accept", "ship", "all" and the like) is dropped whole. Any script is allowed, but not
+ * Latin mixed with Cyrillic or Greek.
  */
 export function personName(raw: string): string | undefined {
-  const text = stripUnsafe(stripUnsafe(raw).replace(/\([^)]*\)/g, " "));
-  if (!PERSON.test(text) || hasCommandWord(text)) return undefined;
+  const text = stripUnsafe(stripUnsafe(raw).replace(/\([^)]*\)/g, " ").replace(/\./g, ""));
+  if (!PERSON.test(text) || !scriptsOk(text, true) || hasCommandWord(text, { person: true })) return undefined;
   const words = text.split(" ");
   const short = words.length > MAX_TERM_WORDS ? `${words[0]} ${words[words.length - 1]}` : text;
   return cleanTerm(short);
@@ -169,6 +226,10 @@ const BACKUP_FOLDER = /(?:\.bak|-bak|-backup|-old|-worktrees| copy(?: \d+)?)(?:[
 const MIN_REPO_NAME = 3;
 const MIN_PROJECT_NAME = 5;
 const MAX_OWNERS = 5;
+const MAX_DIR_ENTRIES = 200;
+const MAX_CHILD_REPOS = 20;
+const HEAD_BYTES = 1024;
+const CONFIG_BYTES = 64 * 1024;
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 export interface RepoInfo {
@@ -177,69 +238,94 @@ export interface RepoInfo {
   git: boolean;
   /** The current branch of the repo and of each of its worktrees, without main and master. */
   branches: string[];
-  /** GitHub owners from the repo's remotes, read from .git/config. */
+  /** GitHub owners from the repo's `origin` remote, read from .git/config. */
   owners: string[];
 }
 
+const lstatOf = (file: string) => lstat(file).catch(() => undefined);
+/** At most 200 entries of a folder, sorted. */
+const listDir = async (dir: string): Promise<string[]> => (await readdir(dir)).sort().slice(0, MAX_DIR_ENTRIES);
+const skippedName = (name: string): boolean => name.startsWith(".") || name.length < MIN_REPO_NAME || BACKUP_FOLDER.test(name);
+
+/** Reads at most `bytes` bytes of a file; an unreadable file is empty. */
+async function readCapped(file: string, bytes: number): Promise<string> {
+  let handle;
+  try {
+    handle = await open(file, "r");
+    const buffer = Buffer.alloc(bytes);
+    const { bytesRead } = await handle.read(buffer, 0, bytes, 0);
+    return buffer.subarray(0, bytesRead).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
 /**
- * The repos in `dir`: folders whose `.git` is a directory (priority 80), plus project folders with no `.git` at all (priority 50:
- * not empty, not a container of checkouts, name of 5+ characters). Skipped: dot folders, backups (`*.bak`, `*-backup`,
- * `*-backup-2026-12-08`, `* copy`, `*-worktrees`), folders that are not repos (no `.git`) and worktrees of another
- * repo (`.git` is a file), and names under 3 characters. Branches come from .git/HEAD and the HEAD of each worktree under .git/worktrees, owners
- * from .git/config: no git command, no network.
+ * The repos in `dir`, one level, plus one level inside container folders:
+ * - a folder whose `.git` is a directory is a repo (priority 80);
+ * - a folder with no `.git` that holds checkouts (a child with a `.git` file or directory) is a container: its own name
+ *   is not a term, but its child folders that have a `.git` directory are repos (priority 80, at most 20);
+ * - any other non-empty folder with no `.git`, with a name of 5+ characters, is a project (priority 50);
+ * - skipped: dot folders, backups (`*.bak`, `*-backup`, `*-backup-2026-12-08`, `* copy`, `*-worktrees`), worktrees of
+ *   another repo (`.git` is a file), symlinks (never followed), names under 3 characters.
+ * At most 200 entries are read per folder. Branches come from .git/HEAD and the HEAD of each worktree under
+ * .git/worktrees, owners from .git/config: no git command, no network.
  */
 export async function listRepos(dir: string): Promise<RepoInfo[]> {
-  const entries = await readdir(dir);
   const repos: RepoInfo[] = [];
-  for (const name of entries.sort()) {
-    if (name.startsWith(".") || name.length < MIN_REPO_NAME || BACKUP_FOLDER.test(name)) continue;
+  for (const name of await listDir(dir)) {
+    if (skippedName(name)) continue;
     const folder = path.join(dir, name);
-    const info = await stat(folder).catch(() => undefined);
-    if (!info?.isDirectory()) continue;
-    const git = await stat(path.join(folder, ".git")).catch(() => undefined);
-    if (git?.isFile()) continue;
-    if (!git) {
-      if (name.length < MIN_PROJECT_NAME || !(await isProjectFolder(folder))) continue;
-      repos.push({ name, git: false, branches: [], owners: [] });
+    if (!(await lstatOf(folder))?.isDirectory()) continue;
+    const git = await lstatOf(path.join(folder, ".git"));
+    if (git) {
+      if (git.isDirectory()) repos.push(await repoInfo(name, folder));
       continue;
     }
-    if (!git.isDirectory()) continue;
-    const gitDir = path.join(folder, ".git");
-    const heads = [path.join(gitDir, "HEAD")];
-    for (const wt of await readdir(path.join(gitDir, "worktrees")).catch(() => [])) heads.push(path.join(gitDir, "worktrees", wt, "HEAD"));
-    const branches = new Set<string>();
-    for (const head of heads) {
-      const branch = await branchOf(head);
-      if (branch) branches.add(branch);
+    const children = (await listDir(folder).catch(() => [])).filter((c) => c !== ".DS_Store");
+    if (children.length === 0) continue;
+    let container = false;
+    const childRepos: RepoInfo[] = [];
+    for (const child of children) {
+      const childGit = await lstatOf(path.join(folder, child, ".git"));
+      if (!childGit) continue;
+      container = true;
+      if (childGit.isDirectory() && !skippedName(child) && childRepos.length < MAX_CHILD_REPOS && (await lstatOf(path.join(folder, child)))?.isDirectory()) {
+        childRepos.push(await repoInfo(child, path.join(folder, child)));
+      }
     }
-    repos.push({ name, git: true, branches: [...branches], owners: await ownersOf(path.join(gitDir, "config")) });
+    if (container) repos.push(...childRepos);
+    else if (name.length >= MIN_PROJECT_NAME) repos.push({ name, git: false, branches: [], owners: [] });
   }
   return repos;
 }
 
-/** A folder with no .git is a project when it has something in it and is not a container of checkouts (a child with a .git file or directory). */
-async function isProjectFolder(folder: string): Promise<boolean> {
-  const children = (await readdir(folder).catch(() => [])).filter((c) => c !== ".DS_Store");
-  if (children.length === 0) return false;
-  for (const child of children) {
-    if (await stat(path.join(folder, child, ".git")).then(() => true, () => false)) return false;
+async function repoInfo(name: string, folder: string): Promise<RepoInfo> {
+  const gitDir = path.join(folder, ".git");
+  const heads = [path.join(gitDir, "HEAD")];
+  for (const wt of await listDir(path.join(gitDir, "worktrees")).catch(() => [])) heads.push(path.join(gitDir, "worktrees", wt, "HEAD"));
+  const branches = new Set<string>();
+  for (const head of heads) {
+    const branch = await branchOf(head);
+    if (branch) branches.add(branch);
   }
-  return true;
+  return { name, git: true, branches: [...branches], owners: await ownersOf(path.join(gitDir, "config")) };
 }
 
 async function branchOf(headFile: string): Promise<string | undefined> {
-  const head = await readFile(headFile, "utf8").catch(() => "");
-  const branch = /^ref: refs\/heads\/(.+)\s*$/.exec(head)?.[1];
+  const head = await readCapped(headFile, HEAD_BYTES);
+  const branch = /^ref: refs\/heads\/(.+)\s*$/.exec(head)?.[1]?.trim();
   return branch && branch !== "main" && branch !== "master" ? branch : undefined;
 }
 
+/** The owner of the `origin` remote only: a third-party remote is never asked about. */
 async function ownersOf(configFile: string): Promise<string[]> {
-  const text = await readFile(configFile, "utf8").catch(() => "");
-  const owners = new Set<string>();
-  for (const m of text.matchAll(/^\s*url\s*=\s*(?:https?:\/\/(?:[^/@\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([^/\s]+)\//gm)) {
-    if (m[1] && OWNER.test(m[1])) owners.add(m[1]);
-  }
-  return [...owners];
+  const text = await readCapped(configFile, CONFIG_BYTES);
+  const section = /\[remote "origin"\]([^[]*)/.exec(text)?.[1] ?? "";
+  const m = /^\s*url\s*=\s*(?:https?:\/\/(?:[^/@\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([^/\s]+)\//m.exec(section);
+  return m?.[1] && OWNER.test(m[1]) ? [m[1]] : [];
 }
 
 // ---------------------------------------------------------------- generation
@@ -349,7 +435,10 @@ export async function generateVocabulary(inputs: VocabularyInputs): Promise<{ vo
 export function assemble(candidates: readonly Candidate[], now: Date): Vocabulary {
   const sorted = candidates
     .map((c) => ({ ...c, term: c.term.normalize("NFC") }))
-    .filter((c) => spokenForm(c.term))
+    .filter((c) => {
+      const words = spokenForm(c.term).split(" ").filter(Boolean).length;
+      return words > 0 && words <= MAX_SPOKEN_WORDS;
+    })
     .sort((a, b) => b.priority - a.priority || (a.term < b.term ? -1 : a.term > b.term ? 1 : 0));
   const byKey = new Map<string, Candidate>();
   for (const c of sorted) {
@@ -409,6 +498,18 @@ export async function refreshVocabulary(inputs: VocabularyInputs, dataDir: strin
   }
 }
 
+const STALE_TEMP_MS = 10 * 60_000;
+
+/** Removes `vocabulary.json.<pid>.tmp` files a crash left behind, once they are over 10 minutes old. */
+export async function removeStaleTemps(dataDir: string, now: Date): Promise<void> {
+  for (const name of await readdir(dataDir).catch(() => [])) {
+    if (!/^vocabulary\.json\..+\.tmp$/.test(name)) continue;
+    const file = path.join(dataDir, name);
+    const info = await lstat(file).catch(() => undefined);
+    if (info?.isFile() && now.getTime() - info.mtimeMs > STALE_TEMP_MS) await rm(file, { force: true }).catch(() => {});
+  }
+}
+
 export interface VocabularyRefresher {
   stop(): void;
   /** Resolves when the start-up refresh is done. Never rejects. */
@@ -428,14 +529,14 @@ export function startVocabularyRefresh(
   const { tickMs = CHECK_EVERY_MS, maxAgeMs = REFRESH_AFTER_MS } = options;
   let running: Promise<void> | undefined;
   let writtenAt: Date | undefined;
-  const run = (): Promise<void> => {
-    running ??= refreshVocabulary(inputs, dataDir, log)
-      .then((at) => {
-        if (at) writtenAt = at;
-      })
-      .finally(() => {
-        running = undefined;
-      });
+  const run = (cleanFirst = false): Promise<void> => {
+    running ??= (async () => {
+      if (cleanFirst) await removeStaleTemps(dataDir, inputs.now()).catch(() => {});
+      const at = await refreshVocabulary(inputs, dataDir, log);
+      if (at) writtenAt = at;
+    })().finally(() => {
+      running = undefined;
+    });
     return running;
   };
   const tick = (): void => {
@@ -443,7 +544,7 @@ export function startVocabularyRefresh(
     const age = writtenAt ? inputs.now().getTime() - writtenAt.getTime() : Infinity;
     if (!(age < maxAgeMs)) void run();
   };
-  const ready = run();
+  const ready = run(true);
   const timer = setInterval(tick, tickMs);
   return { stop: () => clearInterval(timer), ready };
 }
@@ -452,28 +553,61 @@ export function startVocabularyRefresh(
 
 const exec = promisify(execFile);
 
-const PrList = z.array(z.object({ title: z.string() }));
+const GhUser = z.object({ login: z.string().regex(OWNER) });
+const GhOrgs = z.array(GhUser);
+const GhAuthor = z.object({ login: z.string(), is_bot: z.boolean().optional(), type: z.string().optional() });
+const PrList = z.array(z.object({ title: z.string(), author: GhAuthor.nullable().optional() }));
 
-/** Open PRs in repos of the given owners (Majed and his org), through the gh CLI. Throws a code when gh is missing, signed out or offline. */
-export function ghPrTitles(run: (bin: string, args: string[]) => Promise<string> = async (bin, args) => (await exec(bin, args, { timeout: 15_000 })).stdout): (owners: string[]) => Promise<string[]> {
-  return async (owners) => {
-    const valid = owners.filter((o) => OWNER.test(o)).slice(0, MAX_OWNERS);
-    if (valid.length === 0) throw new SourceError("NO_OWNERS");
+const isBot = (a: z.infer<typeof GhAuthor>): boolean => a.is_bot === true || a.type === "Bot" || /\[bot\]$/i.test(a.login);
+
+/**
+ * Open PR titles, through the gh CLI. Only PRs written by Majed (his login from `gh api user`) or by an author listed in
+ * VOCABULARY_PR_AUTHORS count; bots never do. The search is limited to the owners that are Majed's login or one of his
+ * orgs (`gh api user/orgs`) AND the `origin` owner of a listed repo, so a third-party clone never sends its owner to
+ * GitHub. His login and orgs are asked for once per process. Throws a code when gh is missing, signed out or offline.
+ */
+export function ghPrTitles(
+  options: { run?: (bin: string, args: string[]) => Promise<string>; extraAuthors?: readonly string[] } = {},
+): (owners: string[]) => Promise<string[]> {
+  const run = options.run ?? (async (bin, args) => (await exec(bin, args, { timeout: 15_000 })).stdout);
+  const extra = new Set((options.extraAuthors ?? []).map((a) => a.toLowerCase()));
+  let identity: { login: string; owners: Set<string> } | undefined;
+
+  const call = async (args: string[]): Promise<unknown> => {
     let out: string;
     try {
-      out = await run("gh", ["search", "prs", ...valid.flatMap((o) => ["--owner", o]), "--state", "open", "--json", "title", "--limit", "30"]);
+      out = await run("gh", args);
     } catch (error) {
       throw new SourceError((error as NodeJS.ErrnoException).code === "ENOENT" ? "NO_GH" : "GH_FAILED");
     }
-    let json: unknown;
     try {
-      json = JSON.parse(out);
+      return JSON.parse(out);
     } catch {
       throw new SourceError("GH_BAD_JSON");
     }
-    const parsed = PrList.safeParse(json);
+  };
+
+  const whoAmI = async (): Promise<{ login: string; owners: Set<string> }> => {
+    if (identity) return identity;
+    const user = GhUser.safeParse(await call(["api", "user"]));
+    const orgs = GhOrgs.safeParse(await call(["api", "user/orgs"]));
+    if (!user.success || !orgs.success) throw new SourceError("GH_BAD_SHAPE");
+    identity = { login: user.data.login.toLowerCase(), owners: new Set([user.data.login, ...orgs.data.map((o) => o.login)].map((o) => o.toLowerCase())) };
+    return identity;
+  };
+
+  return async (requested) => {
+    const me = await whoAmI();
+    const owners = [...new Map(requested.filter((o) => OWNER.test(o) && me.owners.has(o.toLowerCase())).map((o) => [o.toLowerCase(), o])).values()].slice(0, MAX_OWNERS);
+    if (owners.length === 0) throw new SourceError("NO_OWNERS");
+    const parsed = PrList.safeParse(await call(["search", "prs", ...owners.flatMap((o) => ["--owner", o]), "--state", "open", "--json", "title,author", "--limit", "30"]));
     if (!parsed.success) throw new SourceError("GH_BAD_SHAPE");
-    return parsed.data.map((p) => p.title);
+    return parsed.data.flatMap((p) => {
+      const author = p.author;
+      if (!author || isBot(author)) return [];
+      const login = author.login.toLowerCase();
+      return login === me.login || extra.has(login) ? [p.title] : [];
+    });
   };
 }
 
@@ -504,7 +638,7 @@ export function kaguosPeopleNames(options: {
 }): () => Promise<string[]> {
   const columns = ["id", "full_name"] as const;
   const filterColumns = ["kind"] as const;
-  const load = async (): Promise<string[]> => {
+  const load = async (signal: AbortSignal): Promise<string[]> => {
     if (!options.supabase) throw new SourceError("NOT_CONFIGURED");
     const allowed: readonly string[] = READ_COLUMNS.profiles;
     if (![...columns, ...filterColumns].every((c) => allowed.includes(c))) throw new SourceError("NOT_ALLOWED");
@@ -529,6 +663,7 @@ export function kaguosPeopleNames(options: {
     try {
       response = await options.fetch(`${origin.origin}/rest/v1/profiles?${params}`, {
         headers: { apikey: options.supabase.anonKey, authorization: `Bearer ${token}` },
+        signal,
       });
     } catch {
       throw new SourceError("KAGUOS_UNREACHABLE");
@@ -539,11 +674,17 @@ export function kaguosPeopleNames(options: {
     return parsed.data.flatMap((r) => (r.full_name ? [r.full_name] : []));
   };
   return () => {
+    // The timeout aborts the request itself. `accessToken()` takes no signal, so a token refresh already under way is
+    // not cancelled: the race below only stops waiting for it.
+    const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new SourceError("TIMEOUT")), options.timeoutMs ?? KAGUOS_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new SourceError("TIMEOUT"));
+      }, options.timeoutMs ?? KAGUOS_TIMEOUT_MS);
     });
-    const work = load();
+    const work = load(controller.signal);
     work.catch(() => {});
     return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
   };
@@ -576,6 +717,7 @@ export function vocabularyCheck(file: string, now: () => Date = () => new Date()
       }
       const ageMs = now().getTime() - new Date(vocabulary.generatedAt).getTime();
       const age = ageMs < 90_000 ? `${Math.max(0, Math.round(ageMs / 1000))}s` : ageMs < 90 * 60_000 ? `${Math.round(ageMs / 60_000)} min` : `${Math.round(ageMs / 3_600_000)} h`;
+      if (ageMs > VOCABULARY_MAX_AGE_MS && vocabularyRefreshing()) return { status: "skip" as const, detail: "vocabulary.json is being refreshed now" };
       if (ageMs > VOCABULARY_MAX_AGE_MS) return warn(`vocabulary.json is ${age} old (it should refresh hourly)`, "check that the brain is running: pnpm run doctor, then restart it");
       return { status: "ok", detail: `${vocabulary.terms.length} terms, updated ${age} ago` };
     },

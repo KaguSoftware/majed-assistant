@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { readVocabulary, VocabularySchema } from "@assistant/voice";
@@ -16,6 +16,7 @@ import {
   prTitleWords,
   startVocabularyRefresh,
   refreshVocabulary,
+  removeStaleTemps,
   vocabularyRefreshing,
   spokenForm,
   vocabularyCheck,
@@ -60,6 +61,15 @@ beforeAll(async () => {
   await mkdir(path.join(reposDir, "worktree-container", "inner"), { recursive: true });
   await writeFile(path.join(reposDir, "worktree-container", "inner", ".git"), "gitdir: /x\n");
   await makeRepo("ab");
+  await mkdir(path.join(reposDir, "construction", "ConstructionOS", ".git"), { recursive: true });
+  await mkdir(path.join(reposDir, "construction", "notes-folder"), { recursive: true });
+  await mkdir(path.join(reposDir, "construction", "wt-child"), { recursive: true });
+  await writeFile(path.join(reposDir, "construction", "wt-child", ".git"), "gitdir: /x\n");
+  await mkdir(path.join(reposDir, "edu", "eduways-academy", ".git"), { recursive: true });
+  await mkdir(path.join(root, "outside", ".git"), { recursive: true });
+  await symlink(path.join(root, "outside"), path.join(reposDir, "linked-repo"));
+  await mkdir(path.join(reposDir, "LongHeadRepo", ".git"), { recursive: true });
+  await writeFile(path.join(reposDir, "LongHeadRepo", ".git", "HEAD"), `ref: refs/heads/${"a".repeat(50)}${" ".repeat(5000)}b\n`);
   await makeRepo("site-backup-2026-12-08");
   await makeRepo("old-site.bak");
   await makeRepo("site-backup");
@@ -152,7 +162,7 @@ describe("vocabulary repos", () => {
   });
   it("vocabulary: dot folders, backups, empty folders, checkout containers, short names and plain files are not listed", async () => {
     const names = (await listRepos(reposDir)).map((r) => r.name);
-    expect(names.sort()).toEqual(["ProjectNoGit", "TouchPadel", "kagu-os", "mufasaSystem"].sort());
+    expect(names.sort()).toEqual(["ConstructionOS", "LongHeadRepo", "ProjectNoGit", "TouchPadel", "eduways-academy", "inner", "kagu-os", "mufasaSystem"].sort());
   });
   it("vocabulary: a non-empty folder with no .git is a project at priority 50, a git repo is at 80", async () => {
     const { vocabulary } = await generateVocabulary(inputs());
@@ -162,7 +172,29 @@ describe("vocabulary repos", () => {
   it("vocabulary: re, baby, an empty folder and a checkout container are not terms", async () => {
     const { vocabulary } = await generateVocabulary(inputs());
     const terms = vocabulary.terms.map((t) => t.term);
-    for (const bad of ["re", "baby", "plain-folder", "checkout-container", "worktree-container"]) expect(terms, bad).not.toContain(bad);
+    for (const bad of ["re", "baby", "plain-folder", "checkout-container", "worktree-container", "construction", "edu", "wt-child", "notes-folder", "linked-repo"]) expect(terms, bad).not.toContain(bad);
+  });
+  it("vocabulary: repos one level inside a container folder are listed at priority 80 and the container's name is not", async () => {
+    const { vocabulary } = await generateVocabulary(inputs());
+    expect(vocabulary.terms.find((t) => t.term === "ConstructionOS")).toMatchObject({ source: "repo", priority: 80 });
+    expect(vocabulary.terms.find((t) => t.term === "eduways-academy")).toMatchObject({ priority: 80 });
+  });
+  it("vocabulary: at most 20 repos are taken from one container", async () => {
+    const dir = path.join(root, "big-container");
+    for (let i = 0; i < 30; i++) await mkdir(path.join(dir, "box", `repo-${String(i).padStart(2, "0")}`, ".git"), { recursive: true });
+    expect(await listRepos(dir)).toHaveLength(20);
+  });
+  it("vocabulary: at most 200 entries are read in a folder", async () => {
+    const dir = path.join(root, "many");
+    for (let i = 0; i < 230; i++) await mkdir(path.join(dir, `repo-${String(i).padStart(3, "0")}`, ".git"), { recursive: true });
+    expect(await listRepos(dir)).toHaveLength(200);
+  });
+  it("vocabulary: a symlinked folder is not followed, even to a repo", async () => {
+    expect((await listRepos(reposDir)).map((r) => r.name)).not.toContain("linked-repo");
+  });
+  it("vocabulary: a HEAD file is read only up to 1 KB", async () => {
+    const repo = (await listRepos(reposDir)).find((r) => r.name === "LongHeadRepo");
+    expect(repo?.branches).toEqual(["a".repeat(50)]);
   });
   it("vocabulary: a git repo and a non-git folder with the same spoken form dedupe to the priority-80 entry", () => {
     const v = assemble(
@@ -270,7 +302,7 @@ describe("vocabulary generator", () => {
     expect(vocabulary.terms.some((t) => t.source === "person")).toBe(false);
     expect(vocabulary.terms.length).toBeGreaterThan(0);
   });
-  it("vocabulary generator: a missing repos folder skips repos and branches with a code", async () => {
+  it("vocabulary generator: a missing repos folder skips repos with its code and leaves no branches", async () => {
     const { sources } = await generateVocabulary(inputs({ reposDir: path.join(root, "nope") }));
     expect(sources.repos).toMatchObject({ status: "skipped", code: "ENOENT" });
     expect(sources.branches).toEqual({ status: "ok", count: 0 });
@@ -307,22 +339,29 @@ describe("vocabulary file", () => {
 });
 
 describe("vocabulary sources", () => {
-  it("vocabulary gh: parses open PR titles from gh's json", async () => {
-    const titles = await ghPrTitles(async () => JSON.stringify([{ title: "one" }, { title: "two" }]))(["a"]);
-    expect(titles).toEqual(["one", "two"]);
+  const ghFake = (over: { prs?: unknown; orgs?: string[]; calls?: string[][] } = {}) =>
+    async (_bin: string, args: string[]): Promise<string> => {
+      over.calls?.push(args);
+      if (args[1] === "user") return JSON.stringify({ login: "a" });
+      if (args[1] === "user/orgs") return JSON.stringify((over.orgs ?? []).map((login) => ({ login })));
+      return JSON.stringify(over.prs ?? []);
+    };
+  it("vocabulary gh: parses open PR titles of my own from gh's json", async () => {
+    const prs = [{ title: "one", author: { login: "a" } }, { title: "two", author: { login: "A" } }];
+    expect(await ghPrTitles({ run: ghFake({ prs }) })(["a"])).toEqual(["one", "two"]);
   });
   it("vocabulary gh: json in the wrong shape is rejected", async () => {
-    await expect(ghPrTitles(async () => JSON.stringify({ nope: 1 }))(["a"])).rejects.toThrow("GH_BAD_SHAPE");
+    await expect(ghPrTitles({ run: ghFake({ prs: { nope: 1 } }) })(["a"])).rejects.toThrow("GH_BAD_SHAPE");
   });
-  it("vocabulary gh: one --owner per distinct owner, capped at 5, as argv with no shell", async () => {
-    let args: string[] = [];
-    await ghPrTitles(async (_bin, a) => ((args = a), "[]"))(["a", "b", "c", "d", "e", "f", "bad owner;rm"]);
-    expect(args.filter((x) => x === "--owner")).toHaveLength(5);
-    expect(args).toEqual(["search", "prs", "--owner", "a", "--owner", "b", "--owner", "c", "--owner", "d", "--owner", "e", "--state", "open", "--json", "title", "--limit", "30"]);
+  it("vocabulary gh: one --owner per distinct allowed owner, capped at 5, as argv with no shell", async () => {
+    const calls: string[][] = [];
+    await ghPrTitles({ run: ghFake({ calls, orgs: ["b", "c", "d", "e", "f", "g"] }) })(["a", "b", "c", "d", "e", "f", "g", "bad owner;rm"]);
+    const search = calls.find((c) => c[0] === "search")!;
+    expect(search).toEqual(["search", "prs", "--owner", "a", "--owner", "b", "--owner", "c", "--owner", "d", "--owner", "e", "--state", "open", "--json", "title,author", "--limit", "30"]);
   });
   it("vocabulary gh: a missing gh binary is reported as NO_GH", async () => {
     const run = async () => Promise.reject(Object.assign(new Error("x"), { code: "ENOENT" }));
-    await expect(ghPrTitles(run)(["a"])).rejects.toThrow("NO_GH");
+    await expect(ghPrTitles({ run })(["a"])).rejects.toThrow("NO_GH");
   });
   const jwt = (role: string) => `h.${Buffer.from(JSON.stringify({ role, sub: "11111111-1111-4111-8111-111111111111" })).toString("base64url")}.s`;
   const supabase = { url: "https://x.supabase.co", anonKey: jwt("anon") };
@@ -367,6 +406,16 @@ describe("vocabulary sources", () => {
   it("vocabulary kagu os: being signed out is reported as NOT_SIGNED_IN", async () => {
     const kaguos = { accessToken: async () => Promise.reject(new NotSignedInError("sign in")) };
     await expect(kaguosPeopleNames({ supabase, kaguos, fetch: okFetch() })()).rejects.toThrow("NOT_SIGNED_IN");
+  });
+  it("vocabulary kagu os: the timeout aborts the request itself", async () => {
+    let seen: AbortSignal | undefined;
+    const hanging = ((_url: string, init: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        seen = init.signal as AbortSignal;
+        seen.addEventListener("abort", () => reject(new Error("aborted")));
+      })) as unknown as typeof fetch;
+    await expect(kaguosPeopleNames({ supabase, kaguos: { accessToken: async () => jwt("authenticated") }, fetch: hanging, timeoutMs: 20 })()).rejects.toThrow("TIMEOUT");
+    expect(seen?.aborted).toBe(true);
   });
   it("vocabulary kagu os: a token that never arrives times out with TIMEOUT", async () => {
     const kaguos = { accessToken: () => new Promise<string>(() => {}) };
@@ -427,7 +476,7 @@ describe("vocabulary refresh schedule", () => {
     expect(vocabularyRefreshing()).toBe(false);
     refresher.stop();
   });
-  it("vocabulary refresh: a source that throws and a write that fails never reject or stop the schedule", async () => {
+  it("vocabulary refresh: a write that fails never rejects, and the schedule tries again at the next tick", async () => {
     fake();
     const warnings: unknown[] = [];
     const blocker = path.join(root, "a-file-for-sched4");
@@ -437,6 +486,7 @@ describe("vocabulary refresh schedule", () => {
     await expect(refresher.ready).resolves.toBeUndefined();
     expect(warnings).toEqual([{ code: expect.any(String) }]);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await vi.waitFor(() => expect(warnings.length).toBeGreaterThanOrEqual(2));
     refresher.stop();
   });
 });
@@ -465,6 +515,19 @@ describe("vocabulary doctor line", () => {
     expect(r.status).toBe("skip");
     expect(r.detail).toContain("3 h old");
   });
+  it("vocabulary doctor: a stale file shows 'being refreshed now', not the stale warning, while a refresh runs", async () => {
+    const file = path.join(root, "stale-refreshing", "vocabulary.json");
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, sample(new Date(NOW.getTime() - 3 * 3_600_000).toISOString()));
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const running = refreshVocabulary(inputs({ listPeople: async () => (await gate, []) }), path.dirname(file), { debug() {}, info() {}, warn() {}, error() {} });
+    await vi.waitFor(() => expect(vocabularyRefreshing()).toBe(true));
+    const r = await vocabularyCheck(file, () => NOW).run();
+    expect(r.detail).toBe("vocabulary.json is being refreshed now");
+    release();
+    await running;
+  });
   it("vocabulary doctor: warns when the file is not valid", async () => {
     const file = path.join(root, "broken.json");
     await writeFile(file, "{nope");
@@ -478,6 +541,31 @@ describe("vocabulary doctor line", () => {
     const r = await vocabularyCheck(path.join(blocker, "vocabulary.json"), () => NOW).run();
     expect(r.status).toBe("fail");
     expect(r.detail).toContain("ENOTDIR");
+  });
+});
+
+describe("vocabulary stale temp files", () => {
+  it("vocabulary file: temp files over 10 minutes old are removed at start, newer ones and other files stay", async () => {
+    const dir = path.join(root, "temps");
+    await mkdir(dir, { recursive: true });
+    const old = path.join(dir, "vocabulary.json.111.tmp");
+    const fresh = path.join(dir, "vocabulary.json.222.tmp");
+    const other = path.join(dir, "other.tmp");
+    for (const f of [old, fresh, other]) await writeFile(f, "x");
+    await utimes(old, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
+    await removeStaleTemps(dir, new Date());
+    expect((await readdir(dir)).sort()).toEqual(["other.tmp", "vocabulary.json.222.tmp"]);
+  });
+  it("vocabulary file: starting the refresher removes a stale temp file", async () => {
+    const dir = path.join(root, "temps2");
+    await mkdir(dir, { recursive: true });
+    const old = path.join(dir, "vocabulary.json.333.tmp");
+    await writeFile(old, "x");
+    await utimes(old, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
+    const refresher = startVocabularyRefresh(inputs({ now: () => new Date() }), dir, { debug() {}, info() {}, warn() {}, error() {} });
+    await refresher.ready;
+    refresher.stop();
+    expect(await readdir(dir)).toEqual(["vocabulary.json"]);
   });
 });
 
