@@ -10,10 +10,10 @@ let recognitionLog = Logger(subsystem: "com.majed.assistant.push-to-talk", categ
 
 /// Apple's on-device speech recognition for questions. Every request requires on-device recognition, so audio
 /// never goes to Apple's servers; a language that cannot be recognised on this Mac is simply left out.
+/// The hotkey runs one language per key (`DictationLanguage`). Wake questions keep VOICE_APPLE_MODE: in `all`,
 /// English, Arabic and Turkish are recognised side by side and the language that fits the speech wins
-/// (`chooseTranscript`); when none is usable the caller asks you to say it again. With VOICE_APPLE_MODE=english only the
-/// English recogniser runs and its result must pass `trustedEnglish`.
-let dictationLocales = ["en-US", "ar-SA", "tr-TR"]
+/// (`chooseTranscript`); with `english` only the English recogniser runs and its result must pass `trustedEnglish`.
+let dictationLocales = DictationLanguage.allCases.map(\.locale)
 
 /// The languages that have no on-device recogniser on this Mac, for the doctor and for the choice below.
 func missingOnDeviceLocales() -> [String] {
@@ -60,16 +60,208 @@ func peakDecibels(_ buffer: AVAudioPCMBuffer) -> Float {
     return max(-60, 20 * log10(max(peak, 0.000_001)))
 }
 
+// ── The start of a recording: was he already speaking? ──────────────────────
+// A clipped "don't send it" comes back as a confident "Send it". If speech is already loud in the first 150 ms of
+// the recording, the start was cut off, and an approval-looking result is held back (Majed's call, 15 Dec).
+
+/// One stretch of audio at the start of a recording: when it starts (seconds from the tap's first sample), how long it
+/// is, and its peak level in dBFS (-60 for silence).
+typealias OnsetLevel = (start: TimeInterval, duration: TimeInterval, decibels: Float)
+
+/// The length of the window at the start of a recording that is checked for speech.
+let onsetWindow: TimeInterval = 0.15
+
+/// True when any slice that overlaps the first `window` seconds reaches `threshold` dBFS. No slices: false.
+func speechAtStart(_ levels: [OnsetLevel], window: TimeInterval = onsetWindow, threshold: Float) -> Bool {
+    levels.contains { $0.start < window && $0.start + $0.duration > 0 && $0.decibels >= threshold }
+}
+
+/// The loudest slice in the window, for the log. Nil when there were no slices.
+func onsetPeak(_ levels: [OnsetLevel], window: TimeInterval = onsetWindow) -> Float? {
+    levels.filter { $0.start < window && $0.start + $0.duration > 0 }.map(\.decibels).max()
+}
+
+/// Splits samples into slices of `slice` seconds (10 ms; a 2048-frame buffer is 43 ms at 48 kHz), each with its peak level.
+func onsetSlices(_ samples: [Float], sampleRate: Double, startingAt start: TimeInterval, slice: TimeInterval = 0.01) -> [OnsetLevel] {
+    guard sampleRate > 0, !samples.isEmpty else { return [] }
+    let size = max(1, Int((sampleRate * slice).rounded()))
+    return stride(from: 0, to: samples.count, by: size).map { from in
+        let to = min(samples.count, from + size)
+        let peak = samples[from..<to].reduce(Float(0)) { max($0, abs($1)) }
+        return (start + Double(from) / sampleRate, Double(to - from) / sampleRate, max(-60, 20 * log10(max(peak, 0.000_001))))
+    }
+}
+
+/// What the start of a press says. Unknown fails closed: an approval is held back.
+enum OnsetState: Equatable, CustomStringConvertible {
+    /// Quiet in the first 150 ms.
+    case clear
+    /// Speech in the first 150 ms: the start may be cut off.
+    case speech
+    /// Not measured: no live tap, a press shorter than the window, more than a second of exact zeros, or the Tink
+    /// had to play before the window was captured.
+    case unknown
+
+    var description: String {
+        switch self {
+        case .clear: return "no"
+        case .speech: return "yes"
+        case .unknown: return "unknown"
+        }
+    }
+}
+
+/// What an `OnsetMeter` captured.
+struct OnsetReading {
+    var levels: [OnsetLevel]
+    /// The whole window was captured after the first non-zero sample.
+    var windowFull: Bool
+    /// Given up (over a second of exact zeros) or marked unknown (the Tink had to play first).
+    var unknown: Bool
+    /// Exact-zero frames before the first non-zero sample (voice-processing warm-up), in seconds.
+    var leadingZeroSeconds: TimeInterval
+    /// Some non-zero audio arrived.
+    var hasAudio: Bool
+}
+
+/// The start of a press: speech, clear, or unknown. VOICE_ONSET_CHECK=off always gives clear.
+func onsetState(_ reading: OnsetReading?, settings: Settings) -> OnsetState {
+    guard settings.onsetCheck else { return .clear }
+    guard let reading, !reading.unknown, reading.windowFull else { return .unknown }
+    return speechAtStart(reading.levels, threshold: settings.onsetDB) ? .speech : .clear
+}
+
+/// The log's onset line for a press: "onset peak -41.2 dB, leading zeros 12 ms, speech at start: no". Numbers only.
+func describeOnset(_ reading: OnsetReading?, settings: Settings) -> String {
+    let state = onsetState(reading, settings: settings)
+    let check = settings.onsetCheck ? "" : " (check off)"
+    guard let reading else { return "onset unknown (no live tap), speech at start: \(state)\(check)" }
+    let zeros = "leading zeros \(Int((reading.leadingZeroSeconds * 1000).rounded())) ms"
+    guard let peak = onsetPeak(reading.levels), !reading.unknown else { return "onset unknown, \(zeros), speech at start: \(state)\(check)" }
+    return "onset peak \(String(format: "%.1f", peak)) dB, \(zeros), speech at start: \(state)\(check)"
+}
+
+/// Collects the first `window` seconds of a hotkey tap in 10 ms slices, then stops. The window starts at the tap's
+/// first non-zero sample: voice processing can deliver exact zeros while it warms up, and those would fill the window
+/// with -60 dB and blind the check. More than `zeroCap` seconds of zeros gives up (unknown). `onWindowFilled` runs
+/// once, on the audio thread, when the window is full (the key-down sound waits for it).
+final class OnsetMeter: @unchecked Sendable {
+    let window: TimeInterval
+    let zeroCap: TimeInterval
+    private let lock = NSLock()
+    private var collected: [OnsetLevel] = []
+    private var elapsed: TimeInterval = 0
+    private var zeroSeconds: TimeInterval = 0
+    private var started = false
+    private var full = false
+    private var unknown = false
+    var onWindowFilled: (() -> Void)?
+
+    init(window: TimeInterval = onsetWindow, zeroCap: TimeInterval = 1) {
+        self.window = window
+        self.zeroCap = zeroCap
+    }
+
+    var levels: [OnsetLevel] { lock.lock(); defer { lock.unlock() }; return collected }
+
+    var reading: OnsetReading {
+        lock.lock(); defer { lock.unlock() }
+        return OnsetReading(levels: collected, windowFull: full, unknown: unknown, leadingZeroSeconds: zeroSeconds, hasAudio: started)
+    }
+
+    /// True once the first non-zero sample has arrived.
+    var hasAudio: Bool { lock.lock(); defer { lock.unlock() }; return started }
+
+    /// The start can no longer be measured cleanly (the Tink had to play first): the reading is unknown from now on.
+    func markUnknown() {
+        lock.lock(); defer { lock.unlock() }
+        if !full { unknown = true }
+    }
+
+    func add(_ buffer: AVAudioPCMBuffer) {
+        guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+        lock.lock(); let done = full || unknown; lock.unlock()
+        if done { return }
+        add(Array(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength))), sampleRate: buffer.format.sampleRate)
+    }
+
+    func add(_ samples: [Float], sampleRate: Double) {
+        lock.lock()
+        guard !full, !unknown, sampleRate > 0 else { lock.unlock(); return }
+        var audio = samples[...]
+        if !started {
+            guard let first = samples.firstIndex(where: { $0 != 0 }) else {
+                zeroSeconds += Double(samples.count) / sampleRate
+                if zeroSeconds > zeroCap { unknown = true }
+                lock.unlock()
+                return
+            }
+            zeroSeconds += Double(first) / sampleRate
+            if zeroSeconds > zeroCap { unknown = true; lock.unlock(); return }
+            started = true
+            audio = samples[first...]
+        }
+        collected += onsetSlices(Array(audio), sampleRate: sampleRate, startingAt: elapsed).filter { $0.start < window }
+        elapsed += Double(audio.count) / sampleRate
+        let filledNow = elapsed >= window
+        if filledNow { full = true }
+        let callback = onWindowFilled
+        lock.unlock()
+        if filledNow { callback?() }
+    }
+}
+
+// ── "The microphone heard nothing", without the Tink ────────────────────────
+
+/// Tink.aiff's length, measured with `afinfo /System/Library/Sounds/Tink.aiff` (0.564104 s).
+let tinkSeconds: TimeInterval = 0.564
+/// Room for the sound to reach the speaker and come back through the microphone.
+let tinkMargin: TimeInterval = 0.1
+
+/// When the Tink can be heard, on the uptime clock.
+func tinkInterval(startedAt: TimeInterval) -> ClosedRange<TimeInterval> { startedAt...(startedAt + tinkSeconds + tinkMargin) }
+
+/// The loudest buffer outside `excluding`, -60 when there is none. Each buffer is (end on the uptime clock, length, peak dB).
+func loudestOutside(_ levels: [(end: TimeInterval, duration: TimeInterval, decibels: Float)], excluding interval: ClosedRange<TimeInterval>?) -> Float {
+    levels.filter { level in
+        guard let interval else { return true }
+        return !(level.end - level.duration < interval.upperBound && level.end > interval.lowerBound)
+    }.map(\.decibels).max() ?? -60
+}
+
 /// The loudest level seen, written on the audio thread and read on another, so it goes through a lock.
 final class PeakMeter: @unchecked Sendable {
     private let lock = NSLock()
     private var loudest: Float = -60
+    /// Each buffer's end (uptime), length and peak, so the Tink's stretch can be left out. At most about 2700 for 115 s.
+    private var history: [(end: TimeInterval, duration: TimeInterval, decibels: Float)] = []
     func add(_ decibels: Float) { lock.lock(); loudest = max(loudest, decibels); lock.unlock() }
+    func add(_ buffer: AVAudioPCMBuffer) {
+        let level = peakDecibels(buffer)
+        let duration = buffer.format.sampleRate > 0 ? Double(buffer.frameLength) / buffer.format.sampleRate : 0
+        lock.lock()
+        loudest = max(loudest, level)
+        if history.count < 4000 { history.append((ProcessInfo.processInfo.systemUptime, duration, level)) }
+        lock.unlock()
+    }
     var value: Float { lock.lock(); defer { lock.unlock() }; return loudest }
+    /// The loudest level outside the Tink's stretch, for "the microphone heard nothing".
+    func value(excluding interval: ClosedRange<TimeInterval>?) -> Float {
+        lock.lock(); defer { lock.unlock() }
+        return loudestOutside(history, excluding: interval)
+    }
 }
 
-/// The recognisers to run side by side, or none. They are used only when English, Arabic and Turkish all have
-/// an on-device recogniser: with one missing, speech in that language would be guessed by another language's
+/// One language's older recogniser when it runs on this Mac and recognition is allowed, otherwise nil.
+func onDeviceRecogniser(_ locale: String) -> SFSpeechRecognizer? {
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized, let recogniser = RecogniserPool.shared.recogniser(locale),
+          onDeviceProblem(available: recogniser.isAvailable, onDevice: recogniser.supportsOnDeviceRecognition) == nil
+    else { return nil }
+    return recogniser
+}
+
+/// For a wake question: the recognisers to run side by side, or none. They are used only when English, Arabic and
+/// Turkish all have an on-device recogniser: with one missing, speech in that language would be guessed by another language's
 /// recogniser and look confident, so nothing is recognised and you are asked to say it again.
 private func onDeviceRecognisers(mode: AppleMode) -> [SFSpeechRecognizer] {
     guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return [] }
@@ -89,7 +281,8 @@ private func makeHeard(_ result: SFSpeechRecognitionResult, locale: String) -> H
     return Heard(text: result.bestTranscription.formattedString, confidence: confidence, locale: locale, isFinal: result.isFinal, words: segments.map { $0.confidence }, parts: parts)
 }
 
-/// Listens while the hotkey is held, on its own microphone tap, and has the text ready the moment it is let go.
+/// The older engine for one hotkey language: listens while the key is held, on its own microphone tap, and has the
+/// text ready the moment it is let go.
 final class LiveDictation {
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "dictation")
@@ -102,8 +295,12 @@ final class LiveDictation {
     private var waiter: CheckedContinuation<Heard?, Never>?
     private var ending = false
     private var resolved = false
-    private let mode: AppleMode
-    private let minimum: Float
+    private let locale: String
+    /// Contextual strings for the recogniser. Never logged.
+    private let vocabulary: [String]
+    private let voiceProcessing: Bool
+    /// True once voice processing is on for this press, for the log.
+    private(set) var processed = false
     /// How many results each recogniser sent and the first error each one gave, for the log.
     private var resultCounts: [Int: Int] = [:]
     private var errors: [Int: String] = [:]
@@ -117,15 +314,20 @@ final class LiveDictation {
     /// The loudest the microphone got while the key was held.
     let peak = PeakMeter()
 
-    init(mode: AppleMode = .all, minimum: Float = defaultEnglishConfidence) {
-        self.mode = mode
-        self.minimum = minimum
+    /// The first 150 ms of the microphone tap, for the clipped-start check. Nil when not measured.
+    private let onset: OnsetMeter?
+
+    init(locale: String, vocabulary: [String] = [], voiceProcessing: Bool = false, onset: OnsetMeter? = nil) {
+        self.locale = locale
+        self.vocabulary = vocabulary
+        self.voiceProcessing = voiceProcessing
+        self.onset = onset
     }
 
     /// Every result as it arrives, with its recogniser's index. For `--dictate-test` only; never set in the app.
     var onResult: ((Int, SFSpeechRecognitionResult) -> Void)?
 
-    /// False when nothing can run on-device (no permission, or no language available), so the question cannot be recognised.
+    /// False when the language cannot run on-device (no permission, or not on this Mac), so the question cannot be recognised.
     func start() -> Bool {
         guard startRecognisers() else { return false }
         return startMicrophone()
@@ -133,17 +335,18 @@ final class LiveDictation {
 
     /// Starts the recognisers without the microphone. `feed` then gives them audio (for `--dictate-test`).
     func startRecognisers() -> Bool {
-        let recognisers = onDeviceRecognisers(mode: mode)
-        guard !recognisers.isEmpty else {
-            recognitionLog.notice("hotkey live: no on-device recogniser is available, so it will use the recording")
+        guard let recogniser = onDeviceRecogniser(locale) else {
+            recognitionLog.notice("hotkey live \(self.locale, privacy: .public): no on-device recogniser is available")
             return false
         }
+        let recognisers = [recogniser]
         startedAt = ProcessInfo.processInfo.systemUptime
         for (index, recogniser) in recognisers.enumerated() {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
             request.taskHint = .dictation
+            if !vocabulary.isEmpty { request.contextualStrings = Array(vocabulary.prefix(vocabularyLimit)) }
             let locale = recogniser.locale.identifier(.bcp47)
             locales[index] = locale
             requests.append(request)
@@ -174,26 +377,48 @@ final class LiveDictation {
     /// Audio from a file instead of the microphone, for `--dictate-test`.
     func feed(_ buffer: AVAudioPCMBuffer) {
         for request in requests { request.append(buffer) }
-        peak.add(peakDecibels(buffer))
+        peak.add(buffer)
     }
 
     private func startMicrophone() -> Bool {
         usesMicrophone = true
+        if voiceProcessing {
+            processed = enableVoiceProcessing(engine)
+            if processed, startTap() { return true }
+            if processed {
+                recognitionLog.notice("hotkey live: voice processing would not start, listening without it")
+                if engine.isRunning { engine.stop() }
+                engine.inputNode.removeTap(onBus: 0)
+                disableVoiceProcessing(engine)
+                processed = false
+            }
+        }
+        if startTap() { return true }
+        cancel()
+        return false
+    }
+
+    private func startTap() -> Bool {
         let input = engine.inputNode
+        // Read after voice processing is set: it changes the format (one channel becomes nine on this Mac).
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { recognitionLog.error("hotkey live: the microphone gave no audio format; using the recording instead"); cancel(); return false }
+        guard format.sampleRate > 0, format.channelCount > 0 else { recognitionLog.error("hotkey live: the microphone gave no audio format; using the recording instead"); return false }
         let requests = self.requests
         let peak = self.peak
+        let onset = self.onset
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
-            for request in requests { request.append(buffer) }
-            peak.add(peakDecibels(buffer))
+            // The first channel is the voice; the recogniser wants one.
+            guard let mono = firstChannel(buffer) else { return }
+            onset?.add(mono)
+            for request in requests { request.append(mono) }
+            peak.add(mono)
         }
         engine.prepare()
         do {
             try engine.start()
         } catch {
             recognitionLog.error("hotkey live: listening could not start (\((error as NSError).domain, privacy: .public) \((error as NSError).code, privacy: .public)); using the recording instead")
-            cancel()
+            input.removeTap(onBus: 0)
             return false
         }
         return true
@@ -224,10 +449,15 @@ final class LiveDictation {
         }
     }
 
+    /// Every way out (finish, cancel, a failed start) comes through here, so voice processing never outlives the press.
     private func stopEngine() {
         if usesMicrophone {
             if engine.isRunning { engine.stop() }
             engine.inputNode.removeTap(onBus: 0)
+            if processed {
+                disableVoiceProcessing(engine)
+                processed = false
+            }
         }
         requests.forEach { $0.endAudio() }
     }
@@ -236,13 +466,15 @@ final class LiveDictation {
         if ending && finished.count == tasks.count { resolve() }
     }
 
-    /// Runs on the queue. Answers once, with whatever the recognisers had by now.
+    /// Runs on the queue. Answers once, with whatever the recogniser had by now, however confident: the caller
+    /// decides with `hotkeyOutcome`. Empty text comes back as nil.
     private func resolve(timedOut: Bool = false) {
         guard !resolved, let waiter else { return }
         resolved = true
         self.waiter = nil
         tasks.forEach { $0.cancel() }
-        let chosen = chooseApple(Array(latest.values), mode: mode, minimum: minimum)
+        let heard = latest[0]
+        let chosen = heard.flatMap { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         logOutcome(timedOut: timedOut, used: chosen != nil)
         waiter.resume(returning: chosen)
     }
@@ -260,15 +492,15 @@ final class LiveDictation {
                 state += String(format: " %.2fs after the key went down%@", at - startedAt, early ? ", BEFORE the key was let go" : "")
             }
             let error = errors[index].map { ", error \($0)" } ?? ""
-            recognitionLog.notice("hotkey live \(locale, privacy: .public): \(self.resultCounts[index] ?? 0, privacy: .public) results, \(state, privacy: .public)\(error, privacy: .public), after \(waited, privacy: .public), loudest \(level, privacy: .public); last: \(describeResult(self.latest[index], mode: self.mode, minimum: self.minimum), privacy: .public)")
+            recognitionLog.notice("hotkey live \(locale, privacy: .public): \(self.resultCounts[index] ?? 0, privacy: .public) results, \(state, privacy: .public)\(error, privacy: .public), after \(waited, privacy: .public), loudest \(level, privacy: .public); last: \(describeHotkeyResult(self.latest[index]), privacy: .public)")
         }
         if tasks.isEmpty { recognitionLog.notice("hotkey live: no recogniser was running") }
-        recognitionLog.notice("hotkey live: \(used ? "used" : "nothing usable, trying the whole recording", privacy: .public)")
+        recognitionLog.notice("hotkey live: \(used ? "heard something" : "nothing heard, trying the whole recording", privacy: .public)")
     }
 }
 
-/// Recognises a finished recording (a wake question, or a file) with Apple's on-device recognisers, side by side,
-/// and returns each final result. Empty when nothing can run on-device or nothing finished within `limit` seconds.
+/// Recognises a finished wake-question recording with Apple's on-device recognisers, side by side, and returns each
+/// final result. Empty when nothing can run on-device or nothing finished within `limit` seconds.
 func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10) async -> [Heard] {
     // English mode uses the newer engine when it is ready: it hears long questions whole and scores them fairly.
     if #available(macOS 26.0, *), mode == .english, NewEngine.shared.ready {
@@ -280,6 +512,25 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
         recognitionLog.notice("recording: no on-device recogniser is available, nothing recognised")
         return []
     }
+    return await recogniseWithOlder(audio, recognisers: recognisers, limit: limit) { describeResult($0, mode: mode) }
+}
+
+/// The hotkey's second try, when nothing came from listening live: the whole recording, with the same language's
+/// recogniser and vocabulary. Nil when nothing was heard.
+func recogniseHotkeyRecording(_ audio: Data, language: DictationLanguage, settings: Settings, vocabulary: [String], limit: TimeInterval = 15) async -> Heard? {
+    if #available(macOS 26.0, *), NewEngine.shared.isReady(language) {
+        if let heard = await analyzeRecording(audio, limit: limit, plan: .hotkey(language, settings: settings, vocabulary: vocabulary, microphone: false)) { return heard }
+        recognitionLog.notice("hotkey recording: the new engine heard nothing, trying the older one")
+    }
+    guard let recogniser = onDeviceRecogniser(language.locale) else {
+        recognitionLog.notice("hotkey recording: no on-device \(language.locale, privacy: .public) recogniser, nothing recognised")
+        return nil
+    }
+    return await recogniseWithOlder(audio, recognisers: [recogniser], limit: limit, vocabulary: vocabulary, describe: describeHotkeyResult).first
+}
+
+/// Runs the older recognisers over a recording, side by side, and returns each final result.
+private func recogniseWithOlder(_ audio: Data, recognisers: [SFSpeechRecognizer], limit: TimeInterval, vocabulary: [String] = [], describe: @escaping @Sendable (Heard) -> String) async -> [Heard] {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("recognise-\(UUID().uuidString).m4a")
     guard (try? audio.write(to: url)) != nil else { return [] }
     defer { try? FileManager.default.removeItem(at: url) }
@@ -291,6 +542,7 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
                     request.requiresOnDeviceRecognition = true
                     // Needed to see each utterance's scored result: the final one only holds the words after the last pause.
                     request.shouldReportPartialResults = true
+                    if !vocabulary.isEmpty { request.contextualStrings = Array(vocabulary.prefix(vocabularyLimit)) }
                     let joiner = JoinerBox()
                     request.taskHint = .dictation
                     let locale = recogniser.locale.identifier(.bcp47)
@@ -302,7 +554,7 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
                         if let result, result.isFinal, let joined {
                             if once.take() {
                                 let heard = joined
-                                recognitionLog.notice("recording \(locale, privacy: .public): finished after \(took(), privacy: .public); \(describeResult(heard, mode: mode), privacy: .public)")
+                                recognitionLog.notice("recording \(locale, privacy: .public): finished after \(took(), privacy: .public); \(describe(heard), privacy: .public)")
                                 continuation.resume(returning: heard)
                             }
                         } else if let error {

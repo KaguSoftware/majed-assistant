@@ -39,8 +39,22 @@ export const ChatRequestSchema = z.object({
    * new one; "new" always starts a new one. Saying "new conversation" does the same as "new". Added 10 Dec.
    */
   voice: z.enum(["continue", "new"]).optional(),
+  /**
+   * How sure the Mac push-to-talk helper's recogniser was of `message` (added 15 Dec). `unsure` is the helper's
+   * own verdict, `average` the mean word confidence, `words` the word count. A spoken approval that is unsure, or
+   * averages below UNSURE_AVERAGE (voice-approval.ts), is refused and never reaches a model. Clients that do not
+   * send it (the Kagu OS panel, the phone) behave exactly as before.
+   */
+  recognition: z
+    .strictObject({
+      unsure: z.boolean(),
+      average: z.number().min(0).max(1),
+      words: z.number().int().min(0),
+    })
+    .optional(),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
+export type Recognition = NonNullable<ChatRequest["recognition"]>;
 
 export const StopReasonSchema = z.enum([
   /** The model answered. */

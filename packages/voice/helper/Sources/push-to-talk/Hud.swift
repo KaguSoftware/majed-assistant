@@ -51,7 +51,9 @@ final class LevelBar: NSView {
 }
 
 /// A small floating panel near the bottom of the screen: Listening, Transcribing, Thinking, Speaking, or what went wrong.
-/// It never takes the keyboard or the mouse, shows on every Space and over full-screen apps, and hides itself when the assistant is done.
+/// It never takes the keyboard, shows on every Space and over full-screen apps, and hides itself when the assistant is
+/// done. It ignores the mouse too, except while `onClick` is set (after a hotkey question it was not sure of: a click
+/// opens the question to correct it).
 final class Hud {
     private let panel: NSPanel
     private let icon = NSImageView()
@@ -59,6 +61,11 @@ final class Hud {
     private let detail = NSTextField(wrappingLabelWithString: "")
     private let level = LevelBar(frame: .zero)
     private var hideWork: DispatchWorkItem?
+    private let clickTarget = ClickTarget()
+    /// Set while a click on the panel should do something; nil makes the panel ignore the mouse again.
+    var onClick: (() -> Void)? {
+        didSet { panel.ignoresMouseEvents = onClick == nil }
+    }
     private let width: CGFloat = 460
     /// The panel's width less its side padding, the icon and the gap after it.
     private var textWidth: CGFloat { width - 18 - 34 - 14 - 18 }
@@ -122,6 +129,8 @@ final class Hud {
             level.widthAnchor.constraint(equalToConstant: textWidth),
             detail.widthAnchor.constraint(equalToConstant: textWidth),
         ])
+        clickTarget.action = { [weak self] in self?.onClick?() }
+        backdrop.addGestureRecognizer(NSClickGestureRecognizer(target: clickTarget, action: #selector(ClickTarget.clicked)))
     }
 
     /// Shows the panel with a state and an optional second line. `stayFor` hides it again after that many seconds.
@@ -178,4 +187,10 @@ final class Hud {
         animation.repeatCount = .infinity
         icon.layer?.add(animation, forKey: "pulse")
     }
+}
+
+/// Receives the panel's click for the gesture recogniser, which needs an Objective-C target.
+final class ClickTarget: NSObject {
+    var action: (() -> Void)?
+    @objc func clicked() { action?() }
 }

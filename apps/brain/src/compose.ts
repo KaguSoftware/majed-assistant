@@ -17,6 +17,7 @@ import { ollamaTools } from "./qwen-loop.js";
 import { loadToolPackages } from "./tool-packages.js";
 import { ClaudeBudget } from "./usage.js";
 import { peopleCheck, supabasePeople, type PeopleSource } from "./people.js";
+import { ghPrTitles, kaguosPeopleNames, vocabularyCheck, vocabularyPath, type VocabularyInputs } from "./vocabulary.js";
 import { loadTerms, termsCheck, termsSection, type Term } from "./terms.js";
 
 export async function composeDoctor(
@@ -28,6 +29,7 @@ export async function composeDoctor(
   promptText: string;
   people: PeopleSource | undefined;
   terms: Term[];
+  vocabulary: VocabularyInputs;
   memory: MemoryProbe;
   check: () => Promise<NamedResult[]>;
 }> {
@@ -65,8 +67,16 @@ export async function composeDoctor(
     ...packageChecks(packages),
     peopleCheck(people),
     termsCheck(terms),
+    vocabularyCheck(vocabularyPath(config.dataDir)),
   ];
-  return { host, packages, promptText, people, terms: terms.terms, memory, check: () => runDoctor(checks) };
+  const vocabulary: VocabularyInputs = {
+    termsFile: path.join(path.dirname(config.systemPromptPath), "terms.json"),
+    reposDir: config.vocabularyReposDir,
+    listPrTitles: ghPrTitles({ extraAuthors: config.vocabularyPrAuthors }),
+    listPeople: kaguosPeopleNames({ supabase: config.supabase, kaguos: host.kaguos, fetch: host.fetch }),
+    now: () => new Date(),
+  };
+  return { host, packages, promptText, people, terms: terms.terms, vocabulary, memory, check: () => runDoctor(checks) };
 }
 
 /** Fails closed: without a way to tell who is calling, the brain does not start. */
@@ -85,7 +95,7 @@ export function buildAuthenticator(config: Config): Authenticator {
 
 export async function composeBrain(config: Config, env: Record<string, string | undefined>) {
   const auth = buildAuthenticator(config);
-  const { host, packages, promptText, people, terms, memory, check } = await composeDoctor(config, env);
+  const { host, packages, promptText, people, terms, vocabulary, memory, check } = await composeDoctor(config, env);
   const store = new LocalStore(path.join(config.dataDir, "assistant.sqlite"));
   const cloud = new CloudLog(
     store,
@@ -111,6 +121,7 @@ export async function composeBrain(config: Config, env: Record<string, string | 
     thinkingLingerMs: config.qwenThinkingLingerMs,
     qwenNumCtx: config.qwenNumCtx,
     voiceContinueMs: config.voiceContinueMs,
+    log: (line) => host.log.warn(line),
     ...(people ? { people } : {}),
     terms,
     memoryCheck: async (model) => {
@@ -122,5 +133,5 @@ export async function composeBrain(config: Config, env: Record<string, string | 
       return verdict;
     },
   });
-  return { brain, auth, mcpRuns, cloud, store, host, check };
+  return { brain, auth, mcpRuns, cloud, store, host, vocabulary, check };
 }

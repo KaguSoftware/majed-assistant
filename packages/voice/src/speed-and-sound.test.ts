@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { loadVoiceConfig, type VoiceConfig } from "./config.js";
-import { createDoctorChecks } from "./doctor.js";
+import { createDoctorChecks, parseRecognisers } from "./doctor.js";
 import { createVoiceRoutes } from "./routes.js";
 import type { Run } from "./run.js";
 import { createSynthesizer } from "./speak.js";
@@ -337,9 +337,31 @@ describe("doctor: on-device recognition", () => {
   it("doctor: all-languages mode with a language missing fails, not warns, since no Mac question is recognised, and says where to add it", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR missing\n");
     expect(result.status).toBe("fail");
-    expect(result.detail).toMatch(/^no on-device recognition for ar-SA, tr-TR/);
+    expect(result.detail).toMatch(/^the wake phrase's older recogniser is missing ar-SA, tr-TR/);
     expect(result.detail.length).toBeLessThanOrEqual(300);
     expect(result.fix).toContain("Keyboard > Dictation > Languages");
+  });
+  it("doctor: a missing language turns off only its own hotkey key, and the wake phrase needs all three in all mode", async () => {
+    const result = await check("en-US ok\nar-SA missing\ntr-TR ok\nmode all\n");
+    // An older helper does not report the newer engine, so Arabic is "not known", never guessed off.
+    expect(result.detail).toContain("Hotkey keys on: English, Turkish; not known, rebuild the helper: Arabic");
+    expect(result.detail).toMatch(/wake phrase recognises nothing until all three/);
+    expect(result.detail).not.toMatch(/no voice question on the Mac is recognised/);
+    expect(result.detail.length).toBeLessThanOrEqual(300);
+  });
+  it("doctor: english mode names the wake phrase, not the hotkey, as what relies on the confidence check", async () => {
+    const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
+    expect(result.detail).toMatch(/for the wake phrase/);
+    expect(result.detail).toContain("Hotkey keys on: English; not known, rebuild the helper: Arabic, Turkish");
+    expect(result.fix).toContain("VOICE_APPLE_MODE=all");
+    expect(result.fix).toContain("Keyboard > Dictation > Languages");
+  });
+  it("doctor: english mode with English missing still leaves a downloaded Arabic or Turkish key on", async () => {
+    const result = await check("en-US missing\nar-SA ok\ntr-TR missing\nmode english\n");
+    expect(result.detail).toContain("Hotkey keys on: Arabic; not known, rebuild the helper: English, Turkish");
+  });
+  it("doctor: ok says all three hotkey keys and the wake phrase work", async () => {
+    expect((await check("en-US ok\nar-SA ok\ntr-TR ok\n")).detail).toMatch(/all three hotkey keys and the wake phrase/);
   });
   it("doctor: english mode with English available warns that Arabic and Turkish rely on the confidence fallback", async () => {
     const result = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
@@ -359,11 +381,11 @@ describe("doctor: on-device recognition", () => {
   it("doctor: english mode with English unavailable fails, not warns, since no Mac question can be recognised", async () => {
     const result = await check("en-US missing\nar-SA ok\ntr-TR ok\nmode english\n");
     expect(result.status).toBe("fail");
-    expect(result.detail).toMatch(/^English-only mode is on, but English has no on-device recognition/);
+    expect(result.detail).toMatch(/^English-only mode is on, but the older English recogniser is missing, so the wake phrase recognises nothing/);
     expect(result.detail.length).toBeLessThanOrEqual(300);
   });
   it("doctor: an explicit all mode behaves as before", async () => {
-    expect(await check("en-US ok\nar-SA missing\ntr-TR missing\nmode all\n")).toMatchObject({ status: "fail", detail: expect.stringMatching(/^no on-device recognition for ar-SA, tr-TR/) });
+    expect(await check("en-US ok\nar-SA missing\ntr-TR missing\nmode all\n")).toMatchObject({ status: "fail", detail: expect.stringMatching(/^the wake phrase's older recogniser is missing ar-SA, tr-TR/) });
     expect((await check("en-US ok\nar-SA ok\ntr-TR ok\nmode all\n")).status).toBe("ok");
   });
   it("doctor: an unknown or repeated mode line is a rebuild warning", async () => {
@@ -376,6 +398,85 @@ describe("doctor: on-device recognition", () => {
   });
   it("doctor: is ok when all three languages are recognised on-device", async () => {
     expect(await check("en-US ok\nar-SA ok\ntr-TR ok\n")).toMatchObject({ status: "ok" });
+  });
+  // The new engine (DictationTranscriber) lines, printed by helpers built from 15 Dec. A key works when either its
+  // new-engine model or its older recogniser is on this Mac; the wake phrase uses only the older recogniser.
+  const languages = [["en-US", "English"], ["ar-SA", "Arabic"], ["tr-TR", "Turkish"]] as const;
+  const combos = [
+    { name: "new ok", oldState: "missing", newState: "ok", works: true },
+    { name: "old ok", oldState: "ok", newState: "missing", works: true },
+    { name: "both", oldState: "ok", newState: "ok", works: true },
+    { name: "neither", oldState: "missing", newState: "missing", works: false },
+  ] as const;
+  for (const mode of ["all", "english"] as const) {
+    for (const [locale, name] of languages) {
+      for (const combo of combos) {
+        it(`doctor keys: ${name} with ${combo.name}, ${mode} mode`, async () => {
+          const old = languages.map(([l]) => `${l} ${l === locale ? combo.oldState : "ok"}`);
+          const fresh = languages.map(([l]) => `new ${l} ${l === locale ? combo.newState : "ok"}`);
+          const result = await check([...old, `mode ${mode}`, ...fresh].join("\n") + "\n");
+          const keys = result.detail.match(/Hotkey keys on: ([^;.]*)/)?.[1] ?? "";
+          // A key that works through either engine is listed as on, never as off.
+          const on = keys.split(", ").map((key) => key.replace(/ \(needs the Speech Recognition permission\)$/, ""));
+          expect(on.includes(name), result.detail).toBe(combo.works);
+          // Only a key the older recogniser alone serves carries the permission note.
+          expect(keys.includes(`${name} (needs the Speech Recognition permission)`), result.detail).toBe(combo.name === "old ok");
+          if (!combo.works) expect(result.detail).toMatch(new RegExp(`off: [^.]*${name}`));
+          if (!combo.works && locale !== "en-US") expect(result.fix).toMatch(new RegExp(`press the ${name} key once`));
+          if (!combo.works) expect(result.fix).toContain("Keyboard > Dictation");
+          // The wake phrase: all three older recognisers in all mode, the older English one in english mode.
+          const wakeBroken = combo.oldState === "missing" && (mode === "all" || locale === "en-US");
+          if (wakeBroken) {
+            expect(result.status).toBe("fail");
+            expect(result.detail).toMatch(/wake phrase recognises nothing/);
+          } else {
+            expect(result.status).toBe(mode === "english" ? "skip" : "ok");
+            expect(result.detail).not.toMatch(/recognises nothing/);
+          }
+          expect(result.detail.length).toBeLessThanOrEqual(400);
+        });
+      }
+    }
+  }
+  it("doctor keys: in english mode, an old English recogniser missing with the new engine ready keeps the English key on and blames only the wake phrase", async () => {
+    const result = await check("en-US missing\nar-SA ok\ntr-TR ok\nmode english\nnew en-US ok\nnew ar-SA ok\nnew tr-TR ok\n");
+    expect(result.status).toBe("fail");
+    expect(result.detail).toContain("Hotkey keys on: English, Arabic, Turkish.");
+    expect(result.detail).not.toMatch(/English key[^.]*recognises nothing/);
+    expect(result.detail).toMatch(/wake phrase recognises nothing/);
+  });
+  it("doctor keys: after pressing the Turkish key installs its model, the Turkish key is on, not off", async () => {
+    const result = await check("en-US ok\nar-SA ok\ntr-TR missing\nmode english\nmin_confidence 0.5\nnew en-US ok\nnew ar-SA ok\nnew tr-TR ok\n");
+    expect(result.detail).toContain("Hotkey keys on: English, Arabic, Turkish.");
+    expect(result.detail).not.toMatch(/off: [^.]*Turkish/);
+  });
+  it("doctor keys: an old helper without the new-engine lines says a key with no older recogniser is not known, not off", async () => {
+    const result = await check("en-US ok\nar-SA missing\ntr-TR ok\nmode english\n");
+    expect(result.detail).toContain("Hotkey keys on: English, Turkish");
+    expect(result.detail).toMatch(/not known[^.]*Arabic/);
+    expect(result.detail).not.toMatch(/off: [^.]*Arabic/);
+  });
+  it("doctor keys: a key only the older recogniser serves says it needs the Speech Recognition permission; a new-engine key does not", async () => {
+    const result = await check("en-US ok\nar-SA ok\ntr-TR missing\nmode english\nnew en-US ok\nnew ar-SA missing\nnew tr-TR ok\n");
+    expect(result.detail).toContain("Hotkey keys on: English, Arabic (needs the Speech Recognition permission), Turkish.");
+    // An older helper does not say which engine serves a key, so it gets no note.
+    const old = await check("en-US ok\nar-SA missing\ntr-TR missing\nmode english\n");
+    expect(old.detail).not.toContain("Speech Recognition permission");
+  });
+  it("doctor keys: a new-engine language the Mac does not support is off", async () => {
+    const result = await check("en-US ok\nar-SA missing\ntr-TR ok\nmode english\nnew en-US ok\nnew ar-SA unsupported\nnew tr-TR ok\n");
+    expect(result.detail).toMatch(/off: Arabic/);
+  });
+  it("doctor keys: new-engine lines that are partial, repeated or unknown are a rebuild warning", async () => {
+    for (const extra of ["new en-US ok\n", "new en-US ok\nnew ar-SA ok\nnew tr-TR ok\nnew tr-TR ok\n", "new en-US maybe\nnew ar-SA ok\nnew tr-TR ok\n", "new fr-FR ok\nnew ar-SA ok\nnew tr-TR ok\n"]) {
+      const result = await check(`en-US ok\nar-SA ok\ntr-TR ok\nmode all\n${extra}`);
+      expect(result.status, extra).toBe("skip");
+      expect(result.detail).toMatch(/rebuilding/);
+    }
+  });
+  it("doctor keys: parseRecognisers keeps the older lines as before and adds the new engine when all three lines are there", () => {
+    expect(parseRecognisers("en-US ok\nar-SA missing\ntr-TR ok\n")).toEqual({ states: { "en-US": "ok", "ar-SA": "missing", "tr-TR": "ok" }, mode: "all" });
+    expect(parseRecognisers("en-US ok\nar-SA missing\ntr-TR ok\nnew en-US ok\nnew ar-SA missing\nnew tr-TR unsupported\n")?.newEngine).toEqual({ "en-US": "ok", "ar-SA": "missing", "tr-TR": "unsupported" });
   });
   it("doctor: does not fail when the helper is not built", async () => {
     expect((await check(new Error("nope"))).status).toBe("skip");

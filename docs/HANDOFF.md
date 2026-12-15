@@ -5,6 +5,164 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 15 Dec 2026
 
+### What is waiting on me, in order (the updater fix and dictation wave 7, branch `lane/dictation-wave7`)
+
+What changed, by branch:
+
+- `lane/dictation-plan`: the Round 3 plan in `docs/PLAN.md`.
+- `lane/dictation-wire` (with `lane/dictation-vocabulary` and `lane/dictation-whisper-prompt`): the generated `data/vocabulary.json` (repos, branches, PRs I authored or by authors I list in `VOCABULARY_PR_AUTHORS`, Kagu OS names, `prompts/terms.json`), the Whisper prompt for English and unmarked clips, and the wiring.
+- `lane/dictation-unsure-approval`: the brain refuses a spoken approval the recogniser was unsure of. After a brain restart, a clear "approved" no longer reaches a draft whose approval I was asked to repeat before the restart; it tells me the draft is still in my approvals. A clear approval of a fresh draft works as always.
+- `lane/dictation-helper`: the Swift helper. One key per language (English, Arabic, Turkish), the 3-word and confidence gates gone from the hotkey, voice processing, an unsure or clipped approval held back, vocabulary for Apple's engine.
+- On the integration branch: the helper's approval matcher is checked against the brain's own answers. `apps/brain/fixtures/voice-approval-cases.json` holds 2750 cases from `isApprovalCommand`; a brain test fails when it is out of date (`pnpm --filter brain approval:cases` rewrites it), and the helper's `--self-test` fails when `looksLikeApproval` disagrees with any case. The word-list test (`apps/brain/src/voice-approval-swift-drift.test.ts`) stays too.
+- The doctor says per key whether it works: a key works when the newer engine has its language (pressing the key downloads it) or the older recogniser does. The wake phrase is judged on the older recogniser alone, and `VOICE_APPLE_MODE` is the wake phrase only. The new settings are in `packages/voice/README.md` and `.env.example`.
+- `fix/updater-command`, merged in: the updater agent runs the updater again instead of pnpm's own `update`. What was wrong and what the fix does is in the updater entry below.
+- Swift was built with `swift build -c release` and passed `--self-test`. `build.sh` and signing were not run.
+
+Waiting on me, in this order:
+
+1. Now, before anything else, stop the broken updater agent. It runs `pnpm update` on the brain package every 5 minutes (see the updater entry below). Stopping it also ends a run that is still going:
+
+```
+launchctl bootout gui/$(id -u)/com.majed.assistant.updater
+```
+
+   This shows whether it is still loaded or running, and prints "not loaded" and "no updater run" when it is not:
+
+```
+launchctl print gui/$(id -u)/com.majed.assistant.updater 2>/dev/null | grep -E "state =|pid =" || echo "not loaded"; pgrep -fl 'filter brain update' || echo "no updater run"
+```
+
+   The old plist stays in `~/Library/LaunchAgents`, so the agent loads again at my next login or reboot until step 6. If I log out or reboot before then, I stop it again.
+2. Review `lane/dictation-wave7`. It now holds the updater fix (`fix/updater-command`) too. `lane/dictation-bakeoff` is separate and is not in it.
+3. The dependency bump the broken agent made in the live clone (hono 4.13.27, @hono/node-server 2.1.13, tsx 4.23.16 in `apps/brain/package.json` and `pnpm-lock.yaml`). I never chose it, so I drop it. `node_modules` stays on the bumped versions until the install in step 4:
+
+```
+cd ~/Developer/repos/majed-assistant
+git restore apps/brain/package.json pnpm-lock.yaml
+```
+
+   Or, if I want it after all, I keep it: the tests run first, nothing is committed if they fail, and the commit goes to GitHub with the push at the end of step 4:
+
+```
+cd ~/Developer/repos/majed-assistant
+pnpm test && git add apps/brain/package.json pnpm-lock.yaml && git -c core.hooksPath=.githooks commit -m "chore: bump hono, @hono/node-server and tsx"
+```
+
+   Either way this comes before the merge: `git merge` refuses while `apps/brain/package.json` is modified, because wave 7 changes that file too. The untracked `docs/prompts/dictation-orchestrator.md` is in the way of nothing.
+4. Merge and install by hand, in the live clone. The merge adds no package and leaves `pnpm-lock.yaml` as it is, and the store already holds both the old and the bumped versions, so `--offline` works. The build reads `SIGN_IDENTITY` from `.env.local`, so Push to Talk keeps its signature and my Microphone and Speech Recognition permissions; without it the helper is signed ad hoc, both permissions reset, and macOS asks again. There is no `com.majed.assistant.push-to-talk` launchd agent yet, so Push to Talk is restarted with `pkill` and `open`. The push comes last.
+
+```
+cd ~/Developer/repos/majed-assistant
+git merge --no-edit lane/dictation-wave7
+pnpm install --frozen-lockfile --offline
+SIGN_IDENTITY="$(sed -n 's/^SIGN_IDENTITY=//p' .env.local | tr -d '"')" packages/voice/helper/build.sh
+pkill -x push-to-talk
+open ~/Developer/repos/majed-assistant/packages/voice/helper/.build/PushToTalk.app
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.brain
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.livekit
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.voice-live-worker
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.voice-live-page
+git push origin main
+```
+
+5. A note, nothing to run now. On this Mac the WhatsApp send helper and the EventKit helper are signed ad hoc (`codesign -dv` on their built apps says `Signature=adhoc`); only Push to Talk has my certificate. Wave 7 does not touch their folders, so neither the updater nor step 4 rebuilds them. The first time either is rebuilt with `SIGN_IDENTITY` (by the updater after a change in its folder, or by hand), its signature changes and `helpers/sign.sh` resets its permissions: Accessibility for WhatsApp sending, Calendar and Reminders for EventKit. Nothing asks me by itself then: sends stop with "not trusted" until I switch `WhatsAppSendHelper` on again in System Settings > Privacy & Security > Accessibility (its `request-access` command shows the macOS prompt, see `helpers/whatsapp-send/README.md`), and calendar access comes back with EventKit's `request-access` command (`helpers/eventkit/README.md`).
+6. Install the fixed updater agent, only after step 4 is complete. On its first run the updater counts whatever is checked out as already installed ("first run: treating <commit> as already installed") and will not rebuild or restart anything pulled before. `pnpm run autostart` reloads every agent: the brain and the live talk services restart once more, and it adds the Push to Talk agent that opens the app at login (the running app stays as it is).
+
+```
+cd ~/Developer/repos/majed-assistant && pnpm run autostart
+```
+
+   Then check it. The first command shows `run` then `update` in the arguments, the second prints the plan or "up to date", and after about 5 minutes the third shows the "first run" line and the "up to date" line:
+
+```
+launchctl print gui/$(id -u)/com.majed.assistant.updater | grep -A7 arguments
+cd ~/Developer/repos/majed-assistant && pnpm --filter brain run update --dry-run
+tail -n 5 ~/Developer/repos/majed-assistant/data/updater.log
+```
+
+7. Run the doctor. The vocabulary line should read "N terms, updated Xs ago" once the brain has written the file (it writes at start and every hour). The on-device recognition line should list which hotkey keys are on.
+
+```
+pnpm run doctor
+```
+
+8. Try "push it" and "open a PR on Kagu OS" on the hotkey. Then make a draft and say "approved" clearly, then try a mumbled approval and check that it is held back and I am told to say it again.
+9. Read my per-press onset levels and tune `VOICE_ONSET_DB` (default -30 dBFS, unmeasured). Raising it towards 0 (for example -20) holds back less; lowering it holds back more. `VOICE_ONSET_CHECK=off` switches off both the clipped-start hold-back and the hold-back when the start could not be measured. If the onset lines say `speech at start: unknown` with hundreds of ms of leading zeros, the microphone is slow to start (voice processing warming up), and that is the one case where `VOICE_PROCESSING=off` is worth trying.
+
+```
+log show --last 1d --predicate 'subsystem == "com.majed.assistant.push-to-talk"' | grep 'onset'
+```
+
+10. For the Arabic and Turkish keys, either press the key once (its model downloads, the panel says so, and the key works a minute or two later) or add the language in System Settings > Keyboard > Dictation. The wake phrase needs the System Settings way: it uses the older recogniser, which pressing a key does not install. This Mac has only English now (`--recognisers`: en-US ok, ar-SA and tr-TR missing for both engines).
+11. Record the bake-off clips and run the bake-off: the steps are in the bake-off entry below.
+
+Not verified by anyone: a real microphone, the real keys, voice processing in a real room, the correction dialog, Arabic and Turkish recognition, the real Kagu OS and `gh` reads inside the live brain (they ran once on a test brain: 24 names, 0 PRs), the doctor's key lines against the newer engine on a real install, the `recognition` field on a running brain (checked against the schema and on a test brain only), the restart line on the live brain, the Whisper glossary on a real phone clip, the vocabulary on a live press, and the updater: it has never run on this Mac, and its `ditto`, `ps` and notification calls ran only as fakes in tests.
+
+Found and decided:
+
+- mlx-audio 0.6.11 is installed in `~/.local/share/habibi-speech/venv`, with Qwen3-ASR 1.7B 8-bit, Nemotron 3.5 streaming 8-bit and Cohere Transcribe 2.0 8-bit in the Hugging Face cache. About 5.5 GB of disk was free afterwards; `uv cache clean` would free about 4.6 GB. My call; nothing was deleted.
+- mlx-audio's server cannot pass the vocabulary to Qwen3-ASR (the command line can). The wave 8 service needs either a small Python script of ours or a patch, which needs my OK.
+- Nemotron's streaming endpoint cannot be told the language and wrote Turkish as garbage on auto.
+- Decisions and known limits are in `docs/PLAN.md`, Round 3 ("Decided and found on 15 Dec").
+- For me to decide, not done: the "TypeScript everywhere" line in `CLAUDE.md` could mention the approved mlx-audio service.
+
+### The dictation bake-off (branch `lane/dictation-bakeoff`, separate from wave 7)
+
+Reviewed, not merged, and not part of wave 7. It scores speech engines on my own voice: I read 80 scripted sentences
+once, and the harness runs every clip through 11 engine variants and reports word errors, term accuracy, false
+corrections (list terms it wrote where I said an ordinary word) and time per clip. The script and the 100-term
+vocabulary are frozen: tests pin their SHA-256. The clips live in `~/Library/Application Support/habibi/dictation-bakeoff/clips`,
+never leave this Mac, and are never training data. mlx-audio's server writes a temporary copy of each clip in `/tmp`
+during a request; the harness deletes those copies when it stops the server. Details in `packages/dictation-bakeoff/README.md`
+on that branch.
+
+Waiting on me:
+
+1. Record the clips: about 36 minutes for the 80 sentences, and I can quit and resume any time. The probe lists my
+   microphones and records 2 seconds; the number after `--device` is the microphone's index in that list. The Arabic
+   sentences are Modern Standard Arabic.
+
+```
+cd ~/Developer/repos/majed-assistant-worktrees/dictation-bakeoff
+pnpm dictation:record -- --probe --device 1
+pnpm dictation:record
+```
+
+2. Run the bake-off, with other heavy work stopped (the report records the machine's load). Apple is scored on English
+   only until the Arabic and Turkish dictation models are installed; until then those rows show as unavailable. The
+   results land in `evals/dictation-results/` (gitignored).
+
+```
+cd ~/Developer/repos/majed-assistant-worktrees/dictation-bakeoff
+pnpm dictation:bakeoff -- --helper ~/Developer/repos/majed-assistant-worktrees/dictation-helper/packages/voice/helper/.build/release/push-to-talk
+```
+
+3. Pick the engines from the results. Wave 8 starts after that.
+
+Not verified: the recorder with a real microphone (only its probe and the lavfi tests ran).
+
+### What was wrong with the updater (branch `fix/updater-command`, merged into `lane/dictation-wave7`)
+
+- The updater agent ran `pnpm --silent --filter brain update`. `update` is a built-in pnpm command, so pnpm updated the
+  brain's dependencies instead of running the package's `update` script. Seen in a scratch copy: the same command with
+  `--dry-run` answers "Unknown option: 'dry-run'" and prints pnpm's own update help.
+- What that did to the live clone: the uncommitted bump of hono (4.13.27), @hono/node-server (2.1.13) and tsx (4.23.16)
+  in `apps/brain/package.json` and `pnpm-lock.yaml`, which I never asked for, and a stuck process. The real updater has
+  never run, so `data/updater.log` has only warnings.
+- Fixed: the plist runs `pnpm --silent --filter brain run update`. A test reads every launchd plist and fails when a pnpm
+  built-in is called without `run`. `pnpm doctor` in three plist comments is now `pnpm run doctor`.
+- The updater itself is safer: a failed step (install, build, restart) stops the run before anything restarts, and the
+  next run retries it even with no new commit (`data/updater-state.json` holds the last fully applied commit). A failure
+  is notified once per commit and step, one run at a time (`data/updater.lock`), and it logs "up to date at <commit>" at
+  most once an hour. It only runs `pnpm install --frozen-lockfile` and `pnpm run autostart`, and every step has a timeout.
+- Not fixed: all three helper `build.sh` files (`packages/voice/helper`, `helpers/whatsapp-send`, `helpers/eventkit`) delete
+  the app before they make the new one, and the brain opens the WhatsApp and EventKit apps whenever it needs them, so a
+  failed build would break WhatsApp sending or the calendar at once. The updater does not change those scripts. It copies
+  the old app aside (`ditto`, which keeps the signature) before each build, puts it back if the build fails and logs
+  that, and retries the same failed commit at most once an hour. A new commit is tried at once.
+- Not checked on the Mac: the installed plist and a real launchd run.
+- The steps to bring it in are in the top entry (steps 1, 2 and 6).
+
 ### Live talk has a mute button on the Mac (branch `assistant/live-talk-mute-button-886111`)
 
 - The live conversation panel has a Mute button. Muted, no audio reaches voice detection or Whisper, half-said words are
@@ -106,6 +264,9 @@ what the change needs: `pnpm install` for a new lockfile, `build.sh` for each Sw
 is reopened), and a restart of the brain and the live services. Never pulls with local changes, on another branch, or
 over local commits. A notification says when it updated or failed; details in `data/updater.log`.
 `pnpm --filter brain update --dry-run` shows what it would do.
+(15 Dec: wrong. `update` is pnpm's own command, so this ran `pnpm update` on the brain package and changed its
+dependencies; it never reached `updater.ts`, and the launchd agent had the same problem. Fixed on
+`fix/updater-command`: the dry run is `pnpm --filter brain run update --dry-run`.)
 
 Push-to-talk heard nothing after the rebuild (11 Dec): the ad-hoc signature changed, and macOS silently refuses an
 app whose old microphone and speech entries no longer match. All three helpers now sign through `helpers/sign.sh`:

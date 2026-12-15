@@ -7,6 +7,7 @@ import { LanguageSchema, type Language } from "./language.js";
 import type { Run } from "./run.js";
 import { StepTimer } from "./timing.js";
 import type { WhisperEngine } from "./whisper-server.js";
+import { isPromptEcho, sanitizePrompt } from "./whisper-prompt.js";
 
 export const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 export const MAX_AUDIO_SECONDS = 120;
@@ -40,14 +41,14 @@ export interface Transcript {
   durationMs: number;
 }
 
-export type Transcriber = (audio: Uint8Array, hint?: Language, timer?: StepTimer) => Promise<Transcript>;
+export type Transcriber = (audio: Uint8Array, hint?: Language, timer?: StepTimer, prompt?: string) => Promise<Transcript>;
 
 /**
  * whisper.cpp on the Metal GPU. ffmpeg first turns any upload into the 16 kHz mono WAV it needs. With an `engine`
  * (whisper-server) the model stays loaded between questions; if it cannot run, the command line is used instead.
  */
 export function createTranscriber(config: VoiceConfig, run: Run, engine?: WhisperEngine): Transcriber {
-  return async (audio, hint, timer = new StepTimer()) => {
+  return async (audio, hint, timer = new StepTimer(), prompt) => {
     if (audio.byteLength === 0) throw new VoiceError("bad_audio", "The audio is empty.");
     const dir = await mkdtemp(join(tmpdir(), "voice-in-"));
     try {
@@ -60,11 +61,21 @@ export function createTranscriber(config: VoiceConfig, run: Run, engine?: Whispe
         throw new VoiceError("bad_audio", "That audio could not be read.");
       }
       if ((await stat(wav)).size > MAX_WAV_BYTES) throw new VoiceError("too_long", `Audio is longer than ${MAX_AUDIO_SECONDS} seconds.`);
-      const heard = await timer.time("whisper", () => runWhisper(config, run, engine, wav, join(dir, "out"), hint));
+      // The prompt is English glossary terms (nothing checks the script). It is sent when the clip is marked English or has
+      // no language mark (auto-detect, decided 15 Dec); never when it is marked Arabic or Turkish, where it could pull Whisper
+      // toward English.
+      // Whatever the caller passes is cleaned and capped here, so a raw string cannot break the argv or the form.
+      // Accepted limits: a clip over 30 s is cut into windows and later ones lose the glossary, and the prompt shows in `ps` while whisper-cli runs.
+      const usable = hint === "en" || hint === undefined ? sanitizePrompt(prompt) : undefined;
+      const heard = await timer.time("whisper", () => runWhisper(config, run, engine, wav, join(dir, "out"), hint, usable));
       const language = LanguageSchema.safeParse(heard.language);
       if (!language.success) throw new VoiceError("unsupported_language", `Detected language "${heard.language}" is not English, Arabic or Turkish.`);
       const text = heard.text.replace(/\s+/g, " ").trim();
       if (!text) throw new VoiceError("no_speech", "No speech was found.");
+      // On a short or silent clip Whisper can answer with the prompt itself: that is no speech.
+      // Accepted: on the auto path a real utterance made only of two or more glossary terms, in the prompt's order, is dropped as an echo too (live talk then hears an empty transcript).
+      // Accepted: an echo followed by other words is not caught.
+      if (usable && isPromptEcho(text, usable)) throw new VoiceError("no_speech", "No speech was found.");
       return { text, language: language.data, durationMs: heard.durationMs };
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -78,16 +89,16 @@ interface Heard {
   durationMs: number;
 }
 
-async function runWhisper(config: VoiceConfig, run: Run, engine: WhisperEngine | undefined, wav: string, base: string, hint: Language | undefined): Promise<Heard> {
+async function runWhisper(config: VoiceConfig, run: Run, engine: WhisperEngine | undefined, wav: string, base: string, hint: Language | undefined, usable: string | undefined): Promise<Heard> {
   if (engine) {
     try {
-      return await engine.infer(wav, hint ?? "auto");
+      return await engine.infer(wav, hint ?? "auto", usable);
     } catch {
       // The server is not installed or would not start: use a fresh whisper-cli process, as before.
     }
   }
   try {
-    await run(config.whisperCli, ["-m", config.model, "-f", wav, "-l", hint ?? "auto", "-oj", "-of", base, "-np"]);
+    await run(config.whisperCli, ["-m", config.model, "-f", wav, "-l", hint ?? "auto", "-oj", "-of", base, "-np", ...(usable ? ["--prompt", usable] : [])]);
   } catch {
     throw new VoiceError("engine_failed", "Whisper failed to run.");
   }

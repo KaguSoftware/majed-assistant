@@ -13,10 +13,18 @@ const MANAGE_VOICES = "System Settings > Accessibility > Spoken Content > System
 const fail = (detail: string, fix: string): DoctorResult => ({ status: "fail", detail, fix });
 
 const RECOGNISER_LANGUAGES = ["en-US", "ar-SA", "tr-TR"] as const;
-const RecogniserLineSchema = z.string().regex(/^((en-US|ar-SA|tr-TR) (ok|missing)|mode (all|english)|min_confidence [0-9.]+)$/);
+const RecogniserLineSchema = z.string().regex(/^((en-US|ar-SA|tr-TR) (ok|missing)|mode (all|english)|min_confidence [0-9.]+|new (en-US|ar-SA|tr-TR) (ok|missing|unsupported))$/);
+type Language = (typeof RECOGNISER_LANGUAGES)[number];
+type NewEngineState = "ok" | "missing" | "unsupported";
 
 export interface Recognisers {
-  states: Record<(typeof RECOGNISER_LANGUAGES)[number], "ok" | "missing">;
+  /** The older on-device recogniser (SFSpeechRecognizer) per language: the wake phrase uses only this. */
+  states: Record<Language, "ok" | "missing">;
+  /**
+   * The newer engine (DictationTranscriber) per language, from `new <locale> <state>` lines. Absent when the helper
+   * is older than these lines (15 Dec): then a key with no older recogniser is "not known", never guessed off.
+   */
+  newEngine?: Record<Language, NewEngineState>;
   /** VOICE_APPLE_MODE as the helper reads it. A helper that does not print it is from before the setting, which means `all`. */
   mode: "all" | "english";
   /** The minimum confidence English-only mode is using, when the helper says. */
@@ -27,12 +35,16 @@ export interface Recognisers {
 export function parseRecognisers(stdout: string): Recognisers | undefined {
   const lines = stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   const found = new Map<string, string>();
+  const fresh = new Map<string, NewEngineState>();
   let mode: string | undefined;
   let minConfidence: number | undefined;
   for (const line of lines) {
     if (!RecogniserLineSchema.safeParse(line).success) return undefined;
-    const [key, state] = line.split(" ") as [string, string];
-    if (key === "min_confidence") {
+    const [key, state, third] = line.split(" ") as [string, string, string | undefined];
+    if (key === "new") {
+      if (fresh.has(state)) return undefined;
+      fresh.set(state, third as NewEngineState);
+    } else if (key === "min_confidence") {
       const value = z.number().min(0.5).max(1).safeParse(Number(state));
       if (minConfidence !== undefined || !value.success) return undefined;
       minConfidence = value.data;
@@ -45,8 +57,11 @@ export function parseRecognisers(stdout: string): Recognisers | undefined {
     }
   }
   if (found.size !== RECOGNISER_LANGUAGES.length) return undefined;
+  // The new-engine lines are all three or none.
+  if (fresh.size !== 0 && fresh.size !== RECOGNISER_LANGUAGES.length) return undefined;
   return {
     states: Object.fromEntries(RECOGNISER_LANGUAGES.map((language) => [language, found.get(language)])) as Recognisers["states"],
+    ...(fresh.size === 0 ? {} : { newEngine: Object.fromEntries(RECOGNISER_LANGUAGES.map((language) => [language, fresh.get(language)])) as Record<Language, NewEngineState> }),
     mode: mode === "english" ? "english" : "all",
     ...(minConfidence === undefined ? {} : { minConfidence }),
   };
@@ -133,21 +148,49 @@ export function createDoctorChecks(config: VoiceConfig, run: Run, helperBinary: 
         }
         const parsed = parseRecognisers(stdout);
         if (!parsed) return warn("on-device recognition was not checked: the Mac helper gave an unexpected answer, so it needs rebuilding", rebuild);
-        const { states, mode, minConfidence } = parsed;
+        const { states, newEngine, mode, minConfidence } = parsed;
+        // The hotkey has one key per language. A key works when its newer engine's model is on this Mac (pressing the
+        // key downloads it) or its older recogniser is. VOICE_APPLE_MODE and the all-three rule belong to the wake
+        // phrase alone, which uses only the older recogniser.
+        const keyNames = { "en-US": "English", "ar-SA": "Arabic", "tr-TR": "Turkish" } as const;
+        const keyState = (language: Language): "on" | "off" | "unknown" => {
+          if (states[language] === "ok" || newEngine?.[language] === "ok") return "on";
+          return newEngine ? "off" : "unknown";
+        };
+        const named = (wanted: "on" | "off" | "unknown") => RECOGNISER_LANGUAGES.filter((language) => keyState(language) === wanted).map((language) => keyNames[language]);
+        // A key the older recogniser alone serves works only while Push to Talk has the Speech Recognition permission;
+        // the newer engine does not need it. An older helper does not say which engine serves a key, so no note then.
+        const onlyOlder = (language: Language) => states[language] === "ok" && newEngine !== undefined && newEngine[language] !== "ok";
+        const keysOn = RECOGNISER_LANGUAGES.filter((language) => keyState(language) === "on").map((language) =>
+          onlyOlder(language) ? `${keyNames[language]} (needs the Speech Recognition permission)` : keyNames[language],
+        );
+        const [keysOff, keysUnknown] = [named("off"), named("unknown")];
+        const keys =
+          `Hotkey keys on: ${keysOn.join(", ") || "none"}` +
+          (keysOff.length > 0 ? `; off: ${keysOff.join(", ")}` : "") +
+          (keysUnknown.length > 0 ? `; not known, rebuild the helper: ${keysUnknown.join(", ")}` : "") +
+          ".";
+        const keyFixes = [...keysOff, ...keysUnknown].map((name) =>
+          name === "English"
+            ? "English key: add English in System Settings > Keyboard > Dictation"
+            : `${name} key: press the ${name} key once (its model downloads) or add ${name} in System Settings > Keyboard > Dictation`,
+        );
+        const wakeFix = "wake phrase: System Settings > Keyboard > Dictation > Languages: add the missing languages and let them download (it uses the older recogniser, which pressing a key does not install)";
+        const fixes = (wake: boolean) => [...keyFixes, ...(wake ? [wakeFix] : [])].join("; ");
         if (mode === "english") {
           if (states["en-US"] === "missing") {
-            return fail("English-only mode is on, but English has no on-device recognition, so no voice question on the Mac can be recognised", "System Settings > Keyboard > Dictation > Languages: add English and let it download");
+            return fail(`English-only mode is on, but the older English recogniser is missing, so the wake phrase recognises nothing. ${keys}`, fixes(true));
           }
           return warn(
-            `English-only mode is on (minimum confidence ${minConfidence ?? "default"}): English is recognised on this Mac, and Arabic and Turkish spoken through the hotkey rely on the confidence check: a low-confidence result is not used and you are asked to say it again`,
-            "set VOICE_APPLE_MODE=all once Arabic and Turkish dictation are downloaded, or raise VOICE_APPLE_MIN_CONFIDENCE if they are misread as English",
+            `English-only mode is on for the wake phrase (minimum confidence ${minConfidence ?? "default"}): Arabic and Turkish after it rely on the confidence check, so a low-confidence result is not used and you are asked to say it again. ${keys}`,
+            [...keyFixes, "set VOICE_APPLE_MODE=all for the wake phrase once all three languages are in System Settings > Keyboard > Dictation > Languages, or raise VOICE_APPLE_MIN_CONFIDENCE if they are misread as English"].join("; "),
           );
         }
         const missing = RECOGNISER_LANGUAGES.filter((language) => states[language] === "missing");
-        if (missing.length === 0) return ok("all-languages mode: English, Arabic and Turkish are recognised on this Mac");
+        if (missing.length === 0) return ok(`English, Arabic and Turkish are recognised on this Mac: all three hotkey keys and the wake phrase work. ${keys}`);
         return fail(
-          `no on-device recognition for ${missing.join(", ")}; no voice question on the Mac is recognised until all three languages are there (or VOICE_APPLE_MODE=english is set)`,
-          "System Settings > Keyboard > Dictation > Languages: add the missing languages and let them download",
+          `the wake phrase's older recogniser is missing ${missing.join(", ")}, so the wake phrase recognises nothing until all three are there (or VOICE_APPLE_MODE=english is set). ${keys}`,
+          fixes(true),
         );
       },
     },

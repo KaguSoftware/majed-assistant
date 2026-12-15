@@ -238,12 +238,16 @@ export interface TestBrainOptions {
   qwenThinkingModel?: string;
   /** How long the thinking model lingers after its answer. Default 0 here: the swap back starts straight away. */
   thinkingLingerMs?: number;
+  /** Reuse another test brain's local store, as a restarted brain would. Default a fresh in-memory one. */
+  store?: LocalStore;
 }
 
 export function testBrain(options: TestBrainOptions = {}) {
   const notes: DummyNote[] = [];
   const sent: Array<{ to: string; text: string }> = [];
   const cloudRows: CloudLogRow[] = [];
+  /** The brain's own log lines (BrainDeps.log), kept here instead of printed. */
+  const logs: string[] = [];
   const sink: CloudLogSink = {
     async send(rows) {
       if (options.cloudDown) throw new Error("supabase down");
@@ -251,7 +255,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     },
   };
   const now = options.now ?? (() => new Date());
-  const store = new LocalStore(":memory:");
+  const store = options.store ?? new LocalStore(":memory:");
   const cloud = new CloudLog(store, sink, now);
   const mcpRuns = new McpRuns();
   const qwenModel = options.qwenModel ?? "qwen3:8b";
@@ -280,6 +284,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     ...(options.people ? { people: options.people } : {}),
     ...(options.terms ? { terms: options.terms } : {}),
     now,
+    log: (line) => logs.push(line),
   });
   mcpApp = createMcpApp(brain.gateway, mcpRuns);
 
@@ -292,7 +297,7 @@ export function testBrain(options: TestBrainOptions = {}) {
   const api = createApi(brain, auth);
 
   /** Sends a chat message through the HTTP API and returns the parsed event stream. */
-  async function chat(message: string, extra: { conversationId?: string; token?: string; think?: boolean; voice?: "continue" | "new" } = {}) {
+  async function chat(message: string, extra: { conversationId?: string; token?: string; think?: boolean; voice?: "continue" | "new"; recognition?: unknown } = {}) {
     const { token = OWNER_TOKEN, ...body } = extra;
     const response = await api.request("/v1/chat", {
       method: "POST",
@@ -317,7 +322,7 @@ export function testBrain(options: TestBrainOptions = {}) {
     return { status: response.status, json: (await response.json()) as any };
   }
 
-  return { brain, api, store, cloud, cloudRows, ollama, claude, mcpRuns, mcpApp, notes, sent, chat, call };
+  return { brain, api, store, cloud, cloudRows, logs, ollama, claude, mcpRuns, mcpApp, notes, sent, chat, call };
 }
 
 /** Parses an SSE body and checks every event against the API schema. */

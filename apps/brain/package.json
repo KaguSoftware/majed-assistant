@@ -11,7 +11,8 @@
     "doctor": "tsx src/doctor-cli.ts",
     "login": "tsx src/login-cli.ts",
     "feedback:sweep": "tsx src/feedback-sweep.ts",
-    "update": "tsx src/updater.ts"
+    "update": "tsx src/updater.ts",
+    "approval:cases": "tsx src/voice-approval-cases.ts"
   },
   "dependencies": {
     "@assistant/mcp-server": "workspace:*",
