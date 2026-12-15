@@ -1,18 +1,30 @@
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { existsSync, rmSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { execFile } from "node:child_process";
-import { listAudioDevices, startRecording, type AudioDevice } from "./ffmpeg.ts";
-import { loadManifest, nextPending, progress, saveManifest, withEntry } from "./manifest.ts";
-import { clipsDir, repoRoot } from "./paths.ts";
+import { discard, installRecordingCleanup, killAllRecordingsNow, listAudioDevices, microphoneInput, startRecording, trimTail, type AudioDevice } from "./ffmpeg.ts";
+import { acquireRecorderLock } from "./lock.ts";
+import { deviceChanged, loadManifest, nextPending, progress, saveManifest, withEntry } from "./manifest.ts";
+import { clipsDir } from "./paths.ts";
 import { loadScript, NOISE_INSTRUCTION } from "./script.ts";
 import { wavSeconds } from "./wav.ts";
 
-const MIC_WARMUP_MS = 1200;
+/** Cut from the end of every take: the Enter keypress and the hand moving. */
+const TAIL_TRIM_SECONDS = 0.3;
+const GREEN = "\u001b[32m";
+const RESET = "\u001b[0m";
+
+installRecordingCleanup();
 const rl = createInterface({ input: process.stdin, output: process.stdout });
+// Raw mode: Ctrl-C reaches readline, not the process group. Stop every ffmpeg before leaving.
+rl.on("SIGINT", () => {
+  killAllRecordingsNow();
+  console.log("\nStopped. Nothing half-recorded is kept; run the same command to resume.");
+  process.exit(130);
+});
 const ask = (q: string) => rl.question(q);
 
 async function pickDevice(): Promise<AudioDevice> {
@@ -28,75 +40,102 @@ async function pickDevice(): Promise<AudioDevice> {
   }
 }
 
-/** `--probe`: list devices and record 2 seconds into a temp folder, to check ffmpeg and the microphone permission. */
-async function probe(): Promise<void> {
+/** `--probe [--device N]`: list devices and record 2 seconds into a temp folder. N is the avfoundation index shown in the list. */
+async function probe(deviceIndex: number | undefined): Promise<void> {
   const devices = await listAudioDevices();
   console.log(devices.length ? devices.map((d) => `[${d.index}] ${d.name}`).join("\n") : "no audio devices found");
-  const device = devices[Number(process.env.DEVICE ?? 0)] ?? devices[0];
-  if (!device) process.exit(1);
+  const device = deviceIndex === undefined ? devices[0] : devices.find((d) => d.index === deviceIndex);
+  if (!device) throw new Error(deviceIndex === undefined ? "no audio devices" : `no audio device with index ${deviceIndex}`);
   const dir = await mkdtemp(join(tmpdir(), "bakeoff-probe-"));
   try {
-    const file = join(dir, "probe.wav");
-    const rec = startRecording(device.index, file);
+    const file = join(dir, "probe.part.wav");
+    const rec = startRecording(microphoneInput(device.index), file);
+    await rec.ready;
     await new Promise((r) => setTimeout(r, 2000));
     await rec.stop();
-    const bytes = await readFile(file);
-    console.log(`recorded ${wavSeconds(bytes).toFixed(2)} s from [${device.index}] ${device.name} (${(await stat(file)).size} bytes)`);
+    console.log(`recorded ${wavSeconds(await readFile(file)).toFixed(2)} s from [${device.index}] ${device.name} (${(await stat(file)).size} bytes)`);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
 async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
   const { values } = parseArgs({
-    options: { probe: { type: "boolean" }, "retry-skipped": { type: "boolean" }, dir: { type: "string" } },
+    args: argv[0] === "--" ? argv.slice(1) : argv,
+    options: { probe: { type: "boolean" }, device: { type: "string" }, "retry-skipped": { type: "boolean" }, dir: { type: "string" } },
+    strict: true,
   });
-  if (values.probe) return probe();
-  const dir = values.dir ?? clipsDir(repoRoot());
+  if (values.device !== undefined && !/^\d+$/.test(values.device)) throw new Error("--device must be the avfoundation index from the list, a number");
+  if (values.probe) return probe(values.device === undefined ? undefined : Number(values.device));
+  const dir = values.dir ?? clipsDir();
   await mkdir(dir, { recursive: true });
+  const release = await acquireRecorderLock(dir);
+  process.on("exit", () => {
+    try {
+      // The lock is removed on a normal exit; a crash leaves a dead pid, which the next run replaces.
+      rmSync(join(dir, "recording.lock"), { force: true });
+    } catch {}
+  });
   const script = await loadScript();
   let manifest = await loadManifest(dir);
   const fileExists = (f: string) => existsSync(join(dir, f));
   console.log(`Clips go to ${dir} (local only, never uploaded, never training data).`);
   const device = await pickDevice();
+  const previous = deviceChanged(manifest, device.name);
+  if (previous) console.log(`Warning: earlier clips were recorded with "${previous}"; this one is "${device.name}". Mixing microphones skews the comparison.`);
+  manifest = { ...manifest, device: device.name };
+  await saveManifest(dir, manifest);
   let sentence = nextPending(script, manifest, { includeSkipped: values["retry-skipped"] === true, fileExists });
   while (sentence) {
     const p = progress(script, manifest);
     console.log(`\n[${p.kept + p.skipped + 1}/${p.total}] (${sentence.lang}, ${sentence.category})`);
     console.log(`\n    ${sentence.text}\n`);
+    if (sentence.spoken) console.log(`    Say it as: ${sentence.spoken}\n`);
     if (sentence.category === "noise") console.log(`    ${NOISE_INSTRUCTION}\n`);
-    const file = `${sentence.id}.wav`;
-    const out = join(dir, file);
+    const finalFile = `${sentence.id}.wav`;
+    const part = join(dir, `${sentence.id}.part.wav`);
     const cmd = (await ask("Enter to record (s = skip, q = quit): ")).trim().toLowerCase();
     if (cmd === "q") break;
     if (cmd === "s") {
       manifest = withEntry(manifest, { id: sentence.id, status: "skipped", recordedAt: new Date().toISOString() });
       await saveManifest(dir, manifest);
     } else {
-      const rec = startRecording(device.index, out);
-      // ffmpeg needs about a second to open the microphone: anything said before the sound would be cut off.
-      await new Promise((r) => setTimeout(r, MIC_WARMUP_MS));
-      execFile("afplay", ["/System/Library/Sounds/Pop.aiff"], () => {});
-      await ask("Recording (speak now). Enter to stop. ");
+      const rec = startRecording(microphoneInput(device.index), part);
+      try {
+        await rec.ready;
+      } catch (error) {
+        console.log(`Could not start recording: ${error instanceof Error ? error.message : error}`);
+        await discard(part);
+        continue;
+      }
+      // Only now is audio really being captured: anything said earlier would have been cut off.
+      console.log(`${GREEN}● RECORDING: speak now${RESET}`);
+      await ask("Enter to stop. ");
       await rec.stop();
-      const seconds = wavSeconds(await readFile(out));
-      console.log(`Recorded ${seconds.toFixed(1)} s.`);
+      const trimmed = await trimTail(part, TAIL_TRIM_SECONDS);
+      const seconds = wavSeconds(await readFile(part));
+      console.log(`Recorded ${seconds.toFixed(1)} s (last ${trimmed.toFixed(1)} s trimmed).`);
       let decided = false;
       for (;;) {
         const choice = (await ask("[k]eep, [r]edo, [s]kip, [p]lay back: ")).trim().toLowerCase();
         if (choice === "p") {
-          await new Promise<void>((resolve) => execFile("afplay", [out], () => resolve()));
+          await new Promise<void>((resolve) => execFile("afplay", [part], () => resolve()));
           continue;
         }
-        if (choice === "r") break;
+        if (choice === "r") {
+          await discard(part);
+          break;
+        }
         if (choice === "k" || choice === "") {
-          manifest = withEntry(manifest, { id: sentence.id, status: "kept", file, durationSeconds: seconds, recordedAt: new Date().toISOString() });
+          await rename(part, join(dir, finalFile));
+          manifest = withEntry(manifest, { id: sentence.id, status: "kept", file: finalFile, durationSeconds: seconds, trimmedTailSeconds: trimmed, recordedAt: new Date().toISOString() });
           await saveManifest(dir, manifest);
           decided = true;
           break;
         }
         if (choice === "s") {
-          await rm(out, { force: true });
+          await discard(part);
           manifest = withEntry(manifest, { id: sentence.id, status: "skipped", recordedAt: new Date().toISOString() });
           await saveManifest(dir, manifest);
           decided = true;
@@ -107,12 +146,14 @@ async function main(): Promise<void> {
     }
     sentence = nextPending(script, manifest, { includeSkipped: values["retry-skipped"] === true, fileExists });
   }
+  await release();
   const p = progress(script, manifest);
   console.log(`\nDone for now: ${p.kept} kept, ${p.skipped} skipped, of ${p.total}. Run the same command to resume.`);
   rl.close();
 }
 
 main().catch((e) => {
+  killAllRecordingsNow();
   console.error(e instanceof Error ? e.message : e);
   process.exit(1);
 });

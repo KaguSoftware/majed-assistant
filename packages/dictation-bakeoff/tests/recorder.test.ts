@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseAudioDevices, recordArgs } from "../src/ffmpeg.ts";
+import { microphoneInput, parseAudioDevices, recordArgs } from "../src/ffmpeg.ts";
 import { emptyManifest, loadManifest, nextPending, progress, saveManifest, withEntry } from "../src/manifest.ts";
 import { parseScript } from "../src/script.ts";
 import { wavSeconds } from "../src/wav.ts";
@@ -60,7 +60,7 @@ describe("ffmpeg helpers", () => {
     ]);
   });
   it("record args: 16 kHz mono 16-bit WAV from the chosen avfoundation device, as argv", () => {
-    const args = recordArgs(1, "/x/s01.wav");
+    const args = recordArgs(microphoneInput(1), "/x/s01.wav");
     expect(args).toEqual(expect.arrayContaining(["-f", "avfoundation", "-i", ":1", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"]));
     expect(args.at(-1)).toBe("/x/s01.wav");
   });

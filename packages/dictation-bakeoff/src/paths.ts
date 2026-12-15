@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,8 +15,11 @@ export function repoRoot(from: string = dirname(fileURLToPath(import.meta.url)))
 }
 
 export const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-/** Recordings and manifest: under data/, which is gitignored. They never leave this Mac. */
-export const clipsDir = (root: string) => join(root, "data", "dictation-bakeoff", "clips");
+/**
+ * Recordings and manifest. Outside every checkout and worktree, so removing a worktree cannot delete them. They never
+ * leave this Mac and are never training data. `--dir` overrides.
+ */
+export const clipsDir = (home: string = homedir()) => join(home, "Library", "Application Support", "habibi", "dictation-bakeoff", "clips");
 /** Per-clip transcripts: gitignored, local only. */
 export const resultsDir = (root: string) => join(root, "evals", "dictation-results");
 export const SCRIPT_FILE = join(packageDir, "script", "script.json");

@@ -9,12 +9,16 @@ export const ClipEntrySchema = z.object({
   /** File name inside the clips folder; present when kept. */
   file: z.string().optional(),
   durationSeconds: z.number().nonnegative().optional(),
+  /** Seconds cut from the end so the Enter keypress is not in the clip. */
+  trimmedTailSeconds: z.number().nonnegative().optional(),
   recordedAt: z.string(),
 });
 export type ClipEntry = z.infer<typeof ClipEntrySchema>;
 
 export const ManifestSchema = z.object({
   version: z.literal(1),
+  /** Name of the microphone the clips were recorded with. */
+  device: z.string().optional(),
   clips: z.array(ClipEntrySchema),
 });
 export type Manifest = z.infer<typeof ManifestSchema>;
@@ -38,7 +42,7 @@ export async function saveManifest(dir: string, manifest: Manifest): Promise<voi
   await rename(temp, target);
 }
 
-/** Records or replaces the entry for a clip, keeping manifest order stable. */
+/** Records or replaces the entry for a clip; a replaced entry moves to the end. Script order comes from the script, not the manifest. */
 export function withEntry(manifest: Manifest, entry: ClipEntry): Manifest {
   const rest = manifest.clips.filter((c) => c.id !== entry.id);
   return { ...manifest, clips: [...rest, entry] };
@@ -62,4 +66,9 @@ export function progress(script: Script, manifest: Manifest): { kept: number; sk
   const ids = new Set(script.sentences.map((s) => s.id));
   const mine = manifest.clips.filter((c) => ids.has(c.id));
   return { kept: mine.filter((c) => c.status === "kept").length, skipped: mine.filter((c) => c.status === "skipped").length, total: script.sentences.length };
+}
+
+/** The microphone the manifest was recorded with, when it differs from `name` (so a resume can warn); undefined otherwise. */
+export function deviceChanged(manifest: Manifest, name: string): string | undefined {
+  return manifest.device !== undefined && manifest.device !== name && manifest.clips.length > 0 ? manifest.device : undefined;
 }
