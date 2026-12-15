@@ -21,6 +21,10 @@ const { brain, auth, mcpRuns, cloud, store, host, vocabulary, check } = await co
 const interrupted = await brain.gateway.recoverInterrupted().catch(() => []);
 if (interrupted.length > 0) host.log.warn(`${interrupted.length} draft(s) stopped mid-run by a crash were marked failed`);
 
+// vocabulary.json for the speech engines: written now (in the background, before the first doctor run), then
+// refreshed whenever it is over an hour old (checked every 5 minutes, so a Mac that slept catches up).
+const vocabularyRefresher = startVocabularyRefresh(vocabulary, config.dataDir, host.log);
+
 async function doctor(): Promise<void> {
   const checks = await check();
   brain.health = { checkedAt: new Date().toISOString(), checks };
@@ -41,15 +45,14 @@ process.stderr.write(`${formatDoctor(brain.health?.checks ?? [])}\n`);
 // The memory check still runs first, so a full Mac skips the load instead of swapping.
 if (config.qwenPreload || shouldWarmUp(config.qwenModel)) void brain.preload().then((ready) => host.log.info(ready ? "qwen: prompt and tools read, ready for the first question" : "qwen: preload skipped (Ollama did not answer, or not enough free memory); the first question loads it"));
 
-// vocabulary.json for the speech engines: written now (in the background) and then every hour.
 const timers = [
-  startVocabularyRefresh(vocabulary, config.dataDir, host.log),
   setInterval(() => void doctor().catch(() => {}), DOCTOR_EVERY_MS),
   setInterval(() => void cloud.flush().catch(() => {}), FLUSH_EVERY_MS),
 ];
 
 function shutdown(): void {
   for (const timer of timers) clearInterval(timer);
+  vocabularyRefresher.stop();
   api.close();
   mcp.close();
   store.close();
