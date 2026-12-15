@@ -9,12 +9,17 @@
  *      the live conversation services;
  *   3. writes one line per step to data/updater.log and shows a macOS notification with the outcome.
  *
+ * A step that fails stops the run before anything is restarted, and the commit counts as applied only when every
+ * step passed (data/updater-state.json), so the next run retries what failed even with no new commit. A failure is
+ * notified once per commit and step. Only one run at a time (data/updater.lock).
+ *
  * It never merges, rebases, resets or discards anything: a checkout with local changes or on another branch is
  * left alone and the notification says why. `pnpm --filter brain run update --dry-run` shows what it would do.
  */
 import { execFile } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
 import { REPO_ROOT } from "./config.js";
 import { loadEnvFile } from "./env.js";
 
@@ -55,12 +60,58 @@ export function planFor(changed: readonly string[]): Plan {
   };
 }
 
+/** What a call gets when it passes no timeout of its own (git, pkill): nothing may wait forever. */
+export const DEFAULT_TIMEOUT_MS = 120_000;
+const QUICK_TIMEOUT_MS = 60_000;
+export const execTimeout = (options: { timeoutMs?: number }) => options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+const UPDATER_PLIST = "apps/brain/launchd/com.majed.assistant.updater.plist";
+const UP_TO_DATE_EVERY_MS = 3_600_000;
+
+/** What the updater remembers between runs. Anything that does not match counts as nothing remembered. */
+const StateSchema = z.object({
+  /** The last commit whose steps all passed. */
+  applied: z.string().min(1).optional(),
+  /** `<commit> <step>` of the failure already notified. */
+  notified: z.string().optional(),
+  upToDate: z.object({ sha: z.string(), at: z.number() }).optional(),
+});
+type State = z.infer<typeof StateSchema>;
+const STATE_FILE = "updater-state.json";
+
+async function loadState(dataDir: string): Promise<State> {
+  try {
+    return StateSchema.parse(JSON.parse(await readFile(path.join(dataDir, STATE_FILE), "utf8")));
+  } catch {
+    return {};
+  }
+}
+const saveState = (dataDir: string, state: State) => mkdir(dataDir, { recursive: true }).then(() => writeFile(path.join(dataDir, STATE_FILE), JSON.stringify(state)));
+
+/** Runs `fn` only when no other run is alive: data/updater.lock holds the pid, and a dead pid's lock is stale. */
+export async function withLock<T>(dataDir: string, pid: number, isAlive: (pid: number) => boolean, fn: () => Promise<T>): Promise<T> {
+  const file = path.join(dataDir, "updater.lock");
+  await mkdir(dataDir, { recursive: true });
+  const holder = Number.parseInt(await readFile(file, "utf8").catch(() => ""), 10);
+  if (Number.isInteger(holder) && holder !== pid && isAlive(holder)) throw new Error(`the updater is already running (pid ${holder})`);
+  await writeFile(file, String(pid));
+  try {
+    return await fn();
+  } finally {
+    await rm(file, { force: true });
+  }
+}
+
 export interface UpdateOptions {
   repo: string;
   uid: number;
   pnpm: string;
   exec: Exec;
   log: (line: string) => void;
+  /** Where updater-state.json lives (the brain's data folder). */
+  dataDir: string;
+  /** The clock, for the hourly "up to date" line. */
+  now?: () => number;
   dryRun?: boolean;
   /** For the notification; off in tests. */
   notify?: (title: string, text: string) => Promise<void>;
@@ -72,10 +123,14 @@ export interface UpdateResult {
   to?: string;
   problems: string[];
   skipped?: string;
+  /** A failure that has not been notified for this commit and step yet. */
+  notify?: boolean;
 }
 
 export async function update(o: UpdateOptions): Promise<UpdateResult> {
-  const git = (...args: string[]) => o.exec("git", ["-C", o.repo, ...args]).then((s) => s.trim());
+  const git = (...args: string[]) => o.exec("git", ["-C", o.repo, ...args], { timeoutMs: QUICK_TIMEOUT_MS }).then((s) => s.trim());
+  const isAncestor = (a: string, b: string) => o.exec("git", ["-C", o.repo, "merge-base", "--is-ancestor", a, b], { timeoutMs: QUICK_TIMEOUT_MS }).then(() => true, () => false);
+  const now = (o.now ?? Date.now)();
   const branch = await git("rev-parse", "--abbrev-ref", "HEAD");
   if (branch !== "main") return { updated: false, problems: [], skipped: `the checkout is on ${branch}, not main` };
   // Untracked files are fine (data/, .env.local are ignored anyway); changes to tracked files are not.
@@ -85,17 +140,31 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
   await git("fetch", "--quiet", "origin", "main");
   const from = await git("rev-parse", "HEAD");
   const to = await git("rev-parse", "origin/main");
-  if (from === to) return { updated: false, problems: [] };
-  if ((await o.exec("git", ["-C", o.repo, "merge-base", "--is-ancestor", from, to]).then(() => true, () => false)) === false) {
+  if (from !== to && !(await isAncestor(from, to))) {
     return { updated: false, problems: [], skipped: "main here has commits that are not on GitHub, so nothing was pulled" };
   }
-  const changed = (await git("diff", "--name-only", from, to)).split("\n").filter(Boolean);
+  const state = await loadState(o.dataDir);
+  // What the steps are planned from: the last fully applied commit, else the commit before this fast-forward.
+  const applied = state.applied && (await isAncestor(state.applied, to)) ? state.applied : undefined;
+  const since = applied ?? from;
+  if (since === to) {
+    const quiet = state.upToDate?.sha === to && now - state.upToDate.at < UP_TO_DATE_EVERY_MS;
+    if (!quiet && !o.dryRun) {
+      o.log(`up to date at ${to.slice(0, 7)}`);
+      await saveState(o.dataDir, { ...state, applied: to, upToDate: { sha: to, at: now } });
+    } else if (!o.dryRun && state.applied !== to) await saveState(o.dataDir, { ...state, applied: to });
+    return { updated: false, problems: [] };
+  }
+  const changed = (await git("diff", "--name-only", since, to)).split("\n").filter(Boolean);
   const plan = planFor(changed);
-  o.log(`${from.slice(0, 7)} -> ${to.slice(0, 7)}: ${changed.length} files; plan ${JSON.stringify(plan)}`);
+  o.log(`${since.slice(0, 7)} -> ${to.slice(0, 7)}: ${changed.length} files; plan ${JSON.stringify(plan)}`);
   if (o.dryRun) return { updated: false, from, to, problems: [], skipped: "dry run" };
 
   const problems: string[] = [];
+  let failedStep = "";
+  /** Runs one step. After the first failure nothing else runs, so nothing is restarted onto a half-done update. */
   const step = async (what: string, cmd: string, args: string[], cwd = o.repo, timeoutMs = 600_000) => {
+    if (problems.length) return false;
     try {
       await o.exec(cmd, args, { cwd, timeoutMs });
       o.log(`ok   ${what}`);
@@ -104,21 +173,20 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
       const message = (error as Error).message.trim().split("\n").slice(-3).join(" ");
       o.log(`FAIL ${what}: ${message}`);
       problems.push(`${what}: ${message}`);
+      failedStep = what;
       return false;
     }
   };
 
-  await step("pull", "git", ["-C", o.repo, "merge", "--ff-only", "--quiet", to]);
-  if (problems.length) return { updated: false, from, to, problems };
+  if (from !== to) await step("pull", "git", ["-C", o.repo, "merge", "--ff-only", "--quiet", to]);
   if (plan.install) await step("pnpm install", o.pnpm, ["install", "--frozen-lockfile"]);
   for (const dir of plan.rebuild) await step(`rebuild ${dir}`, "/bin/sh", [path.join(o.repo, dir, "build.sh")], path.join(o.repo, dir), 900_000);
-  // Reinstalling restarts every agent, the updater itself included, so it goes last of the restarts below.
   if (plan.restartBrain) await step("restart the brain", "launchctl", ["kickstart", "-k", `gui/${o.uid}/${BRAIN_LABEL}`]);
   if (plan.restartLive) for (const label of LIVE_LABELS) await step(`restart ${label}`, "launchctl", ["kickstart", "-k", `gui/${o.uid}/${label}`]);
-  if (plan.reopenPushToTalk && !problems.some((p) => p.startsWith(`rebuild ${PUSH_TO_TALK}`))) {
+  if (plan.reopenPushToTalk && problems.length === 0) {
     // Quit the old build (it may not be running) and open the new one.
-    await o.exec("pkill", ["-x", "push-to-talk"]).catch(() => "");
-    await step("open Push to Talk", "open", [path.join(o.repo, PUSH_TO_TALK, ".build/PushToTalk.app")]);
+    await o.exec("pkill", ["-x", "push-to-talk"], { timeoutMs: QUICK_TIMEOUT_MS }).catch(() => "");
+    await step("open Push to Talk", "open", [path.join(o.repo, PUSH_TO_TALK, ".build/PushToTalk.app")], o.repo, QUICK_TIMEOUT_MS);
   }
   // Last: it reloads every agent except this updater.
   // ASSISTANT_UPDATER_RUN keeps autostart from unloading this updater mid-run.
@@ -126,12 +194,24 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
     process.env["ASSISTANT_UPDATER_RUN"] = "1";
     await step("reinstall the launchd agents", o.pnpm, ["run", "autostart"]);
   }
+
+  if (problems.length) {
+    const key = `${to} ${failedStep}`;
+    const first = state.notified !== key;
+    // Remember where the retry starts from: the fast-forward may already have moved HEAD, so "before it" is lost otherwise.
+    await saveState(o.dataDir, { ...state, applied: since, notified: key });
+    return { updated: false, from, to, problems, ...(first ? { notify: true } : {}) };
+  }
+  // Every step passed: this commit counts as applied.
+  const { notified: _done, ...rest } = state;
+  await saveState(o.dataDir, { ...rest, applied: to });
+  if (changed.includes(UPDATER_PLIST)) o.log("the updater's own agent changed: run pnpm run autostart (it is not reloaded while it runs)");
   return { updated: true, from, to, problems };
 }
 
 const realExec: Exec = (cmd, args, options = {}) =>
   new Promise((resolve, reject) =>
-    execFile(cmd, args, { cwd: options.cwd, timeout: options.timeoutMs ?? 120_000, maxBuffer: 16 * 1024 * 1024, env: process.env }, (error, stdout, stderr) =>
+    execFile(cmd, args, { cwd: options.cwd, timeout: execTimeout(options), maxBuffer: 16 * 1024 * 1024, env: process.env }, (error, stdout, stderr) =>
       error ? reject(new Error(`${cmd} ${args.join(" ")}: ${stderr || error.message}`)) : resolve(stdout),
     ),
   );
@@ -150,11 +230,20 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   // launchd sends stdout to data/updater.log.
   const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
   const pnpm = (await realExec("/usr/bin/which", ["pnpm"]).catch(() => "")).trim() || "pnpm";
+  const dataDir = path.join(REPO_ROOT, "data");
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+  };
   try {
-    const result = await update({ repo: REPO_ROOT, uid: process.getuid?.() ?? 501, pnpm, exec: realExec, log, dryRun });
+    const result = await withLock(dataDir, process.pid, isAlive, () => update({ repo: REPO_ROOT, uid: process.getuid?.() ?? 501, pnpm, exec: realExec, log, dryRun, dataDir }));
     if (result.skipped && result.skipped !== "dry run") log(`skipped: ${result.skipped}`);
     if (result.updated && result.problems.length === 0) await notify("Assistant updated", "The latest version is running.");
-    else if (result.problems.length) await notify("Assistant update had a problem", `${result.problems.length} step(s) failed. See data/updater.log.`);
+    else if (result.notify) await notify("Assistant update had a problem", `${result.problems.length} step(s) failed. See data/updater.log.`);
     if (result.problems.length) process.exitCode = 1;
   } catch (error) {
     log(`FAIL ${(error as Error).message}`);

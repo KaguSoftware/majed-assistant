@@ -97,7 +97,7 @@ export interface AutostartOptions {
   log: (line: string) => void;
   /**
    * Set when the updater runs this: its own agent is left loaded, since unloading it would stop the very run
-   * doing the install. A change to the updater's plist then takes effect at the next login.
+   * doing the install. So a change to the updater's own plist does not take effect until I run `pnpm run autostart` by hand; the updater logs that.
    */
   fromUpdater?: boolean;
   /** Pause between bootstrap tries. Tests pass a no-op. */

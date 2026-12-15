@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { planFor, update, type Exec } from "./updater.js";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { DEFAULT_TIMEOUT_MS, execTimeout, planFor, update, withLock, type Exec } from "./updater.js";
+
+const dirs: string[] = [];
+afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 /** A fake shell: git answers from `state`, every other command is recorded and succeeds unless listed in `fail`. */
 function fakeShell(state: { branch?: string; dirty?: string; head: string; remote: string; changed: string[]; ancestor?: boolean }, fail: string[] = []) {
@@ -19,6 +25,7 @@ function fakeShell(state: { branch?: string; dirty?: string; head: string; remot
         return "";
       }
       if (sub[0] === "diff") return state.changed.join("\n");
+      if (sub[0] === "merge" && !fail.some((f) => line.includes(f))) state.head = state.remote;
     }
     if (fail.some((f) => line.includes(f))) throw new Error(`${line} failed`);
     return "";
@@ -26,7 +33,12 @@ function fakeShell(state: { branch?: string; dirty?: string; head: string; remot
   return { exec, calls };
 }
 
-const base = { repo: "/r", uid: 501, pnpm: "pnpm", log: () => {} };
+/** Each test gets its own data folder, where the updater keeps what it has fully applied. */
+function base(logs: string[] = []) {
+  const dataDir = mkdtempSync(path.join(tmpdir(), "updater-"));
+  dirs.push(dataDir);
+  return { repo: "/r", uid: 501, pnpm: "pnpm", log: (line: string) => void logs.push(line), dataDir, now: () => 1_000_000 };
+}
 
 describe("updater: what a change needs", () => {
   it("updater: a brain change restarts only the brain", () => {
@@ -66,7 +78,7 @@ describe("updater: what a change needs", () => {
   it("updater: a new or changed launchd agent reruns autostart, last", async () => {
     expect(planFor(["packages/voice/launchd/com.majed.assistant.push-to-talk.plist"]).reinstallAgents).toBe(true);
     const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: ["apps/brain/src/autostart.ts"] });
-    await update({ ...base, exec });
+    await update({ ...base(), exec });
     expect(calls.at(-1)).toBe("pnpm run autostart");
   });
 
@@ -78,7 +90,7 @@ describe("updater: what a change needs", () => {
 describe("updater: a run", () => {
   it("updater: pulls fast-forward only, then rebuilds and reopens push-to-talk", async () => {
     const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: ["packages/voice/helper/Sources/push-to-talk/Dictation.swift"] });
-    const result = await update({ ...base, exec });
+    const result = await update({ ...base(), exec });
     expect(result).toMatchObject({ updated: true, problems: [] });
     expect(calls).toContain("git -C /r merge --ff-only --quiet bbb");
     expect(calls).toContain("/bin/sh /r/packages/voice/helper/build.sh");
@@ -88,44 +100,44 @@ describe("updater: a run", () => {
 
   it("updater: restarts the brain after a brain change", async () => {
     const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: ["apps/brain/src/brain.ts"] });
-    await update({ ...base, exec });
+    await update({ ...base(), exec });
     expect(calls).toContain("launchctl kickstart -k gui/501/com.majed.assistant.brain");
   });
 
   it("updater: nothing new means nothing runs", async () => {
     const { exec, calls } = fakeShell({ head: "aaa", remote: "aaa", changed: [] });
-    expect(await update({ ...base, exec })).toEqual({ updated: false, problems: [] });
+    expect(await update({ ...base(), exec })).toEqual({ updated: false, problems: [] });
     expect(calls.some((c) => c.includes("merge --ff-only"))).toBe(false);
   });
 
   it("safety: a checkout with local changes is never pulled", async () => {
     const { exec, calls } = fakeShell({ dirty: " M apps/brain/src/brain.ts", head: "aaa", remote: "bbb", changed: ["apps/brain/src/brain.ts"] });
-    expect((await update({ ...base, exec })).skipped).toContain("local changes");
+    expect((await update({ ...base(), exec })).skipped).toContain("local changes");
     expect(calls.some((c) => c.includes("fetch") || c.includes("merge"))).toBe(false);
   });
 
   it("safety: a checkout on another branch is never pulled", async () => {
     const { exec, calls } = fakeShell({ branch: "lane/x", head: "aaa", remote: "bbb", changed: [] });
-    expect((await update({ ...base, exec })).skipped).toContain("lane/x");
+    expect((await update({ ...base(), exec })).skipped).toContain("lane/x");
     expect(calls.some((c) => c.includes("merge"))).toBe(false);
   });
 
   it("safety: local commits not on GitHub are never overwritten", async () => {
     const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: [], ancestor: false });
-    expect((await update({ ...base, exec })).skipped).toContain("not on GitHub");
+    expect((await update({ ...base(), exec })).skipped).toContain("not on GitHub");
     expect(calls.some((c) => c.includes("merge --ff-only"))).toBe(false);
   });
 
   it("updater: a failed push-to-talk build is reported and the old app is not closed", async () => {
     const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: ["packages/voice/helper/build.sh"] }, ["packages/voice/helper/build.sh"]);
-    const result = await update({ ...base, exec });
+    const result = await update({ ...base(), exec });
     expect(result.problems[0]).toContain("rebuild packages/voice/helper");
     expect(calls.some((c) => c.startsWith("pkill"))).toBe(false);
   });
 
   it("updater: a dry run changes nothing", async () => {
     const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: ["apps/brain/src/brain.ts"] });
-    await update({ ...base, exec, dryRun: true });
+    await update({ ...base(), exec, dryRun: true });
     expect(calls.some((c) => c.includes("merge --ff-only") || c.includes("kickstart"))).toBe(false);
   });
 });
@@ -135,7 +147,7 @@ describe("updater: it never changes dependencies by itself", () => {
 
   it("safety: updater: the only pnpm commands a run makes are install --frozen-lockfile and run autostart", async () => {
     const { exec, calls } = fakeShell({ head: "aaa", remote: "bbb", changed: everything });
-    await update({ ...base, exec });
+    await update({ ...base(), exec });
     const pnpm = calls.filter((c) => c.startsWith("pnpm "));
     expect(pnpm).toEqual(["pnpm install --frozen-lockfile", "pnpm run autostart"]);
   });
@@ -144,12 +156,160 @@ describe("updater: it never changes dependencies by itself", () => {
     const seen: Array<{ line: string; timeoutMs: number | undefined }> = [];
     const { exec } = fakeShell({ head: "aaa", remote: "bbb", changed: everything });
     const spy: Exec = async (cmd, args, options) => {
-      if (!(cmd === "git" && options?.timeoutMs === undefined)) seen.push({ line: [cmd, ...args].join(" "), timeoutMs: options?.timeoutMs });
+      seen.push({ line: [cmd, ...args].join(" "), timeoutMs: options?.timeoutMs });
       return exec(cmd, args, options);
     };
-    await update({ ...base, exec: spy });
+    await update({ ...base(), exec: spy });
     expect(seen.length).toBeGreaterThan(3);
-    for (const s of seen.filter((x) => !x.line.startsWith("pkill"))) expect(s.timeoutMs, s.line).toBeGreaterThan(0);
+    expect(seen.some((x) => x.line.startsWith("git ")) && seen.some((x) => x.line.startsWith("pkill"))).toBe(true);
+    for (const s of seen) expect(s.timeoutMs, s.line).toBeGreaterThan(0);
   });
 });
 
+
+describe("updater: timeouts of the real exec", () => {
+  it("updater: a call with no timeout of its own is still cut off after the default", () => {
+    expect(execTimeout({})).toBe(DEFAULT_TIMEOUT_MS);
+    expect(DEFAULT_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(execTimeout({ timeoutMs: 5 })).toBe(5);
+  });
+});
+
+const fresh = (changed: string[]) => ({ state: { head: "aaa", remote: "bbb", changed }, logs: [] as string[] });
+const restarts = (calls: string[]) => calls.filter((c) => /kickstart|^open |^pkill|run autostart/.test(c));
+
+describe("updater: a failed step is retried and never restarts anything", () => {
+  it("updater: a failed install stops the run before every restart and says FAIL once", async () => {
+    const { state, logs } = fresh(["pnpm-lock.yaml", "apps/brain/src/brain.ts"]);
+    const { exec, calls } = fakeShell(state, ["pnpm install"]);
+    const result = await update({ ...base(logs), exec });
+    expect(result).toMatchObject({ updated: false, notify: true });
+    expect(result.problems[0]).toContain("pnpm install");
+    expect(restarts(calls)).toEqual([]);
+    expect(logs.filter((l) => l.startsWith("FAIL pnpm install"))).toHaveLength(1);
+  });
+
+  it("updater: after a failed install the next run, with no new commit, installs again", async () => {
+    const { state } = fresh(["pnpm-lock.yaml"]);
+    const fail = ["pnpm install"];
+    const { exec, calls } = fakeShell(state, fail);
+    const o = base();
+    await update({ ...o, exec });
+    fail.length = 0;
+    calls.length = 0;
+    const second = await update({ ...o, exec });
+    expect(calls).toContain("pnpm install --frozen-lockfile");
+    expect(calls).toContain("launchctl kickstart -k gui/501/com.majed.assistant.brain");
+    expect(second).toMatchObject({ updated: true, problems: [] });
+  });
+
+  it("updater: a failed build stops the run before every restart, and the next run builds again", async () => {
+    const { state } = fresh(["packages/voice/helper/Sources/push-to-talk/Dictation.swift"]);
+    const fail = ["packages/voice/helper/build.sh"];
+    const { exec, calls } = fakeShell(state, fail);
+    const o = base();
+    await update({ ...o, exec });
+    expect(restarts(calls)).toEqual([]);
+    fail.length = 0;
+    calls.length = 0;
+    await update({ ...o, exec });
+    expect(calls).toContain("/bin/sh /r/packages/voice/helper/build.sh");
+    expect(calls).toContain("open /r/packages/voice/helper/.build/PushToTalk.app");
+  });
+
+  it("updater: a failed restart stops the later restarts", async () => {
+    const { state } = fresh(["pnpm-lock.yaml"]);
+    const { exec, calls } = fakeShell(state, ["gui/501/com.majed.assistant.brain"]);
+    const result = await update({ ...base(), exec });
+    expect(result.problems).toHaveLength(1);
+    expect(calls.some((c) => c.includes("livekit"))).toBe(false);
+  });
+
+  it("updater: when every step passes the applied commit is recorded and the next run does nothing", async () => {
+    const { state } = fresh(["apps/brain/src/brain.ts"]);
+    const { exec, calls } = fakeShell(state);
+    const o = base();
+    await update({ ...o, exec });
+    expect(readFileSync(path.join(o.dataDir, "updater-state.json"), "utf8")).toContain('"applied":"bbb"');
+    calls.length = 0;
+    const again = await update({ ...o, exec });
+    expect(again).toMatchObject({ updated: false, problems: [] });
+    expect(calls.filter((c) => !c.startsWith("git "))).toEqual([]);
+  });
+
+  it("updater: a missing or broken state file plans from the commit before the fast-forward, not from nothing", async () => {
+    for (const content of [undefined, "not json", '{"applied":42}']) {
+      const { state } = fresh(["apps/brain/src/brain.ts"]);
+      const { exec, calls } = fakeShell(state);
+      const o = base();
+      if (content !== undefined) writeFileSync(path.join(o.dataDir, "updater-state.json"), content);
+      await update({ ...o, exec });
+      expect(calls, String(content)).toContain("launchctl kickstart -k gui/501/com.majed.assistant.brain");
+    }
+  });
+
+  it("updater: a failure is notified once per commit and step, not every five minutes", async () => {
+    const { state } = fresh(["pnpm-lock.yaml"]);
+    const { exec } = fakeShell(state, ["pnpm install"]);
+    const o = base();
+    const first = await update({ ...o, exec });
+    const second = await update({ ...o, exec });
+    const third = await update({ ...o, exec });
+    expect([first.notify, second.notify, third.notify]).toEqual([true, undefined, undefined]);
+    expect(second.problems).toHaveLength(1);
+  });
+});
+
+describe("updater: it shows life in the log", () => {
+  it("updater: up to date is logged once, then at most once an hour, and again when the commit changes", async () => {
+    const logs: string[] = [];
+    const { state } = fresh([]);
+    state.remote = "aaa";
+    const { exec } = fakeShell(state);
+    let now = 1_000_000;
+    const o = { ...base(logs), now: () => now };
+    await update({ ...o, exec });
+    now += 300_000;
+    await update({ ...o, exec });
+    expect(logs.filter((l) => l.startsWith("up to date at aaa"))).toHaveLength(1);
+    now += 3_600_000;
+    await update({ ...o, exec });
+    expect(logs.filter((l) => l.startsWith("up to date at aaa"))).toHaveLength(2);
+    state.remote = "ccc";
+    await update({ ...o, exec });
+    await update({ ...o, exec });
+    expect(logs.filter((l) => l.startsWith("up to date at ccc"))).toHaveLength(1);
+  });
+});
+
+describe("updater: no two runs at once", () => {
+  it("updater lock: a second run is refused while the first is alive and allowed after a dead pid", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "lock-"));
+    dirs.push(dir);
+    let inner: string | undefined;
+    const alive = (pid: number) => pid === 111;
+    await withLock(dir, 111, alive, async () => {
+      inner = await withLock(dir, 222, alive, async () => "ran").catch((e: Error) => e.message);
+    });
+    expect(inner).toMatch(/already running/);
+    writeFileSync(path.join(dir, "updater.lock"), "999");
+    expect(await withLock(dir, 222, alive, async () => "ran")).toBe("ran");
+  });
+
+  it("updater lock: the lock file is removed after the run, even when it throws", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "lock-"));
+    dirs.push(dir);
+    await withLock(dir, 1, () => false, async () => { throw new Error("x"); }).catch(() => "");
+    expect(await withLock(dir, 2, () => true, async () => "ran")).toBe("ran");
+  });
+});
+
+describe("updater: its own agent", () => {
+  it("updater: a pulled change to its own plist says to run pnpm run autostart", async () => {
+    const logs: string[] = [];
+    const { state } = fresh(["apps/brain/launchd/com.majed.assistant.updater.plist"]);
+    const { exec } = fakeShell(state);
+    await update({ ...base(logs), exec });
+    expect(logs.some((l) => l.includes("the updater's own agent changed: run pnpm run autostart"))).toBe(true);
+  });
+});
