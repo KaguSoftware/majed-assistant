@@ -209,6 +209,30 @@ func looksLikeApproval(_ message: String) -> Bool {
     return approvalPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
 }
 
+/// The brain's own answers for the approval matcher: apps/brain/fixtures/voice-approval-cases.json, written by
+/// `pnpm --filter brain approval:cases` from isApprovalCommand. The self-test checks `looksLikeApproval` against every one.
+func loadApprovalCases(repoRoot: URL?) -> Result<[(input: String, expected: Bool)], ApprovalCasesProblem> {
+    guard let repoRoot else { return .failure(ApprovalCasesProblem("no repo root found, so apps/brain/fixtures/voice-approval-cases.json cannot be read")) }
+    let url = repoRoot.appendingPathComponent("apps/brain/fixtures/voice-approval-cases.json")
+    guard let data = try? Data(contentsOf: url) else { return .failure(ApprovalCasesProblem("\(url.path) is missing; run: pnpm --filter brain approval:cases")) }
+    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], object["version"] as? Int == 1,
+          let raw = object["cases"] as? [[Any]]
+    else { return .failure(ApprovalCasesProblem("\(url.path) is not a version 1 cases file")) }
+    var cases: [(input: String, expected: Bool)] = []
+    for entry in raw {
+        guard entry.count == 2, let input = entry[0] as? String, let expected = entry[1] as? Bool else {
+            return .failure(ApprovalCasesProblem("\(url.path) has a case that is not [string, boolean]"))
+        }
+        cases.append((input, expected))
+    }
+    return .success(cases)
+}
+
+struct ApprovalCasesProblem: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
 /// True when a hotkey result must be held back: the recogniser was not sure of it, and it would approve a draft.
 /// A clipped "don't send it" heard as "send it" must never approve anything.
 func holdsBackApproval(_ outcome: HotkeyOutcome) -> Bool {

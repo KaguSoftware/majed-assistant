@@ -1382,6 +1382,20 @@ func runSelfTest() -> Bool {
     check("recognisers: a language whose new-engine model is on this Mac is ok, one it can download is missing, else unsupported", newEngineRecogniserState("tr-TR", installed: ["en-US", "tr-TR"], supported: ["en-US", "ar-SA", "tr-TR"]) == "ok" && newEngineRecogniserState("ar-SA", installed: ["en-US"], supported: ["en-US", "ar-SA", "tr-TR"]) == "missing" && newEngineRecogniserState("ar-SA", installed: [], supported: ["en-US"]) == "unsupported")
     check("recognisers: the new-engine lines are one per language, in the doctor's format", newEngineRecogniserLines(installed: ["en-US"], supported: ["en-US", "ar-SA", "tr-TR"]) == ["new en-US ok", "new ar-SA missing", "new tr-TR missing"])
 
+    // ── The approval matcher against the brain's own answers (apps/brain/fixtures/voice-approval-cases.json) ──
+    // Generated from the brain's isApprovalCommand (pnpm --filter brain approval:cases). Never skipped: no file is a failure.
+    switch loadApprovalCases(repoRoot: resolveRepoRoot(envFile: ProcessInfo.processInfo.environment["ASSISTANT_ENV_FILE"].map { URL(fileURLWithPath: $0) }, app: Bundle.main.bundleURL)) {
+    case .failure(let problem):
+        check("approval cases: \(problem)", false)
+    case .success(let cases):
+        let mismatches = cases.filter { looksLikeApproval($0.input) != $0.expected }
+        for miss in mismatches.prefix(5) {
+            let escaped = miss.input.unicodeScalars.map { $0.isASCII && $0.value >= 0x20 ? String($0) : String(format: "\\u{%04X}", $0.value) }.joined()
+            print("approval case mismatch: \"\(escaped)\" brain \(miss.expected), helper \(!miss.expected)")
+        }
+        check("approval cases: looksLikeApproval agrees with the brain on all \(cases.count) cases (\(mismatches.count) differ)", mismatches.isEmpty && cases.count > 2000)
+    }
+
     for name in failures { print("FAILED  \(name)") }
     print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")
     return failures.isEmpty
