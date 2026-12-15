@@ -52,7 +52,15 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 
 | Name | Default | What it does |
 | --- | --- | --- |
-| `VOICE_HOTKEY` | `ctrl+opt+space` | The key to hold, for example `cmd+shift+k`. It needs at least one modifier. |
+| `VOICE_HOTKEY` | `ctrl+opt+space` | The English key: hold it, speak, let go. For example `cmd+shift+k`. It needs at least one modifier. |
+| `VOICE_HOTKEY_AR` | `ctrl+opt+a` | The Arabic key. If it is the same as another key of the helper, the Arabic key is off and `--check` says so. |
+| `VOICE_HOTKEY_TR` | `ctrl+opt+t` | The Turkish key, same rule. A language whose on-device dictation model is missing turns off only its own key. |
+| `VOICE_PROCESSING` | `on` | Apple's voice processing (echo and noise removal) on the hotkey's microphone. `off` turns it off. |
+| `VOICE_SHORT_FORM` | `off` | `on` sets `.shortForm` on the hotkey's recogniser. With it on the recogniser never finalises and there are no live words, so every spoken approval is held back. Leave it off. |
+| `VOICE_ONSET_CHECK` | `on` | Holds back an approval when I was already speaking in the first 150 ms of the press (the start was probably clipped). `off` switches the check off. |
+| `VOICE_ONSET_DB` | `-30` | The peak level, from -60 to 0 dBFS, that counts as speech in those first 150 ms. An unmeasured starting point: tune it from the per-press levels in the log (the `log show` line `--check` prints). |
+| `VOCABULARY_REPOS_DIR` | `~/Developer/repos` | Read by the brain, not the helper. The folder whose repo names go into `data/vocabulary.json`. |
+| `VOCABULARY_PR_AUTHORS` | none | Read by the brain. Extra GitHub logins, comma-separated, whose open PR titles may feed the vocabulary besides mine. Bots never count. |
 | `VOICE_LIVE_HOTKEY` | `ctrl+opt+l` | Starts and ends a live conversation. It cannot be the push-to-talk key; the menu item works either way. |
 | `VOICE_LIVE_IDLE_MINUTES` | `5` | A live conversation ends by itself after this many minutes without speech. 1 to 120; there is no "never". |
 | `BRAIN_LOCAL_TOKEN` | none | How the helper signs in to the brain as me. Read at start, never stored in the app. |
@@ -63,8 +71,8 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 | `VOICE_HUD` | `on` | The floating status panel. `off` leaves only the menu bar icon. |
 | `VOICE_SOUNDS` | `on` | The short sounds when listening starts and stops. `off` silences them. |
 | `VOICE_EN`, `VOICE_AR`, `VOICE_TR` | `Jamie`, `Majed`, `Yelda` | The voice for each language, for the Mac helper, the phone path and the live conversation (the brain and the live voice worker read the same settings). The Premium version of the voice is used if downloaded, then Enhanced, then compact; a voice that is not installed at all falls back to Samantha (English) or the system voice. A full voice identifier also works. `pnpm run doctor` warns when a Premium version is missing. |
-| `VOICE_APPLE_MODE` | `all` | `all`: Apple's older recognisers need English, Arabic and Turkish all on-device, the most confident wins. `english`: English only, with Apple's newer speech engine on macOS 26 (`SpeechAnalyzer` with `DictationTranscriber`, the model system dictation uses; its English model is downloaded at launch if missing, and the older recogniser is used until it is there). Its answer is used only when it is final, has at least 3 words and averages at least `VOICE_APPLE_MIN_CONFIDENCE`; otherwise you are asked to say it again. |
-| `VOICE_APPLE_MIN_CONFIDENCE` | `0.5` | The average word confidence English-only mode needs, from 0.5 to 1 (anything else is ignored and the default used; `push-to-talk --check` says so). Messages of 12 words or more need 0.4. No single word decides. Measured 11 Dec: English, even headset-quality or accented, averaged 0.64 to 0.88; Turkish and Arabic heard as English averaged 0.13 to 0.25. Raise it if Arabic or Turkish speech is ever taken as English. `all` mode keeps its own 0.45. |
+| `VOICE_APPLE_MODE` | `all` | Applies to the wake phrase only; the hotkey has one key per language now. `all`: Apple's older recognisers need English, Arabic and Turkish all on-device, the most confident wins. `english`: English only, with Apple's newer speech engine on macOS 26 (`SpeechAnalyzer` with `DictationTranscriber`, the model system dictation uses; its English model is downloaded at launch if missing, and the older recogniser is used until it is there). Its answer is used only when it is final, has at least 3 words and averages at least `VOICE_APPLE_MIN_CONFIDENCE`; otherwise you are asked to say it again. |
+| `VOICE_APPLE_MIN_CONFIDENCE` | `0.5` | Wake phrase only. The average word confidence English-only mode needs, from 0.5 to 1 (anything else is ignored and the default used; `push-to-talk --check` says so). Messages of 12 words or more need 0.4. No single word decides. Measured 11 Dec: English, even headset-quality or accented, averaged 0.64 to 0.88; Turkish and Arabic heard as English averaged 0.13 to 0.25. Raise it if Arabic or Turkish speech is ever taken as English. `all` mode keeps its own 0.45. |
 | `WHISPER_SERVER` | `whisper-server` | whisper.cpp's server, started on the first backup question and kept running so the model stays loaded. If it is missing, `whisper-cli` is used as before. |
 | `VOICE_ACCESS` | `owner` | Who may use the voice endpoints: `owner` (only me) or `admin` (every Kagu OS admin, same as chat). Uploads are run through ffmpeg on this Mac, so it stays `owner` unless there is a reason. |
 

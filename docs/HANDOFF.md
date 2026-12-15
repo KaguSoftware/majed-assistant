@@ -5,6 +5,56 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 
 ## 15 Dec 2026
 
+### The dictation rebuild (Round 3, wave 7) (branch `lane/dictation-wave7`)
+
+What changed, by branch:
+
+- `lane/dictation-plan`: the Round 3 plan in `docs/PLAN.md`.
+- `lane/dictation-wire` (with `lane/dictation-vocabulary` and `lane/dictation-whisper-prompt`): the generated `data/vocabulary.json` (repos, branches, PRs I authored, Kagu OS names, `prompts/terms.json`), the Whisper prompt for English and unmarked clips, and the wiring.
+- `lane/dictation-unsure-approval`: the brain refuses a spoken approval the recogniser was unsure of. After a brain restart a spoken approval approves nothing and says so.
+- `lane/dictation-helper`: the Swift helper. One key per language (English, Arabic, Turkish), the 3-word and confidence gates gone from the hotkey, voice processing, an unsure or clipped approval held back, vocabulary for Apple's engine.
+- On the integration branch: a test that fails if the helper's approval words drift from the brain's (`apps/brain/src/voice-approval-swift-drift.test.ts`), the doctor's recognition lines and hints now say which hotkey keys are on and that `VOICE_APPLE_MODE` is the wake phrase only, and the new settings in `packages/voice/README.md` and `.env.example`.
+- Swift was built with `swift build -c release` and passed `--self-test`. `build.sh` and signing were not run.
+
+Waiting on me, in this order:
+
+1. Review and merge `lane/dictation-wave7`. `lane/dictation-bakeoff` is separate and is not in it.
+2. In the live clone, install and rebuild the helper. Signing resets the helper's Microphone and Speech Recognition permissions, so I have to grant both again when macOS asks.
+
+```
+cd ~/Developer/repos/majed-assistant
+pnpm install --frozen-lockfile --offline
+packages/voice/helper/build.sh
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.push-to-talk
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.brain
+```
+
+3. Run the doctor. The vocabulary line should read "N terms, updated Xs ago" once the brain has written the file (it writes at start and every hour). The on-device recognition line should list which hotkey keys are on.
+
+```
+pnpm run doctor
+```
+
+4. Try "push it" and "open a PR on Kagu OS" on the hotkey. Then make a draft and say "approved" clearly, then try a mumbled approval and check that it is held back and I am told to say it again.
+5. Read my per-press onset levels and tune `VOICE_ONSET_DB` (default -30, unmeasured). If every spoken approval is held back, the two ways out are `VOICE_PROCESSING=off` or `VOICE_ONSET_CHECK=off` in `.env.local`.
+
+```
+log show --last 1d --predicate 'subsystem == "com.majed.assistant.push-to-talk"' | grep 'onset'
+```
+
+6. If I want the Arabic and Turkish keys, install their dictation models: System Settings > Keyboard > Dictation (the helper's own message says to add the language there). This Mac has only English now (`--recognisers`: en-US ok, ar-SA and tr-TR missing).
+7. Record the bake-off clips: commands in the bake-off entry below.
+
+Not verified by anyone: a real microphone, the real keys, voice processing in a real room, the correction dialog, Arabic and Turkish recognition, and the real Kagu OS and `gh` reads inside the live brain (they ran once on a test brain: 24 names, 0 PRs).
+
+Found and decided:
+
+- mlx-audio 0.6.11 is installed in `~/.local/share/habibi-speech/venv`, with Qwen3-ASR 1.7B 8-bit, Nemotron 3.5 streaming 8-bit and Cohere Transcribe 2.0 8-bit in the Hugging Face cache. About 5.5 GB of disk was free afterwards; `uv cache clean` would free about 4.6 GB. My call; nothing was deleted.
+- mlx-audio's server cannot pass the vocabulary to Qwen3-ASR (the command line can). The wave 8 service needs either a small Python script of ours or a patch, which needs my OK.
+- Nemotron's streaming endpoint cannot be told the language and wrote Turkish as garbage on auto.
+- Decisions and known limits are in `docs/PLAN.md`, Round 3 ("Decided and found on 15 Dec").
+- For me to decide, not done: the "TypeScript everywhere" line in `CLAUDE.md` could mention the approved mlx-audio service.
+
 ### Live talk has a mute button on the Mac (branch `assistant/live-talk-mute-button-886111`)
 
 - The live conversation panel has a Mute button. Muted, no audio reaches voice detection or Whisper, half-said words are

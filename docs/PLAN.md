@@ -477,6 +477,14 @@ brain → client   {"type":"partial","text":"…"}   replaces the previous parti
 - **Wave 7, the bake-off.** A recorder for about 60 scripted clips of my voice, runners for every candidate, and scores for word errors, term accuracy and time per clip. I record the clips myself.
 - **Wave 8, local streaming.** Starts after I pick the engines from the bake-off results. A local speech service, `/v1/voice/stream`, live words on the Mac, the phone and live talk, then repair. The phone button is in the KaguOS repo, and how the phone reaches `/v1/voice/stream` is an open question, since it goes through Kagu OS's server on Vercel today. Correction memory (my edits saved as aliases in local SQLite) is a write to a local table, so it waits for my OK before it is built, because the rules allow only one write without a draft.
 
+### Decided and found on 15 Dec (wave 7)
+
+- `.shortForm` is a setting, off by default (`VOICE_SHORT_FORM`). With it on the recogniser never finalises and there are no live words, so every spoken approval is held back.
+- The brain refuses a spoken approval the recogniser was unsure of. The helper holds back an unsure approval and one whose start was clipped (speech in the first 150 ms), and tells me to say it again clearly. After a brain restart a spoken approval approves nothing and says so.
+- The Whisper prompt is sent for English and unmarked clips only. Whisper's window fits about 15 terms, ranked by recent use.
+- The vocabulary drops any outside term (GitHub, Kagu OS) that contains an approval or command word. PR words come only from PRs I authored.
+- Known limits: a cut that lands in a pause can still pass the clipped-start check. A noisy room can hold every approval until `VOICE_ONSET_DB` is tuned (its -30 is unmeasured). The live vocabulary has no generic tool words like PR or GitHub unless I add them to `prompts/terms.json`.
+
 ### Later, only when I ask
 
 - The speaker gate for the wake phrase and live talk.
