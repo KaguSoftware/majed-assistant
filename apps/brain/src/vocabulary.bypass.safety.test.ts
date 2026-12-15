@@ -198,6 +198,21 @@ describe("vocabulary safety: person names that read as commands", () => {
       expect(personName(name)).toBe(name);
     });
   }
+  it("vocabulary person: a name of filler words only is dropped, whatever the case or spacing", () => {
+    for (const bad of ["OkTamam", "Ok Bro", "Tamam Bro", "Ok Man", "Yes", "TamamOk"]) expect(personName(bad), bad).toBeUndefined();
+  });
+  it("vocabulary person: an approval word is never treated as filler in a person name", () => {
+    const expand = (alt: string): string[] => {
+      const m = /^(.*)\(\?:([^)]*)\)\?$/.exec(alt);
+      if (m) return [m[1]!, m[1]! + m[2]!];
+      if (alt.endsWith("?")) return [alt.slice(0, -1), alt.slice(0, -2)];
+      return [alt];
+    };
+    const accepted = APPROVAL_YES.replace(/^\(\?:/, "").replace(/\)$/, "").split("|").flatMap(expand);
+    expect(accepted.length).toBeGreaterThan(15);
+    for (const word of accepted) expect(hasCommandWord(word, { person: true }), word).toBe(true);
+    for (const word of accepted) expect(personName(`Ayşe ${word}`), word).toBeUndefined();
+  });
   it("vocabulary person: filler words still drop a repo, branch or PR term", () => {
     for (const bad of ["ok-go", "tamam-app", "sure-thing", "okay"]) expect(externalTerm(bad), bad).toBeUndefined();
   });

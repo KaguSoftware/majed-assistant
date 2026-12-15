@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readVocabulary, VocabularySchema } from "@assistant/voice";
+import { readVocabulary, topTerms, VocabularySchema, whisperPrompt } from "@assistant/voice";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { NotSignedInError } from "./host.js";
 import {
@@ -167,7 +167,7 @@ describe("vocabulary repos", () => {
   it("vocabulary: a non-empty folder with no .git is a project at priority 50, a git repo is at 80", async () => {
     const { vocabulary } = await generateVocabulary(inputs());
     expect(vocabulary.terms.find((t) => t.term === "ProjectNoGit")).toMatchObject({ source: "repo", priority: 50 });
-    expect(vocabulary.terms.find((t) => t.term === "TouchPadel")).toMatchObject({ priority: 80 });
+    expect(vocabulary.terms.find((t) => t.term === "TouchPadel")!.priority).toBeGreaterThanOrEqual(80);
   });
   it("vocabulary: re, baby, an empty folder and a checkout container are not terms", async () => {
     const { vocabulary } = await generateVocabulary(inputs());
@@ -176,8 +176,9 @@ describe("vocabulary repos", () => {
   });
   it("vocabulary: repos one level inside a container folder are listed at priority 80 and the container's name is not", async () => {
     const { vocabulary } = await generateVocabulary(inputs());
-    expect(vocabulary.terms.find((t) => t.term === "ConstructionOS")).toMatchObject({ source: "repo", priority: 80 });
-    expect(vocabulary.terms.find((t) => t.term === "eduways-academy")).toMatchObject({ priority: 80 });
+    expect(vocabulary.terms.find((t) => t.term === "ConstructionOS")).toMatchObject({ source: "repo" });
+    expect(vocabulary.terms.find((t) => t.term === "ConstructionOS")!.priority).toBeGreaterThanOrEqual(80);
+    expect(vocabulary.terms.find((t) => t.term === "eduways-academy")!.priority).toBeGreaterThanOrEqual(80);
   });
   it("vocabulary: at most 20 repos are taken from one container", async () => {
     const dir = path.join(root, "big-container");
@@ -236,9 +237,11 @@ describe("vocabulary generator", () => {
     expect(Object.values(sources).every((s) => s.status === "ok")).toBe(true);
     const by = (t: string) => vocabulary.terms.find((x) => x.term === t);
     expect(by("Kagu OS")).toMatchObject({ source: "terms", priority: 100, spoken: ["kagu os"], heardAs: ["cargo OS", "kaguos"] });
-    expect(by("TouchPadel")).toMatchObject({ source: "repo", priority: 80, spoken: ["touch padel"] });
+    expect(by("TouchPadel")).toMatchObject({ source: "repo", spoken: ["touch padel"] });
+    expect(by("TouchPadel")!.priority).toBeGreaterThanOrEqual(80);
     expect(by("Parsa Mansouri")).toMatchObject({ source: "person", priority: 70 });
-    expect(by("lane/voice")).toMatchObject({ source: "branch", priority: 60, spoken: ["lane slash voice"] });
+    expect(by("lane/voice")).toMatchObject({ source: "branch", spoken: ["lane slash voice"] });
+    expect(by("lane/voice")!.priority).toBeGreaterThanOrEqual(60);
     expect(by("booking-flow")).toMatchObject({ source: "pr", priority: 40 });
   });
   it("vocabulary generator: a duplicate keeps the highest priority, ignoring case", () => {
@@ -583,5 +586,69 @@ describe("vocabulary atomic write", () => {
     const { vocabulary } = await generateVocabulary(inputs());
     await writeVocabularyFile(file, vocabulary);
     expect((await readVocabulary(file)).terms.length).toBe(vocabulary.terms.length);
+  });
+});
+
+describe("vocabulary ranking by recent use", () => {
+  let dir: string;
+  const day = 86_400_000;
+  async function repoTouched(name: string, ageDays: number, branch?: string, folder = dir): Promise<void> {
+    const git = path.join(folder, name, ".git");
+    await mkdir(git, { recursive: true });
+    await writeFile(path.join(git, "HEAD"), `ref: refs/heads/${branch ?? "main"}\n`);
+    const when = new Date(Date.now() - ageDays * day);
+    await utimes(path.join(git, "HEAD"), when, when);
+  }
+  beforeAll(async () => {
+    dir = path.join(root, "ranked");
+    await mkdir(dir, { recursive: true });
+    await repoTouched("aaa-first", 200);
+    await repoTouched("zzz-new", 1);
+    for (let i = 0; i < 14; i++) await repoTouched(`mid-${String(i).padStart(2, "0")}-repo`, 10 + i, `feat/b${String(i).padStart(2, "0")}-work`);
+  });
+  const ranked = (over: Partial<VocabularyInputs> = {}) => generateVocabulary(inputs({ reposDir: dir, termsFile: "/nonexistent/terms.json", listPrTitles: async () => [], listPeople: async () => [], ...over }));
+
+  it("vocabulary ranking: a repo touched most recently outranks an alphabetically earlier one", async () => {
+    const { vocabulary } = await ranked();
+    const pri = (t: string) => vocabulary.terms.find((x) => x.term === t)!.priority;
+    expect(pri("zzz-new")).toBe(89);
+    expect(pri("aaa-first")).toBe(80);
+    expect(vocabulary.terms.findIndex((t) => t.term === "zzz-new")).toBeLessThan(vocabulary.terms.findIndex((t) => t.term === "aaa-first"));
+  });
+  it("vocabulary ranking: the 10 most recent repos get distinct priorities 89 to 80 and the rest 80", async () => {
+    const { vocabulary } = await ranked();
+    const repos = vocabulary.terms.filter((t) => t.source === "repo");
+    const top = repos.slice(0, 10).map((t) => t.priority);
+    expect(top).toEqual([89, 88, 87, 86, 85, 84, 83, 82, 81, 80]);
+    expect(repos.slice(10).every((t) => t.priority === 80)).toBe(true);
+  });
+  it("vocabulary ranking: branches are ranked 69 down to 60 by the recency of their HEAD, and stay integers in their band", async () => {
+    const { vocabulary } = await ranked();
+    const branches = vocabulary.terms.filter((t) => t.source === "branch");
+    expect(branches[0]).toMatchObject({ term: "feat/b00-work", priority: 69 });
+    for (const t of vocabulary.terms) {
+      expect(Number.isInteger(t.priority)).toBe(true);
+      if (t.source === "repo") expect(t.priority).toBeGreaterThanOrEqual(80), expect(t.priority).toBeLessThanOrEqual(89);
+      if (t.source === "branch") expect(t.priority).toBeGreaterThanOrEqual(60), expect(t.priority).toBeLessThanOrEqual(69);
+    }
+  });
+  it("vocabulary ranking: the newest of HEAD, index and logs/HEAD counts as the repo's last use", async () => {
+    const d = path.join(root, "ranked-index");
+    await repoTouched("old-head-new-index", 300, undefined, d);
+    await repoTouched("middle-repo", 5, undefined, d);
+    const index = path.join(d, "old-head-new-index", ".git", "index");
+    await writeFile(index, "x");
+    const recent = new Date(Date.now() - day / 2);
+    await utimes(index, recent, recent);
+    const { vocabulary } = await generateVocabulary(inputs({ reposDir: d, termsFile: "/nonexistent/terms.json", listPrTitles: async () => [], listPeople: async () => [] }));
+    expect(vocabulary.terms[0]!.term).toBe("old-head-new-index");
+  });
+  it("vocabulary ranking: the Whisper prompt from a realistic file ends with the glossary terms, then the most recently used repos", async () => {
+    const terms = path.join(root, "ranked-terms.json");
+    await writeFile(terms, JSON.stringify({ terms: [{ term: "Kagu OS", means: "app" }, { term: "KAGU", means: "company" }] }));
+    const people = Array.from({ length: 24 }, (_, i) => `Person Number${String.fromCharCode(97 + (i % 26))}x`);
+    const { vocabulary } = await ranked({ termsFile: terms, listPeople: async () => people });
+    const prompt = whisperPrompt(topTerms(vocabulary, 100).map((t) => t.term), { budget: 150 })!;
+    expect(prompt.endsWith("mid-00-repo, zzz-new, Kagu OS, KAGU.")).toBe(true);
   });
 });

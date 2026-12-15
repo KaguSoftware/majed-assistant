@@ -21,7 +21,7 @@ import { readVocabulary, VocabularySchema, type Vocabulary, type VocabularySourc
 import { z } from "zod";
 import type { Config } from "./config.js";
 import { NotSignedInError } from "./host.js";
-import { isApprovalCommand } from "./voice-approval.js";
+import { APPROVAL_LEAD, isApprovalCommand } from "./voice-approval.js";
 import { loadTerms } from "./terms.js";
 
 export const VOCABULARY_FILE = "vocabulary.json";
@@ -38,6 +38,12 @@ const REFRESH_AFTER_MS = 60 * 60 * 1000;
 export const VOCABULARY_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 export const PRIORITY = { terms: 100, repo: 80, person: 70, branch: 60, project: 50, pr: 40 } as const satisfies Record<string, number>;
+
+/**
+ * Inside a band the most recently used terms rank higher, with no network and no git command: the 10 most recent get
+ * the base + 9 down to the base, everything else the base. Repos: 89 to 80, branches: 69 to 60.
+ */
+export const bandPriority = (base: number, rank: number): number => (rank < 10 ? base + 9 - rank : base);
 
 export const vocabularyPath = (dataDir: string): string => path.join(dataDir, VOCABULARY_FILE);
 
@@ -157,8 +163,15 @@ export function foldWord(word: string): string {
     .toLowerCase()
     .replace(/ı/gu, "i");
 }
-/** Words that only agree with something ("ok", "tamam", "تمام"). Alone they approve nothing, so they do not drop a person's name. */
-const FILLER_WORDS: ReadonlySet<string> = new Set(["yes", "yeah", "yep", "ok", "okay", "sure", "please", "evet", "tamam", "ايوه", "نعم", "تمام", "yalla", "يلا"]);
+/** The words `voice-approval.ts` accepts only as lead-in to an approval (yes, ok, okay, tamam, تمام, bro, man, then, now...). Built from its pattern, not copied. */
+function leadWords(): string[] {
+  return APPROVAL_LEAD.replace(/^\(\?:/, "").replace(/\)$/, "").split("|").flatMap((alt) => {
+    const optional = /^(.*)\(\?:([^)]*)\)\?$/.exec(alt);
+    return optional ? [optional[1]!, optional[1]! + optional[2]!] : [alt];
+  });
+}
+/** Words that only agree with something. Alone they approve nothing, so they do not drop a person's name. */
+const FILLER_WORDS: ReadonlySet<string> = new Set(leadWords());
 const FOLDED_COMMANDS = new Set([...COMMAND_WORDS].map(foldWord));
 const FOLDED_FILLERS = new Set([...FILLER_WORDS].map(foldWord));
 const FOLDED_PERSON_COMMANDS = new Set([...PERSON_COMMAND_WORDS].map(foldWord));
@@ -220,7 +233,7 @@ export function personName(raw: string): string | undefined {
   const text = stripUnsafe(stripUnsafe(raw).replace(/\([^)]*\)/g, " ").replace(/\./g, ""));
   if (!PERSON.test(text) || !scriptsOk(text, true) || hasCommandWord(text, { person: true })) return undefined;
   // A "name" made only of filler words ("Yes", "Ok Tamam") is not a name.
-  if (foldedWords(text, false).every((w) => FOLDED_FILLERS.has(w))) return undefined;
+  if (foldedWords(text, true).every((w) => FOLDED_FILLERS.has(w))) return undefined;
   const words = text.split(" ");
   const short = words.length > MAX_TERM_WORDS ? `${words[0]} ${words[words.length - 1]}` : text;
   return cleanTerm(short);
@@ -271,6 +284,10 @@ export interface RepoInfo {
   branches: string[];
   /** GitHub owners from the repo's `origin` remote, read from .git/config. */
   owners: string[];
+  /** When the repo was last used: the newest mtime of .git/HEAD, .git/index and .git/logs/HEAD; a project's folder mtime. 0 if unknown. */
+  touchedMs: number;
+  /** When each branch was last used: the mtime of the HEAD (repo or worktree) that has it checked out. */
+  branchTouched: Record<string, number>;
 }
 
 const lstatOf = (file: string) => lstat(file).catch(() => undefined);
@@ -340,7 +357,7 @@ export async function listRepos(dir: string): Promise<RepoInfo[]> {
       }
     }
     if (container) repos.push(...childRepos);
-    else if (name.length >= MIN_PROJECT_NAME) repos.push({ name, git: false, branches: [], owners: [] });
+    else if (name.length >= MIN_PROJECT_NAME) repos.push({ name, git: false, branches: [], owners: [], touchedMs: (await lstatOf(folder))?.mtimeMs ?? 0, branchTouched: {} });
   }
   return repos;
 }
@@ -349,12 +366,13 @@ async function repoInfo(name: string, folder: string): Promise<RepoInfo> {
   const gitDir = path.join(folder, ".git");
   const heads = [path.join(gitDir, "HEAD")];
   for (const wt of await listDir(path.join(gitDir, "worktrees")).catch(() => [])) heads.push(path.join(gitDir, "worktrees", wt, "HEAD"));
-  const branches = new Set<string>();
+  const branchTouched: Record<string, number> = {};
   for (const head of heads) {
     const branch = await branchOf(head);
-    if (branch) branches.add(branch);
+    if (branch) branchTouched[branch] = Math.max(branchTouched[branch] ?? 0, (await lstatOf(head))?.mtimeMs ?? 0);
   }
-  return { name, git: true, branches: [...branches], owners: await ownersOf(path.join(gitDir, "config")) };
+  const times = await Promise.all([path.join(gitDir, "HEAD"), path.join(gitDir, "index"), path.join(gitDir, "logs", "HEAD")].map(async (f) => (await lstatOf(f))?.mtimeMs ?? 0));
+  return { name, git: true, branches: Object.keys(branchTouched), owners: await ownersOf(path.join(gitDir, "config")), touchedMs: Math.max(...times), branchTouched };
 }
 
 async function branchOf(headFile: string): Promise<string | undefined> {
@@ -436,20 +454,30 @@ export async function generateVocabulary(inputs: VocabularyInputs): Promise<{ vo
   let repos: RepoInfo[] = [];
   await track("repos", async () => {
     repos = await listRepos(inputs.reposDir);
-    return repos.flatMap((r) => {
+    const kept = repos.flatMap((r) => {
       const term = externalTerm(r.name);
-      return term ? [{ term, heardAs: [], source: "repo" as const, priority: r.git ? PRIORITY.repo : PRIORITY.project }] : [];
+      return term ? [{ term, git: r.git, touchedMs: r.touchedMs }] : [];
     });
+    const gitRanked = kept.filter((r) => r.git).sort((a, b) => b.touchedMs - a.touchedMs || (a.term < b.term ? -1 : 1));
+    return kept.map((r) => ({
+      term: r.term,
+      heardAs: [],
+      source: "repo" as const,
+      priority: r.git ? bandPriority(PRIORITY.repo, gitRanked.indexOf(r)) : PRIORITY.project,
+    }));
   });
 
-  await track("branches", async () =>
-    repos.flatMap((r) =>
-      r.branches.flatMap((branch) => {
+  await track("branches", async () => {
+    const best = new Map<string, number>();
+    for (const r of repos) {
+      for (const [branch, touched] of Object.entries(r.branchTouched)) {
         const term = externalTerm(branch);
-        return term ? [{ term, heardAs: [], source: "branch" as const, priority: PRIORITY.branch }] : [];
-      }),
-    ),
-  );
+        if (term) best.set(term, Math.max(best.get(term) ?? 0, touched));
+      }
+    }
+    const ranked = [...best].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+    return ranked.map(([term], rank) => ({ term, heardAs: [], source: "branch" as const, priority: bandPriority(PRIORITY.branch, rank) }));
+  });
 
   await track("prs", async () => {
     const owners = [...new Set(repos.flatMap((r) => r.owners))].slice(0, MAX_OWNERS);
