@@ -1377,6 +1377,11 @@ func runSelfTest() -> Bool {
     }())
     check("dictate-test flags: no clip is a usage error, --out is kept", parseDictateTestArguments(["--dictate-test"]) == nil && parseDictateTestArguments(["--dictate-test", "--locale", "ar"]) == nil && parseDictateTestArguments(["--dictate-test", "a.m4a", "--out", "r.txt"])?.out == "r.txt")
 
+    // ── --recognisers: the newer engine's lines for the doctor (added after the older lines, which stay as they were) ──
+
+    check("recognisers: a language whose new-engine model is on this Mac is ok, one it can download is missing, else unsupported", newEngineRecogniserState("tr-TR", installed: ["en-US", "tr-TR"], supported: ["en-US", "ar-SA", "tr-TR"]) == "ok" && newEngineRecogniserState("ar-SA", installed: ["en-US"], supported: ["en-US", "ar-SA", "tr-TR"]) == "missing" && newEngineRecogniserState("ar-SA", installed: [], supported: ["en-US"]) == "unsupported")
+    check("recognisers: the new-engine lines are one per language, in the doctor's format", newEngineRecogniserLines(installed: ["en-US"], supported: ["en-US", "ar-SA", "tr-TR"]) == ["new en-US ok", "new ar-SA missing", "new tr-TR missing"])
+
     for name in failures { print("FAILED  \(name)") }
     print(failures.isEmpty ? "self-test: all checks passed" : "self-test: \(failures.count) failed")
     return failures.isEmpty

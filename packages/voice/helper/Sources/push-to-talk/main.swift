@@ -1121,6 +1121,17 @@ if arguments.contains("--recognisers") {
     let loaded = Settings.load()
     print("mode \(loaded.appleMode.rawValue)")
     print("min_confidence \(loaded.appleMinConfidence)")
+    // The newer engine per language (added 15 Dec, after the lines above, which stay exactly as they were): a hotkey
+    // key works when either engine has its language. The wake phrase uses only the older recogniser above.
+    let done = DispatchSemaphore(value: 0)
+    var lines: [String] = []
+    Task {
+        let locales = await newEngineLocales()
+        lines = newEngineRecogniserLines(installed: locales.installed, supported: locales.supported)
+        done.signal()
+    }
+    done.wait()
+    for line in lines { print(line) }
     exit(0)
 }
 if arguments.contains("--wake-test") {

@@ -436,6 +436,12 @@ final class NewEngine: @unchecked Sendable {
         guard #available(macOS 26.0, *) else { return }
         Task {
             await AnalyzerDictation.installIfNeeded()
+            // An Arabic or Turkish model already on this Mac (an earlier key press, or another app) is taken for this
+            // app now, which downloads nothing, so its key works on the first press, as the doctor says it does.
+            let installed = await newEngineLocales().installed
+            for language in [DictationLanguage.ar, .tr] where installed.contains(language.locale) {
+                await AnalyzerDictation.installIfNeeded(locale: Locale(identifier: language.locale))
+            }
             for language in DictationLanguage.allCases {
                 let ok = await AnalyzerDictation.isReady(locale: Locale(identifier: language.locale))
                 self.set(language, ready: ok)
@@ -463,6 +469,27 @@ final class NewEngine: @unchecked Sendable {
             self.finishedDownloading(language)
         }
     }
+}
+
+/// The newer engine's state for one locale, for `--recognisers`: "ok" when its model is on this Mac, "missing" when
+/// it can be downloaded (pressing that key does it), "unsupported" otherwise. Locales are BCP-47 identifiers.
+func newEngineRecogniserState(_ locale: String, installed: [String], supported: [String]) -> String {
+    if installed.contains(locale) { return "ok" }
+    return supported.contains(locale) ? "missing" : "unsupported"
+}
+
+/// The doctor's `new <locale> <state>` lines, one per hotkey language, printed after the older lines.
+func newEngineRecogniserLines(installed: [String], supported: [String]) -> [String] {
+    DictationLanguage.allCases.map { "new \($0.locale) \(newEngineRecogniserState($0.locale, installed: installed, supported: supported))" }
+}
+
+/// The locales the newer engine has installed and can download on this Mac, as BCP-47 identifiers. Empty before
+/// macOS 26. Reads the system's list, so it is right for any process, not only the app that reserved the model.
+func newEngineLocales() async -> (installed: [String], supported: [String]) {
+    guard #available(macOS 26.0, *) else { return ([], []) }
+    let installed = await DictationTranscriber.installedLocales.map { $0.identifier(.bcp47) }
+    let supported = await DictationTranscriber.supportedLocales.map { $0.identifier(.bcp47) }
+    return (installed, supported)
 }
 
 /// What a language key can listen with right now.
