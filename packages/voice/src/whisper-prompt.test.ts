@@ -37,7 +37,7 @@ describe("whisper prompt: building", () => {
     expect(prompt).toBe(`Glossary: ${"y".repeat(60)}, a b c d.`);
   });
   it("whisper prompt: a term with a high-numbered control character cannot smuggle a newline", () => {
-    expect(whisperPrompt(["a b\u0085c"])).toBe("Glossary: a b c.");
+    expect(whisperPrompt(["a\u2028b\u0085c"])).toBe("Glossary: a b c.");
   });
 });
 
@@ -284,5 +284,11 @@ describe("whisper prompt: one estimator for builder and sanitiser", () => {
       const prompt = whisperPrompt(terms, { budget: 10_000 }) as string;
       expect(estimateTokens(prompt) * 1.45).toBeLessThan(WHISPER_PROMPT_TOKENS);
     }
+  });
+});
+
+describe("test data: the invisible characters", () => {
+  it("test data: the line separator case holds U+2028 and U+0085", () => {
+    expect([..."a\u2028b\u0085c"].map((c) => c.codePointAt(0))).toEqual([0x61, 0x2028, 0x62, 0x85, 0x63]);
   });
 });

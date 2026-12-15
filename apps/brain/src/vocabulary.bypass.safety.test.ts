@@ -5,6 +5,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_YES, isApprovalCommand } from "./voice-approval.js";
 import { COMMAND_WORDS, externalTerm, generateVocabulary, ghPrTitles, hasCommandWord, personName, prTitleWords, type VocabularyInputs } from "./vocabulary.js";
 
+/** Invisible characters used as test data, written as escapes so an editor cannot strip them unseen. */
+const ZWJ = "\u200D";
+const ZWNJ = "\u200C";
+
 const NOW = new Date("2026-12-15T10:00:00.000Z");
 
 // An independent oracle: how a word is folded before it is compared with the command words.
@@ -45,8 +49,8 @@ function assertNoCommandInSpoken(spoken: string[], where: string, term = ""): vo
 const BYPASSES = [
   "ａｐｐｒｏｖｅｄ",
   "𝐚𝐩𝐩𝐫𝐨𝐯𝐞",
-  "appr‍ove",
-  "se‌nd",
+  `appr${ZWJ}ove`,
+  `se${ZWNJ}nd`,
   "approve2",
   "send2",
   "goAhead",
@@ -54,7 +58,7 @@ const BYPASSES = [
   "feat/doIt",
   "𝐚𝐩𝐩𝐫𝐨𝐯𝐞Flow",
   "ａｐｐｒｏｖｅ-all",
-  "appr‍ove-all",
+  `appr${ZWJ}ove-all`,
   "аpprove",
   "ارســل",
   "أَرْسِل",
@@ -137,12 +141,12 @@ describe("vocabulary safety: no spoken form is an approval word, whatever the sp
   });
 
   it("vocabulary safety: the term kept is the NFKC form, with no format characters in a Latin term", () => {
-    expect(externalTerm("Ｔouch‍Padel")).toBe("TouchPadel");
+    expect(externalTerm(`Ｔouch${ZWJ}Padel`)).toBe("TouchPadel");
   });
 
   it("vocabulary safety: a ZWNJ stays inside an Arabic-script word but never in a Latin one", () => {
-    expect(externalTerm("می‌خواهم")).toBe("می‌خواهم");
-    expect(externalTerm("Tou‌ch")).toBe("Touch");
+    expect(externalTerm(`می${ZWNJ}خواهم`)).toBe(`می${ZWNJ}خواهم`);
+    expect(externalTerm(`Tou${ZWNJ}ch`)).toBe("Touch");
   });
 
   it("vocabulary safety: a term mixing Latin with Cyrillic or Greek is dropped", () => {
@@ -277,5 +281,12 @@ describe("vocabulary safety: PR titles come only from Majed, never from stranger
       return "[]";
     };
     await expect(ghPrTitles({ run })(["majed"])).rejects.toThrow("GH_FAILED");
+  });
+});
+
+describe("test data: the invisible characters", () => {
+  it("test data: ZWJ is U+200D and ZWNJ is U+200C, so the bypass cases above really hold them", () => {
+    expect([ZWJ, ZWNJ].map((c) => [c.length, c.codePointAt(0)])).toEqual([[1, 0x200d], [1, 0x200c]]);
+    expect(`appr${ZWJ}ove`).toHaveLength(8);
   });
 });
