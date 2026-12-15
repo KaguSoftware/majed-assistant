@@ -1,0 +1,8 @@
+speech recognition permission: not allowed (0); the older engine cannot run, the new one does not need it
+vocabulary off (--no-vocabulary)
+clip 1.5s, locale en (en-US), engine new
+ 1.62s key let go
+new engine live (0.01s after letting go): ""
+live verdict: no result: empty, asked to say it again
+new engine recording: "" — no result: empty, asked to say it again
+outcome: asked to say it again

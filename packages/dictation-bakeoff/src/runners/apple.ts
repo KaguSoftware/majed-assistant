@@ -1,83 +1,84 @@
 import { existsSync } from "node:fs";
-import { exec as realExec, type Exec } from "./exec.ts";
-import type { Availability, Runner } from "./types.ts";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ExecError, exec as realExec, type Exec } from "./exec.ts";
+import { UnavailableError, type Availability, type Runner } from "./types.ts";
 
 export interface AppleSettings {
   /** The built push-to-talk binary (packages/voice/helper/.build/release/push-to-talk). */
   helper: string;
-  /**
-   * The flag that hands the helper contextual strings, once it has one (for example "--context-file"). The value
-   * passed is a path to a JSON array of strings. Without it the "+strings" variant is unavailable.
-   */
-  stringsFlag?: string | undefined;
   exec?: Exec;
   exists?: (path: string) => boolean;
-  /** Where to write the strings file. */
-  tempDir: string;
+  /** Where the temporary vocabulary file goes; each run makes its own folder and deletes it. */
+  tempDir?: string;
 }
 
-export interface AppleHeard {
-  text: string;
-  /** Seconds between letting go of the key and the text arriving (the helper replays audio at real time). */
-  seconds: number;
-}
+export type AppleHeard = { kind: "text"; text: string; seconds: number } | { kind: "missing"; reason: string };
 
 /**
- * Reads `--dictate-test` output. The helper replays the clip at real time through the old and the new
- * (DictationTranscriber) engines. The text scored is the new engine's whole-recording line:
- *   new engine recording: "text" — verdict
- * falling back to the new engine's live line:
- *   new engine live (0.31s after letting go): "text"
- * Seconds is the live "after letting go" delay when printed, else 0: the helper does not time the whole-recording pass.
+ * Reads `push-to-talk --dictate-test` output (the version with --locale and --vocabulary). What is scored is the
+ * `text:` line, the text the hotkey would send. When the outcome is "asked to say it again" nothing would be sent: empty.
+ * Seconds come from the pass that produced the text: the live pass's "after letting go" delay when the live text is
+ * what was used; when only the whole-recording pass had text, that pass is not timed and the seconds are 0.
+ * Either way the helper replays the clip at real time, so the number is not a processing time.
  */
 export function parseDictateTest(output: string): AppleHeard | undefined {
   const lines = output.split("\n");
-  const secondsLine = lines.find((l) => l.startsWith("new engine live ("));
-  const seconds = secondsLine ? Number(/\(([\d.]+)s after letting go\)/.exec(secondsLine)?.[1] ?? 0) : 0;
-  const whole = lines.find((l) => l.startsWith("new engine recording: "));
-  if (whole) {
-    const body = whole.slice("new engine recording: ".length);
-    if (body.startsWith("nothing")) return { text: "", seconds };
-    const m = /^"(.*)" — /.exec(body) ?? /^"(.*)"$/.exec(body);
-    if (m) return { text: m[1]!, seconds };
+  const outcome = lines.find((l) => l.startsWith("outcome: "))?.slice("outcome: ".length);
+  if (outcome === undefined) return undefined;
+  if (outcome.startsWith("not on this Mac")) {
+    const m = /the ([\w-]+) model is not installed/.exec(output);
+    return { kind: "missing", reason: m ? `${m[1]} model not installed` : "not on this Mac" };
   }
-  if (secondsLine) {
-    const m = /\): "(.*)"$/.exec(secondsLine);
-    if (m) return { text: m[1]!, seconds };
-    if (/\): nothing$/.test(secondsLine)) return { text: "", seconds };
-  }
-  return undefined;
+  const live = lines.map((l) => /^(?:new|old) engine live \(([\d.]+)s after letting go\): "(.*)"$/.exec(l)).find((m) => m);
+  if (outcome.startsWith("asked to say it again")) return { kind: "text", text: "", seconds: live ? Number(live[1]) : 0 };
+  const text = lines.map((l) => /^text: "(.*)"$/.exec(l)).find((m) => m)?.[1];
+  if (text === undefined) return undefined;
+  return { kind: "text", text, seconds: live && live[2] === text ? Number(live[1]) : 0 };
 }
 
 /**
- * Apple DictationTranscriber through `push-to-talk --dictate-test clip.wav`. Today the helper has no locale flag
- * (English only here) and no contextual-strings flag. It needs speech recognition permission and macOS 26.
+ * Apple DictationTranscriber through `push-to-talk --dictate-test clip.wav --locale <lang>`. `apple` passes
+ * --no-vocabulary; `apple+strings` passes --vocabulary with a file of the shared list in the vocabulary.json format.
+ * Needs macOS 26 and the language's model; a missing model is reported as unavailable for that language.
  */
 export function appleRunner(settings: AppleSettings, withStrings: boolean): Runner {
   const run = settings.exec ?? realExec;
   const exists = settings.exists ?? existsSync;
   return {
     id: withStrings ? "apple+strings" : "apple",
-    label: withStrings ? "Apple DictationTranscriber + contextual strings" : "Apple DictationTranscriber",
-    languages: ["en"],
+    label: withStrings ? "Apple DictationTranscriber + vocabulary" : "Apple DictationTranscriber",
     usesVocabulary: withStrings,
+    speedComparable: false,
     async available(): Promise<Availability> {
-      if (!exists(settings.helper)) return { ok: false, reason: `helper binary not built: ${settings.helper} (run packages/voice/helper/build.sh)` };
-      if (withStrings && !settings.stringsFlag) return { ok: false, reason: "push-to-talk --dictate-test has no contextual-strings flag yet" };
-      return { ok: true };
+      return exists(settings.helper) ? { ok: true } : { ok: false, reason: `helper binary not built: ${settings.helper} (swift build -c release in packages/voice/helper)` };
     },
-    async transcribe(clip, { vocabulary }) {
-      const args = ["--dictate-test", clip.path];
-      if (withStrings && settings.stringsFlag) {
-        const { writeFile } = await import("node:fs/promises");
-        const file = `${settings.tempDir}/apple-strings.json`;
-        await writeFile(file, JSON.stringify((vocabulary ?? []).slice(0, 100).map((t) => t.term)));
-        args.push(settings.stringsFlag, file);
+    async transcribe(clip, { lang, vocabulary }) {
+      const args = ["--dictate-test", clip.path, "--locale", lang];
+      let dir: string | undefined;
+      try {
+        if (withStrings) {
+          dir = await mkdtemp(join(settings.tempDir ?? tmpdir(), "bakeoff-apple-"));
+          const file = join(dir, "vocabulary.json");
+          await writeFile(file, JSON.stringify({ version: 1, generatedAt: new Date().toISOString(), terms: vocabulary ?? [] }));
+          args.push("--vocabulary", file);
+        } else args.push("--no-vocabulary");
+        let stdout: string;
+        try {
+          stdout = (await run(settings.helper, args, 130_000)).stdout;
+        } catch (error) {
+          if (!(error instanceof ExecError)) throw error;
+          stdout = error.stdout;
+          if (!parseDictateTest(stdout)) throw new Error(/gave up after 120s/.test(stdout) ? "the helper gave up after 120 s" : `the helper failed (${error.code}): ${(stdout || error.stderr).trim().split("\n").slice(-2).join(" | ")}`);
+        }
+        const heard = parseDictateTest(stdout);
+        if (!heard) throw new Error(`no outcome line in --dictate-test output:\n${stdout.slice(0, 300)}`);
+        if (heard.kind === "missing") throw new UnavailableError(heard.reason);
+        return { text: heard.text, seconds: heard.seconds };
+      } finally {
+        if (dir) await rm(dir, { recursive: true, force: true });
       }
-      const { stdout } = await run(settings.helper, args, 120_000);
-      const heard = parseDictateTest(stdout);
-      if (!heard) throw new Error(`could not find the new engine's text in --dictate-test output:\n${stdout.slice(0, 500)}`);
-      return heard;
     },
   };
 }
