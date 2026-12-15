@@ -16,14 +16,14 @@ const PNPM_BUILTINS = [
   "publish", "outdated", "audit", "prune", "rebuild", "rb", "store", "import", "patch", "patch-commit", "patch-remove", "fetch", "list", "ls", "la", "ll",
   "why", "init", "create", "deploy", "dedupe", "pack", "licenses", "doctor", "env", "setup", "root", "bin", "config", "c", "get", "set", "cache",
   "restart", "help", "approve-builds", "ignored-builds", "server", "cat-file", "cat-index", "find-hash", "completion", "recursive", "m", "multi",
-  "it", "install-test", "dislink", "self-update",
+  "it", "uni", "install-test", "dislink", "self-update",
 ];
 
 /** Flags pnpm documents as taking a value in the next word (`--flag=value` carries its own). */
 const VALUE_FLAGS = [
   "--filter", "-F", "--filter-prod", "--dir", "-C", "--workspace-dir", "--reporter", "--loglevel", "--test-pattern", "--changed-files-ignore-pattern",
   "--workspace-concurrency", "--network-concurrency", "--child-concurrency", "--registry", "--store-dir", "--virtual-store-dir", "--modules-dir",
-  "--lockfile-dir", "--use-node-version", "--node-linker", "--package-import-method", "--resolution-mode", "--fetch-retries", "--config",
+  "--cache-dir", "--global-dir", "--pnpmfile", "--lockfile-dir", "--use-node-version", "--node-linker", "--package-import-method", "--resolution-mode", "--fetch-retries", "--config",
 ];
 
 function plistsOnDisk(): string[] {
@@ -64,7 +64,7 @@ function pnpmInvocations(plist: string): Array<{ command: string; script: string
   const text = shell >= 0 ? args.slice(shell + 1).join("\n") : args.join(" ");
   const found: Array<{ command: string; script: string | undefined }> = [];
   for (const segment of text.split(/[;&|()\n]+/)) {
-    const words = segment.trim().split(/\s+/);
+    const words = segment.trim().split(/\s+/).map((w) => w.replace(/^["']|["']$/g, ""));
     const at = words.findIndex((w) => /(^|\/)pnpm$/.test(w) || w === "PNPM_PATH");
     if (at < 0) continue;
     const rest = words.slice(at + 1);
@@ -108,13 +108,15 @@ describe("launchd plists", () => {
   });
 
   it("launchd parser: skips the value of every flag that takes one before the command", () => {
-    for (const flags of [["--reporter", "silent"], ["--loglevel", "error"], ["--workspace-dir", "/x"], ["--dir", "/x"], ["-C", "/x"], ["-F", "brain"], ["--filter-prod", "brain"]]) {
+    for (const flags of [["--reporter", "silent"], ["--loglevel", "error"], ["--workspace-dir", "/x"], ["--dir", "/x"], ["-C", "/x"], ["-F", "brain"], ["--filter-prod", "brain"], ["--cache-dir", "/x"], ["--global-dir", "/x"], ["--pnpmfile", "/x"]]) {
       expect(pnpmInvocations(wrap("/bin/pnpm", ...flags, "update"))[0]?.command, flags.join(" ")).toBe("update");
     }
   });
 
   it("launchd parser: finds pnpm inside sh -c, behind env and npx, and with a full path", () => {
     expect(pnpmInvocations(wrap("/bin/sh", "-c", "cd /r && /opt/homebrew/bin/pnpm --silent update"))[0]?.command).toBe("update");
+    expect(pnpmInvocations(wrap("/bin/sh", "-c", `cd /r && "pnpm" update`))[0]?.command).toBe("update");
+    expect(pnpmInvocations(wrap("/bin/sh", "-c", `'/opt/homebrew/bin/pnpm' --silent update`))[0]?.command).toBe("update");
     expect(pnpmInvocations(wrap("/usr/bin/env", "FOO=1", "pnpm", "update"))[0]?.command).toBe("update");
     expect(pnpmInvocations(wrap("/usr/bin/env", "pnpm", "--filter", "brain", "update"))[0]?.command).toBe("update");
     expect(pnpmInvocations(wrap("/usr/bin/npx", "pnpm", "update"))[0]?.command).toBe("update");
@@ -122,7 +124,7 @@ describe("launchd plists", () => {
 
   it("launchd builtin list: names pnpm runs as scripts are not flagged, and doctor is", () => {
     for (const name of ["test", "start", "stop", "login", "logout", "brain"]) expect(PNPM_BUILTINS, name).not.toContain(name);
-    for (const name of ["doctor", "update", "approve-builds", "self-update", "install-test"]) expect(PNPM_BUILTINS, name).toContain(name);
+    for (const name of ["doctor", "update", "approve-builds", "self-update", "install-test", "uni"]) expect(PNPM_BUILTINS, name).toContain(name);
   });
 
   it("launchd comments: no plist tells me to run `pnpm doctor`, which is pnpm's own command", () => {
