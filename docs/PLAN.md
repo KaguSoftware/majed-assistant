@@ -483,6 +483,7 @@ brain → client   {"type":"partial","text":"…"}   replaces the previous parti
 - The brain refuses a spoken approval the recogniser was unsure of. The helper holds back an unsure approval and one whose start was clipped (speech in the first 150 ms), and tells me to say it again clearly. After a brain restart, a clear "approved" no longer reaches a draft whose approval I was asked to repeat before the restart; it tells me the draft is still in my approvals. A clear approval of a fresh draft works as always.
 - The Whisper prompt is sent for English and unmarked clips only. Whisper's window fits about 15 terms, ranked by recent use.
 - The vocabulary drops any outside term (GitHub, Kagu OS) that contains an approval or command word. PR words come only from PRs I authored or by authors I list in `VOCABULARY_PR_AUTHORS`.
+- The updater agent was found running pnpm's own `update` instead of the updater (it never pulled, and it bumped the brain's dependencies); fixed on `fix/updater-command`, merged into this branch.
 - Known limits: a cut that lands in a pause can still pass the clipped-start check. A noisy room can hold every approval until `VOICE_ONSET_DB` is tuned (its -30 is unmeasured). The live vocabulary has no generic tool words like PR or GitHub unless I add them to `prompts/terms.json`.
 
 ### Later, only when I ask
