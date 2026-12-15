@@ -12,15 +12,21 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
   `--dry-run` answers "Unknown option: 'dry-run'" and prints pnpm's own update help.
 - What that did to the live clone: the uncommitted bump of hono (4.13.27), @hono/node-server (2.1.13) and tsx (4.23.16)
   in `apps/brain/package.json` and `pnpm-lock.yaml`, which I never asked for, and a stuck process. The real updater has
-  never run, so `data/updater.log` has only warnings. With the tree dirty it would have skipped anyway.
-- Fixed: the plist now runs `pnpm --silent --filter brain run update`. I picked `run` over renaming the script because
-  it is a one-word change and nothing else calls the script. A new test reads every launchd plist and fails when a
-  pnpm built-in is called without `run`. No other agent has this problem. Also covered by tests: the updater skips a
-  tree with local changes, it only ever runs `pnpm install --frozen-lockfile` and `pnpm run autostart`, and every step
-  has a timeout.
-- Not checked on the Mac: the installed plist and the real launchd run.
+  never run, so `data/updater.log` has only warnings.
+- Fixed: the plist runs `pnpm --silent --filter brain run update`. A test reads every launchd plist and fails when a pnpm
+  built-in is called without `run`. `pnpm doctor` in three plist comments is now `pnpm run doctor`.
+- The updater itself is safer: a failed step (install, build, restart) stops the run before anything restarts, and the
+  next run retries it even with no new commit (`data/updater-state.json` holds the last fully applied commit). A failure
+  is notified once per commit and step, one run at a time (`data/updater.lock`), and it logs "up to date at <commit>" at
+  most once an hour. It only runs `pnpm install --frozen-lockfile` and `pnpm run autostart`, and every step has a timeout.
+- Not fixed: `packages/voice/helper/build.sh` deletes `PushToTalk.app` before it copies and signs the new one, so a failed
+  build leaves no app. The updater retries the build next run, but the app is missing until it works. Fixing it means
+  building into a temporary folder and swapping, in `build.sh` and `helpers/sign.sh`; not touched here.
+- Not checked on the Mac: the installed plist and a real launchd run.
 
-Waiting on me, in this order. Stop the broken agent and any stuck run:
+Waiting on me, in this order.
+
+1. Urgent: the broken agent is loaded now and runs `pnpm update` every 5 minutes. Stop it, and any stuck run:
 
 ```sh
 launchctl bootout gui/$(id -u)/com.majed.assistant.updater
@@ -28,37 +34,45 @@ pgrep -fl 'filter brain update'
 pkill -f 'filter brain update'
 ```
 
-Look at what the bump changed:
+The old plist stays in `~/Library/LaunchAgents`, so the agent loads again at the next login or reboot until step 5. If I
+log out or reboot before then, run the first line again.
+
+2. Look at what the bump changed:
 
 ```sh
 cd ~/Developer/repos/majed-assistant && git status --short && git diff --stat
 ```
 
-Keep the bump (hono, @hono/node-server, tsx):
+3. Drop the bump (recommended, I never chose it), then restart the brain on the old versions:
 
 ```sh
-cd ~/Developer/repos/majed-assistant && pnpm install --frozen-lockfile --offline && pnpm test && git add apps/brain/package.json pnpm-lock.yaml && git -c core.hooksPath=.githooks commit -m "chore: bump hono, @hono/node-server and tsx"
+cd ~/Developer/repos/majed-assistant && git restore apps/brain/package.json pnpm-lock.yaml && pnpm install --frozen-lockfile --offline && launchctl kickstart -k gui/$(id -u)/com.majed.assistant.brain
 ```
 
-Or drop it:
+4. Or keep it. Run the tests first, commit, and push straight after, so a later pull never needs a merge commit:
 
 ```sh
-cd ~/Developer/repos/majed-assistant && git restore apps/brain/package.json pnpm-lock.yaml && pnpm install --frozen-lockfile --offline
+cd ~/Developer/repos/majed-assistant && pnpm install --frozen-lockfile --offline && pnpm test && git add apps/brain/package.json pnpm-lock.yaml && git -c core.hooksPath=.githooks commit -m "chore: bump hono, @hono/node-server and tsx" && git push origin main
 ```
 
-Then merge `fix/updater-command` into main, pull it into the live clone, and install the fixed plist:
+5. Bring the fix in. It arrives with the dictation wave 7 merge (this branch goes into `lane/dictation-wave7`), or by merging
+`fix/updater-command` on its own. Once `main` has it, in the live clone, install and reinstall the agents (this writes the fixed
+plist and reloads the updater):
 
 ```sh
-cd ~/Developer/repos/majed-assistant && git pull && pnpm run autostart
+cd ~/Developer/repos/majed-assistant && git pull && pnpm install --frozen-lockfile --offline && pnpm run autostart
 ```
 
-See it working (a "skipped:" line or step lines; no more pnpm update output):
+If I rebooted between steps 1 and 5, stop the old agent again first, with the first line of step 1.
+
+6. Check it. The first command shows `run` then `update` in the arguments, the second prints the plan or "up to date", and
+after about 5 minutes the third shows the "up to date" line:
 
 ```sh
-sleep 330; tail -n 20 ~/Developer/repos/majed-assistant/data/updater.log
+launchctl print gui/$(id -u)/com.majed.assistant.updater | grep -A7 arguments
+pnpm --filter brain run update --dry-run
+tail -n 5 ~/Developer/repos/majed-assistant/data/updater.log
 ```
-
-If I kept the bump, it must be pushed to GitHub too, or the updater skips with "not on GitHub".
 
 ### Live talk has a mute button on the Mac (branch `assistant/live-talk-mute-button-886111`)
 
