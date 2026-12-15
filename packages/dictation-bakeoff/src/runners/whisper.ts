@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { exec as realExec, type Exec } from "./exec.ts";
 import type { Availability, Runner } from "./types.ts";
-import { vocabularyPrompt } from "../vocabulary.ts";
+import { whisperGlossaryPrompt, whisperGlossaryTerms } from "../vocabulary.ts";
 
 export interface WhisperSettings {
   /** whisper.cpp command line tool. */
@@ -13,6 +13,8 @@ export interface WhisperSettings {
   exec?: Exec;
   exists?: (path: string) => boolean;
 }
+
+export type WhisperVariant = "turbo" | "turbo+prompt" | "turbo-auto";
 
 /** Candidate model files, first existing wins: WHISPER_MODEL, this checkout's data/, the main clone's data/, ~/.assistant. */
 export function defaultWhisperModel(root: string, env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = existsSync): string {
@@ -32,28 +34,40 @@ export function parseWhisperSeconds(stderr: string): number | undefined {
   return (Number(total[1]) - (load ? Number(load[1]) : 0)) / 1000;
 }
 
-/** Whisper large-v3-turbo through whisper-cli. Seconds = inference only (model load excluded) when whisper reports it, else wall time. */
-export function whisperRunner(settings: WhisperSettings, withPrompt: boolean): Runner {
+const LABELS: Record<WhisperVariant, string> = {
+  turbo: "Whisper large-v3-turbo",
+  "turbo+prompt": "Whisper large-v3-turbo + glossary prompt",
+  "turbo-auto": "Whisper large-v3-turbo, language auto-detected",
+};
+
+/**
+ * Whisper large-v3-turbo through whisper-cli. The language hint is the script's language, except `turbo-auto`, which
+ * passes `-l auto` like the phone path. The prompt variant gets `Glossary: a, b, c.` within 120 estimated tokens.
+ * Seconds = inference only (model load excluded) when whisper reports it, else wall time.
+ */
+export function whisperRunner(settings: WhisperSettings, variant: WhisperVariant): Runner {
   const run = settings.exec ?? realExec;
   const exists = settings.exists ?? existsSync;
+  const withPrompt = variant === "turbo+prompt";
   return {
-    id: withPrompt ? "whisper-turbo+prompt" : "whisper-turbo",
-    label: withPrompt ? "Whisper large-v3-turbo + prompt" : "Whisper large-v3-turbo",
+    id: variant === "turbo" ? "whisper-turbo" : variant === "turbo+prompt" ? "whisper-turbo+prompt" : "whisper-turbo-auto",
+    label: LABELS[variant],
     usesVocabulary: withPrompt,
+    vocabularyUsed: (vocabulary) => whisperGlossaryTerms(vocabulary),
     async available(): Promise<Availability> {
       if (!exists(settings.model)) return { ok: false, reason: `model file not found: ${settings.model}` };
       try {
         await run(settings.cli, ["--help"], 15_000);
       } catch (error) {
         // whisper-cli prints help and may exit non-zero; only a missing binary is a real failure.
-        if (/ENOENT/.test(String(error))) return { ok: false, reason: `${settings.cli} is not installed` };
+        if (/ENOENT/.test(String(error)) || (error as { code?: unknown }).code === "ENOENT") return { ok: false, reason: `${settings.cli} is not installed` };
       }
       return { ok: true };
     },
     async transcribe(clip, { lang, vocabulary }) {
-      const args = ["-m", settings.model, "-f", clip.path, "-l", lang, "-nt", "-t", "8"];
+      const args = ["-m", settings.model, "-f", clip.path, "-l", variant === "turbo-auto" ? "auto" : lang, "-nt", "-t", "8"];
       if (withPrompt) {
-        const prompt = vocabularyPrompt(vocabulary ?? []);
+        const prompt = whisperGlossaryPrompt(vocabulary ?? []);
         if (prompt) args.push("--prompt", prompt);
       }
       const started = performance.now();

@@ -3,966 +3,1054 @@
  "generatedAt": "2026-12-15T00:00:00.000Z",
  "terms": [
   {
+   "term": "Anthropic",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "API",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Claude Code",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Cloudflare",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Cohere",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "commit",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "cron",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Dependabot",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "deploy",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "diff",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Docker",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "docs/HANDOFF.md",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "ESLint",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "EventKit",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "ffmpeg",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Figma",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "GitHub",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Gmail",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Granite",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Habibi",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "handoff",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Homebrew",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "iMessage",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "JavaScript",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "JSON",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "KAGU",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
    "term": "Kagu OS",
-   "spoken": [
-    "kagu o s"
-   ],
-   "heardAs": [
-    "cargo OS",
-    "Google OS"
-   ],
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Keychain",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "launchd",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Linear",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "LiveKit",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "localhost",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "MCP",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "merge",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "MLX",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Nemotron",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Next.js",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Node.js",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Notes",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Notion",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "npm",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "OAuth",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Ollama",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Outlook",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "pnpm",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Postgres",
+   "spoken": [],
+   "heardAs": [],
    "source": "terms",
    "priority": 100
   },
   {
    "term": "PR",
-   "spoken": [
-    "pull request",
-    "p r"
-   ],
-   "heardAs": [
-    "pier",
-    "pr"
-   ],
+   "spoken": [],
+   "heardAs": [],
    "source": "terms",
-   "priority": 99
-  },
-  {
-   "term": "GitHub",
-   "spoken": [
-    "git hub"
-   ],
-   "heardAs": [
-    "github"
-   ],
-   "source": "terms",
-   "priority": 99
-  },
-  {
-   "term": "Claude Code",
-   "spoken": [
-    "claude code"
-   ],
-   "heardAs": [
-    "cloud code",
-    "clawed code"
-   ],
-   "source": "terms",
-   "priority": 99
-  },
-  {
-   "term": "KAGU",
-   "spoken": [
-    "kagu"
-   ],
-   "heardAs": [
-    "cargo",
-    "Google"
-   ],
-   "source": "terms",
-   "priority": 98
+   "priority": 100
   },
   {
    "term": "PRs",
-   "spoken": [
-    "pull requests",
-    "p rs"
-   ],
+   "spoken": [],
    "heardAs": [],
    "source": "terms",
-   "priority": 97
-  },
-  {
-   "term": "Kagu",
-   "spoken": [
-    "kagu"
-   ],
-   "heardAs": [
-    "cargo"
-   ],
-   "source": "repo",
-   "priority": 96
-  },
-  {
-   "term": "TouchPadel",
-   "spoken": [
-    "touch padel"
-   ],
-   "heardAs": [
-    "touch paddle"
-   ],
-   "source": "repo",
-   "priority": 95
-  },
-  {
-   "term": "Supabase",
-   "spoken": [
-    "supa base"
-   ],
-   "heardAs": [
-    "super base",
-    "supabase"
-   ],
-   "source": "terms",
-   "priority": 95
-  },
-  {
-   "term": "sabrina-tourism",
-   "spoken": [
-    "sabrina tourism"
-   ],
-   "heardAs": [
-    "sabrina tourism"
-   ],
-   "source": "repo",
-   "priority": 94
-  },
-  {
-   "term": "toofi-op",
-   "spoken": [
-    "toofi op"
-   ],
-   "heardAs": [
-    "tofu op",
-    "two fee op"
-   ],
-   "source": "repo",
-   "priority": 93
-  },
-  {
-   "term": "majed-assistant",
-   "spoken": [
-    "majed assistant"
-   ],
-   "heardAs": [],
-   "source": "repo",
-   "priority": 92
-  },
-  {
-   "term": "lane/voice",
-   "spoken": [
-    "lane voice"
-   ],
-   "heardAs": [
-    "lane void"
-   ],
-   "source": "branch",
-   "priority": 91
-  },
-  {
-   "term": "kagu-os",
-   "spoken": [
-    "kagu os"
-   ],
-   "heardAs": [],
-   "source": "repo",
-   "priority": 90
-  },
-  {
-   "term": "launchd",
-   "spoken": [
-    "launch d"
-   ],
-   "heardAs": [
-    "launch D",
-    "launched"
-   ],
-   "source": "terms",
-   "priority": 90
-  },
-  {
-   "term": "worktree",
-   "spoken": [
-    "work tree"
-   ],
-   "heardAs": [
-    "work tree"
-   ],
-   "source": "terms",
-   "priority": 90
+   "priority": 100
   },
   {
    "term": "pull request",
    "spoken": [],
    "heardAs": [],
    "source": "terms",
-   "priority": 89
+   "priority": 100
   },
   {
-   "term": "Claude",
-   "spoken": [
-    "claude"
-   ],
-   "heardAs": [
-    "cloud"
-   ],
+   "term": "Python",
+   "spoken": [],
+   "heardAs": [],
    "source": "terms",
-   "priority": 88
-  },
-  {
-   "term": "Habibi",
-   "spoken": [
-    "habibi"
-   ],
-   "heardAs": [
-    "hubby"
-   ],
-   "source": "terms",
-   "priority": 88
-  },
-  {
-   "term": "pnpm",
-   "spoken": [
-    "p n p m"
-   ],
-   "heardAs": [
-    "npm",
-    "p and p m"
-   ],
-   "source": "terms",
-   "priority": 86
-  },
-  {
-   "term": "VizeMakinesi",
-   "spoken": [
-    "vize makinesi"
-   ],
-   "heardAs": [
-    "vise makinesi"
-   ],
-   "source": "repo",
-   "priority": 85
-  },
-  {
-   "term": "Ollama",
-   "spoken": [
-    "ollama"
-   ],
-   "heardAs": [
-    "a llama",
-    "olama"
-   ],
-   "source": "terms",
-   "priority": 85
+   "priority": 100
   },
   {
    "term": "Qwen",
-   "spoken": [
-    "qwen",
-    "chwen"
-   ],
-   "heardAs": [
-    "quen",
-    "queen"
-   ],
-   "source": "terms",
-   "priority": 85
-  },
-  {
-   "term": "Suflor",
-   "spoken": [
-    "suflor"
-   ],
-   "heardAs": [
-    "suffer"
-   ],
-   "source": "repo",
-   "priority": 84
-  },
-  {
-   "term": "UpperDeck",
-   "spoken": [
-    "upper deck"
-   ],
+   "spoken": [],
    "heardAs": [],
-   "source": "repo",
-   "priority": 83
+   "source": "terms",
+   "priority": 100
   },
   {
-   "term": "tofy-web",
-   "spoken": [
-    "tofy web"
-   ],
-   "heardAs": [
-    "toffee web"
-   ],
-   "source": "repo",
-   "priority": 82
+   "term": "React",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "rebase",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Reminders",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Siri",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Slack",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Spotlight",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "SQLite",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "SSH",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Stripe",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Supabase",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Swift",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Tailwind",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Teams",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "TypeScript",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
   },
   {
    "term": "Vercel",
-   "spoken": [
-    "vercel"
-   ],
-   "heardAs": [
-    "versel"
-   ],
+   "spoken": [],
+   "heardAs": [],
    "source": "terms",
-   "priority": 80
+   "priority": 100
+  },
+  {
+   "term": "Vitest",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "webhook",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
   },
   {
    "term": "WhatsApp",
-   "spoken": [
-    "whatsapp"
-   ],
-   "heardAs": [
-    "what's up"
-   ],
+   "spoken": [],
+   "heardAs": [],
    "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Whisper",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "whisper.cpp",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "worktree",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "Xcode",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "zod",
+   "spoken": [],
+   "heardAs": [],
+   "source": "terms",
+   "priority": 100
+  },
+  {
+   "term": "construction",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "dictation-bakeoff",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "edu",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "ezgi",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "Kagu",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "kagu-os",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "kagu-os-worktrees",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "Kagu-video",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "little-black-fish-2",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "majed-assistant",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "majed-assistant-autostart",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "majed-assistant-review",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "mufasaSystem",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "padel",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "personal-assistant",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "petapp",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "sabrina-tourism",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "Suflor",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "tofy-web",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "toofi-op",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "toofi-op-wt",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "TouchPadel",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "UpperDeck",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "UPPERDIIH",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "VizeMakinesi",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "VizeMakinesi-git",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "yeniEvler",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
+   "priority": 80
+  },
+  {
+   "term": "youtube-Majed",
+   "spoken": [],
+   "heardAs": [],
+   "source": "repo",
    "priority": 80
   },
   {
    "term": "Majed",
-   "spoken": [
-    "majed"
-   ],
-   "heardAs": [
-    "mage ed",
-    "my jed"
-   ],
-   "source": "person",
-   "priority": 80
-  },
-  {
-   "term": "TypeScript",
-   "spoken": [
-    "type script"
-   ],
-   "heardAs": [
-    "type scripts"
-   ],
-   "source": "terms",
-   "priority": 78
-  },
-  {
-   "term": "padel",
-   "spoken": [
-    "padel"
-   ],
-   "heardAs": [
-    "paddle"
-   ],
-   "source": "repo",
-   "priority": 75
-  },
-  {
-   "term": "Outlook",
-   "spoken": [
-    "outlook"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 75
-  },
-  {
-   "term": "Gmail",
-   "spoken": [
-    "gmail"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 75
-  },
-  {
-   "term": "approved",
-   "spoken": [
-    "approved"
-   ],
-   "heardAs": [],
-   "source": "manual",
-   "priority": 75
-  },
-  {
-   "term": "offload",
-   "spoken": [
-    "offload"
-   ],
-   "heardAs": [
-    "off load"
-   ],
-   "source": "manual",
-   "priority": 75
-  },
-  {
-   "term": "docs/HANDOFF.md",
-   "spoken": [
-    "docs handoff"
-   ],
-   "heardAs": [],
-   "source": "manual",
-   "priority": 72
-  },
-  {
-   "term": "Kagu-video",
-   "spoken": [
-    "kagu video"
-   ],
-   "heardAs": [],
-   "source": "repo",
-   "priority": 70
-  },
-  {
-   "term": "npm",
-   "spoken": [
-    "n p m"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "whisper",
-   "spoken": [
-    "whisper"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "Whisper",
-   "spoken": [
-    "whisper"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "Dependabot",
-   "spoken": [
-    "dependabot"
-   ],
-   "heardAs": [
-    "dependable bot"
-   ],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "diff",
-   "spoken": [
-    "diff"
-   ],
-   "heardAs": [
-    "dif"
-   ],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "rebase",
-   "spoken": [
-    "rebase"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "Vitest",
-   "spoken": [
-    "vee test",
-    "vitest"
-   ],
-   "heardAs": [
-    "v test"
-   ],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "Next.js",
-   "spoken": [
-    "next j s"
-   ],
-   "heardAs": [
-    "next js"
-   ],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "MCP",
-   "spoken": [
-    "m c p"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "lane",
-   "spoken": [
-    "lane"
-   ],
-   "heardAs": [
-    "line"
-   ],
-   "source": "terms",
-   "priority": 70
-  },
-  {
-   "term": "zod",
-   "spoken": [
-    "zod"
-   ],
-   "heardAs": [
-    "zod",
-    "sod"
-   ],
-   "source": "terms",
-   "priority": 65
-  },
-  {
-   "term": "whisper.cpp",
-   "spoken": [
-    "whisper c p p"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 65
-  },
-  {
-   "term": "Kagu team",
-   "spoken": [
-    "kagu team"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 65
-  },
-  {
-   "term": "commit",
-   "spoken": [
-    "commit"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 65
-  },
-  {
-   "term": "repo",
-   "spoken": [
-    "repo",
-    "ree po"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 65
-  },
-  {
-   "term": "dictation-bakeoff",
-   "spoken": [
-    "dictation bake off"
-   ],
-   "heardAs": [],
-   "source": "branch",
-   "priority": 60
-  },
-  {
-   "term": "HANDOFF.md",
-   "spoken": [
-    "handoff dot m d"
-   ],
-   "heardAs": [],
-   "source": "manual",
-   "priority": 60
-  },
-  {
-   "term": "Swift",
-   "spoken": [
-    "swift"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "React",
-   "spoken": [
-    "react"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "Postgres",
-   "spoken": [
-    "postgres"
-   ],
-   "heardAs": [
-    "post grass"
-   ],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "SQLite",
-   "spoken": [
-    "sequel lite"
-   ],
-   "heardAs": [
-    "sqlite"
-   ],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "EventKit",
-   "spoken": [
-    "event kit"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "ffmpeg",
-   "spoken": [
-    "f f m peg"
-   ],
-   "heardAs": [
-    "ff mpeg"
-   ],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "Teams",
-   "spoken": [
-    "teams"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "handoff",
-   "spoken": [
-    "hand off"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "branch",
-   "spoken": [
-    "branch"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "merge",
-   "spoken": [
-    "merge"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "deploy",
-   "spoken": [
-    "deploy"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "JSON",
-   "spoken": [
-    "jason"
-   ],
-   "heardAs": [
-    "Jason"
-   ],
-   "source": "terms",
-   "priority": 60
-  },
-  {
-   "term": "Tailwind",
-   "spoken": [
-    "tailwind"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 55
-  },
-  {
-   "term": "LiveKit",
-   "spoken": [
-    "live kit"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 55
-  },
-  {
-   "term": "Sabrina",
-   "spoken": [
-    "sabrina"
-   ],
+   "spoken": [],
    "heardAs": [],
    "source": "person",
-   "priority": 55
-  },
-  {
-   "term": "API",
-   "spoken": [
-    "a p i"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 55
-  },
-  {
-   "term": "Anthropic",
-   "spoken": [
-    "anthropic"
-   ],
-   "heardAs": [
-    "and tropic"
-   ],
-   "source": "terms",
-   "priority": 55
-  },
-  {
-   "term": "lane/dictation-bakeoff",
-   "spoken": [
-    "lane dictation bake off"
-   ],
-   "heardAs": [],
-   "source": "branch",
-   "priority": 55
-  },
-  {
-   "term": "main",
-   "spoken": [
-    "main"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 50
+   "priority": 70
   },
   {
    "term": "Meleğim",
-   "spoken": [
-    "melegim"
-   ],
-   "heardAs": [],
-   "source": "person",
-   "priority": 50
-  },
-  {
-   "term": "OAuth",
-   "spoken": [
-    "o auth"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 50
-  },
-  {
-   "term": "Keychain",
-   "spoken": [
-    "key chain"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 50
-  },
-  {
-   "term": "Xcode",
-   "spoken": [
-    "x code"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 50
-  },
-  {
-   "term": "MLX",
-   "spoken": [
-    "m l x"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 50
-  },
-  {
-   "term": "localhost",
-   "spoken": [
-    "local host"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 50
-  },
-  {
-   "term": "Homebrew",
-   "spoken": [
-    "home brew"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 45
-  },
-  {
-   "term": "Docker",
-   "spoken": [
-    "docker"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 45
-  },
-  {
-   "term": "Slack",
-   "spoken": [
-    "slack"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 45
-  },
-  {
-   "term": "assistant/live-talk",
-   "spoken": [
-    "assistant live talk"
-   ],
-   "heardAs": [],
-   "source": "branch",
-   "priority": 45
-  },
-  {
-   "term": "UPPERDIIH",
-   "spoken": [
-    "upper dih"
-   ],
-   "heardAs": [],
-   "source": "repo",
-   "priority": 40
-  },
-  {
-   "term": "Wave 2",
-   "spoken": [
-    "wave two"
-   ],
-   "heardAs": [],
-   "source": "manual",
-   "priority": 40
-  },
-  {
-   "term": "Linear",
-   "spoken": [
-    "linear"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 40
-  },
-  {
-   "term": "Notion",
-   "spoken": [
-    "notion"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 40
-  },
-  {
-   "term": "iMessage",
-   "spoken": [
-    "i message"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 40
-  },
-  {
-   "term": "Figma",
-   "spoken": [
-    "figma"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 40
-  },
-  {
-   "term": "Stripe",
-   "spoken": [
-    "stripe"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 35
-  },
-  {
-   "term": "Cloudflare",
-   "spoken": [
-    "cloud flare"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 35
-  },
-  {
-   "term": "Instagram",
-   "spoken": [
-    "instagram"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 30
-  },
-  {
-   "term": "Granite",
-   "spoken": [
-    "granite"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 30
-  },
-  {
-   "term": "Nemotron",
-   "spoken": [
-    "nemotron"
-   ],
-   "heardAs": [],
-   "source": "terms",
-   "priority": 30
-  },
-  {
-   "term": "PBCopy",
-   "spoken": [
-    "p b copy"
-   ],
-   "heardAs": [],
-   "source": "manual",
-   "priority": 20
-  },
-  {
-   "term": "TypeScript strict",
    "spoken": [],
    "heardAs": [],
-   "source": "manual",
-   "priority": 20
+   "source": "person",
+   "priority": 70
   },
   {
-   "term": "Istanbul",
-   "spoken": [
-    "istanbul"
-   ],
+   "term": "Sabrina",
+   "spoken": [],
    "heardAs": [],
-   "source": "manual",
-   "priority": 20
+   "source": "person",
+   "priority": 70
+  },
+  {
+   "term": "assistant/fix-codetasks",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "assistant/fix-misc",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "assistant/fix-voice",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "assistant/habibi-rename",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "assistant/live-talk-mute-button",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/dictation-bakeoff",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/dictation-helper",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/evals",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/mcp-server",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/memory",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/morning-summary",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/tools-calendar",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/tools-code-tasks",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/tools-github",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/tools-gmail",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/tools-kaguos",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/tools-teams",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/tools-web",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/tools-whatsapp",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/voice",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "lane/voice-live",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "main",
+   "spoken": [],
+   "heardAs": [],
+   "source": "branch",
+   "priority": 60
+  },
+  {
+   "term": "approval inbox",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "approvals",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "autostart",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "bake-off",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "calendar",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "chore",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "dictation",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "docs",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "feat",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "feedback table",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "fix",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "hotkey",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "latency",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "live talk",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "morning summary",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "mute button",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "push to talk",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "refactor",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "reminders",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "scheduler",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "transcript",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "vocabulary",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
+  },
+  {
+   "term": "wake phrase",
+   "spoken": [],
+   "heardAs": [],
+   "source": "pr",
+   "priority": 40
   }
  ]
 }

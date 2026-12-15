@@ -1,4 +1,3 @@
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appleRunner } from "./apple.ts";
 import type { Runner } from "./types.ts";
@@ -9,7 +8,6 @@ export interface RunnerSettings {
   whisperCli?: string;
   whisperModel?: string;
   helper?: string;
-  appleStringsFlag?: string;
 }
 
 /**
@@ -18,6 +16,6 @@ export interface RunnerSettings {
  */
 export function allRunners(s: RunnerSettings): Runner[] {
   const whisper = { cli: s.whisperCli ?? process.env.WHISPER_CLI ?? "whisper-cli", model: s.whisperModel ?? defaultWhisperModel(s.root) };
-  const apple = { helper: s.helper ?? process.env.DICTATION_HELPER ?? join(s.root, "packages", "voice", "helper", ".build", "release", "push-to-talk"), stringsFlag: s.appleStringsFlag ?? process.env.APPLE_STRINGS_FLAG, tempDir: tmpdir() };
-  return [whisperRunner(whisper, false), whisperRunner(whisper, true), appleRunner(apple, false), appleRunner(apple, true)];
+  const apple = { helper: s.helper ?? process.env.DICTATION_HELPER ?? join(s.root, "packages", "voice", "helper", ".build", "release", "push-to-talk") };
+  return [whisperRunner(whisper, "turbo"), whisperRunner(whisper, "turbo+prompt"), whisperRunner(whisper, "turbo-auto"), appleRunner(apple, false), appleRunner(apple, true)];
 }
