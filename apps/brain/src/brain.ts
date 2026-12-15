@@ -14,14 +14,25 @@ import {
   type ToolContext,
   type ToolPackage,
 } from "@assistant/mcp-server";
-import type { ChatEvent, ChatRequest, StopReason } from "./api.js";
+import type { ChatEvent, ChatRequest, Recognition, StopReason } from "./api.js";
 import { claudePrompt, type ClaudeCode } from "./claude-code.js";
 import { answerRow, claudeRunRow, draftRow, feedbackRow, requestRow, toolCallRow, type CloudLog } from "./cloud-log.js";
 import type { NamedResult } from "./doctor.js";
 import type { LocalStore, StoredTurn } from "./local-store.js";
 import { feedbackSavedAnswer, parseFeedbackCommand, type FeedbackCommand } from "./feedback-command.js";
 import { VOICE_CONTINUE_MS, isNewConversationCommand } from "./voice-session.js";
-import { claimsDraft, isApprovalCommand, NO_DRAFT_CORRECTION, NOTHING_TO_APPROVE, VOICE_APPROVAL_WINDOW_MS } from "./voice-approval.js";
+import {
+  claimsDraft,
+  isApprovalCommand,
+  inApprovalLanguage,
+  isUnsureApprovalLine,
+  isUnsureRecognition,
+  NO_DRAFT_CORRECTION,
+  NOTHING_TO_APPROVE,
+  RESTARTED_SINCE_REFUSAL,
+  UNSURE_APPROVAL,
+  VOICE_APPROVAL_WINDOW_MS,
+} from "./voice-approval.js";
 import type { McpRuns } from "./mcp-http.js";
 import { isOffloadCommand, type MemoryVerdict } from "./model-memory.js";
 import { OllamaError, type OllamaClient } from "./ollama.js";
@@ -30,6 +41,7 @@ import { buildTurnContext } from "./context-packet.js";
 import type { Person, PeopleSource } from "./people.js";
 import { fixHeardTerms, type Term } from "./terms.js";
 import { needsReasoning, route, shouldThink } from "./router.js";
+import { consoleLog } from "./host.js";
 import { recordSpoken, type SpokenResult } from "./spoken.js";
 import { asksWhatsNew } from "./time-words.js";
 import type { ClaudeBudget } from "./usage.js";
@@ -142,6 +154,8 @@ export interface BrainDeps {
   /** Words speech mishears ("cargo OS" for Kagu OS), fixed in what the model is sent. The system prompt already has them. */
   terms?: readonly Term[];
   now?: () => Date;
+  /** Where the brain's own operational lines go (codes and numbers only, never message text). Default host's consoleLog. */
+  log?: (line: string) => void;
 }
 
 type Emit = (event: ChatEvent) => void;
@@ -155,9 +169,12 @@ export class Brain {
 
   private readonly live = new Map<string, Emit>();
   private readonly now: () => Date;
+  /** When this brain run began. Turns before it were refused, or not, by an earlier run this one cannot vouch for. */
+  private readonly startedAt: Date;
 
   constructor(private readonly deps: BrainDeps) {
     this.now = deps.now ?? (() => new Date());
+    this.startedAt = this.now();
     this.packages = deps.packages;
     this.gateway = new ToolGateway({
       packages: deps.packages,
@@ -300,15 +317,18 @@ export class Brain {
     let feedback: FeedbackCommand | undefined;
     // Only push-to-talk and live talk send `voice`; the wake phrase does not, so it can never approve.
     const spokenApproval = request.voice !== undefined && caller.role === "owner" && isApprovalCommand(routed.text);
+    // An approval the recogniser was not sure of never reaches a model, on either route, and never approves (15 Dec).
+    const unsureApproval = spokenApproval && isUnsureRecognition(request.recognition);
     try {
-      outcome =
-        routed.model === "qwen"
+      outcome = unsureApproval
+        ? await this.refuseUnsureApproval(caller, conversationId, turnId, routed.text, request.recognition, this.approvalTarget(earlier))
+        : routed.model === "qwen"
           ? isOffloadCommand(routed.text)
             ? await this.offload()
             : request.voice && earlier.length === 0 && isNewConversationCommand(routed.text)
               ? { answer: "Okay, new conversation. What's up?", stopReason: "answered" as const }
               : spokenApproval
-              ? await this.approveSpoken(caller, conversationId, earlier.at(-1))
+              ? await this.approveSpoken(caller, conversationId, this.approvalTarget(earlier), routed.text)
               : (feedback = parseFeedbackCommand(routed.text))
               ? this.saveFeedbackCommand(caller, turnId, earlier.at(-1), feedback)
               : // Thinking depends on what the caller wrote, not on the note added above.
@@ -447,18 +467,11 @@ export class Brain {
    * "approved" by push-to-talk or live talk: runs the one draft the previous answer made, through the same
    * gateway.approve as the inbox button, with that draft's hash. See voice-approval.ts for every condition.
    */
-  private async approveSpoken(caller: Caller, conversationId: string, previous: StoredTurn | undefined): Promise<{ answer: string; stopReason: StopReason }> {
+  private async approveSpoken(caller: Caller, conversationId: string, previous: StoredTurn | undefined, text: string): Promise<{ answer: string; stopReason: StopReason }> {
     const answered = (answer: string) => ({ answer, stopReason: "answered" as const });
-    if (!previous) return answered(NOTHING_TO_APPROVE);
-    const made = (await this.gateway.listDrafts()).filter(
-      (d) => d.createdBy.conversationId === conversationId && d.createdBy.turnId === previous.id && d.createdBy.userId === caller.userId,
-    );
-    if (made.length > 1) return answered(`My last reply made ${made.length} drafts, so I can't tell which one you mean. Approve them in your approvals.`);
-    const draft = made[0];
-    if (!draft || draft.status !== "pending") return answered(NOTHING_TO_APPROVE);
-    if (this.now().getTime() - Date.parse(draft.createdAt) > VOICE_APPROVAL_WINDOW_MS) {
-      return answered("That draft is more than 5 minutes old, so I didn't send it. Approve it in your approvals, or ask me again.");
-    }
+    const waiting = await this.waitingDraft(caller, conversationId, previous, text);
+    if (!("draft" in waiting)) return answered(waiting.answer);
+    const { draft } = waiting;
     const what = redactSecrets(draft.preview.title);
     try {
       const done = await this.gateway.approve(draft.id, caller, draft.payloadHash);
@@ -468,6 +481,77 @@ export class Brain {
       if (error instanceof ApprovalError) return answered(`I couldn't approve it: ${error.message}`);
       throw error;
     }
+  }
+
+  /**
+   * Turns whose spoken approval was refused as unsure, so the next approval looks past them to the draft. Kept in
+   * memory only: after a restart a retry finds nothing and says so, which never approves anything.
+   */
+  private readonly unsureRefusals = new Set<string>();
+
+  /**
+   * The one draft a spoken approval would run: made by this user, in this conversation, by `previous`, still pending
+   * and inside the window. Otherwise the line that says why not. Approves nothing.
+   */
+  private async waitingDraft(caller: Caller, conversationId: string, previous: StoredTurn | undefined, text: string): Promise<{ draft: Draft } | { answer: string }> {
+    if (!previous) return { answer: NOTHING_TO_APPROVE };
+    const drafts = await this.gateway.listDrafts();
+    const made = drafts.filter(
+      (d) => d.createdBy.conversationId === conversationId && d.createdBy.turnId === previous.id && d.createdBy.userId === caller.userId,
+    );
+    if (made.length > 1) return { answer: `My last reply made ${made.length} drafts, so I can't tell which one you mean. Approve them in your approvals.` };
+    const draft = made[0];
+    if (!draft) {
+      // The turn before reads like an unsure refusal from before this brain started: say why nothing ran, but only
+      // while a draft of mine in this conversation is still pending. Its stored text is never trusted to approve.
+      const restartedSince =
+        Date.parse(previous.createdAt) < this.startedAt.getTime() &&
+        isUnsureApprovalLine(previous.answer) &&
+        isApprovalCommand(route(previous.request).text) &&
+        drafts.some((d) => d.status === "pending" && d.createdBy.conversationId === conversationId && d.createdBy.userId === caller.userId);
+      return { answer: restartedSince ? inApprovalLanguage(text, RESTARTED_SINCE_REFUSAL) : NOTHING_TO_APPROVE };
+    }
+    if (draft.status !== "pending") return { answer: NOTHING_TO_APPROVE };
+    if (this.now().getTime() - Date.parse(draft.createdAt) > VOICE_APPROVAL_WINDOW_MS) {
+      return { answer: "That draft is more than 5 minutes old, so I didn't send it. Approve it in your approvals, or ask me again." };
+    }
+    return { draft };
+  }
+
+  /**
+   * The turn a spoken approval answers: the one right before, skipping only turns this run refused as unsure. Fails
+   * closed: a stored answer that reads like a refusal is never skipped, since a model can write the same words.
+   */
+  private approvalTarget(earlier: readonly StoredTurn[]): StoredTurn | undefined {
+    for (let i = earlier.length - 1; i >= 0; i -= 1) {
+      const turn = earlier[i]!;
+      if (!this.unsureRefusals.has(turn.id)) return turn;
+    }
+    return undefined;
+  }
+
+  /**
+   * An approval said by voice that the recogniser was not sure of. It never approves and never reaches a model. When
+   * a draft really is waiting, the fixed line says the approval was not heard and the draft still waits; otherwise
+   * the answer is the same line a clear approval would get (nothing waiting, two drafts, too old), and the turn is
+   * not a refusal. Logged with a code and the numbers only, never the words.
+   */
+  private async refuseUnsureApproval(
+    caller: Caller,
+    conversationId: string,
+    turnId: string,
+    text: string,
+    recognition: Recognition | undefined,
+    target: StoredTurn | undefined,
+  ): Promise<{ answer: string; stopReason: StopReason }> {
+    const waiting = await this.waitingDraft(caller, conversationId, target, text);
+    if (!("draft" in waiting)) return { answer: waiting.answer, stopReason: "answered" };
+    this.unsureRefusals.add(turnId);
+    if (this.unsureRefusals.size > 1_000) this.unsureRefusals.delete(this.unsureRefusals.values().next().value!);
+    (this.deps.log ?? ((line) => consoleLog.warn(line)))(
+      `voice approval refused: code=unsure_recognition unsure=${recognition?.unsure} average=${recognition?.average} words=${recognition?.words} turn=${turnId}`,
+    );
+    return { answer: inApprovalLanguage(text, UNSURE_APPROVAL), stopReason: "answered" };
   }
 
   /** "offload now": takes Qwen (and the thinking model, if it is in) out of memory at once. The next question loads it again. */
