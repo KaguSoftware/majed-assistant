@@ -7,6 +7,7 @@ import { loadEnvFile } from "./env.js";
 import { createMcpApp } from "./mcp-http.js";
 import { shouldWarmUp } from "./model-memory.js";
 import { createApi } from "./server.js";
+import { startVocabularyRefresh } from "./vocabulary.js";
 
 const DOCTOR_EVERY_MS = 15 * 60 * 1000;
 const FLUSH_EVERY_MS = 60 * 1000;
@@ -14,11 +15,15 @@ const FLUSH_EVERY_MS = 60 * 1000;
 loadEnvFile();
 const config = loadConfig();
 // ASSISTANT_PROCESS marks this as the brain service, the only process that may hold the WhatsApp send helper's port.
-const { brain, auth, mcpRuns, cloud, store, host, check } = await composeBrain(config, { ...process.env, ASSISTANT_PROCESS: "brain" });
+const { brain, auth, mcpRuns, cloud, store, host, vocabulary, check } = await composeBrain(config, { ...process.env, ASSISTANT_PROCESS: "brain" });
 
 // Before anything can be approved: drafts a crash left half-run (a WhatsApp send) become failed, once. Never rerun.
 const interrupted = await brain.gateway.recoverInterrupted().catch(() => []);
 if (interrupted.length > 0) host.log.warn(`${interrupted.length} draft(s) stopped mid-run by a crash were marked failed`);
+
+// vocabulary.json for the speech engines: written now (in the background, before the first doctor run), then
+// refreshed whenever it is over an hour old (checked every 5 minutes, so a Mac that slept catches up).
+const vocabularyRefresher = startVocabularyRefresh(vocabulary, config.dataDir, host.log);
 
 async function doctor(): Promise<void> {
   const checks = await check();
@@ -47,6 +52,7 @@ const timers = [
 
 function shutdown(): void {
   for (const timer of timers) clearInterval(timer);
+  vocabularyRefresher.stop();
   api.close();
   mcp.close();
   store.close();

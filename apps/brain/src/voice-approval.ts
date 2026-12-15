@@ -19,12 +19,12 @@
 export const VOICE_APPROVAL_WINDOW_MS = 5 * 60_000;
 
 /** Words that mean "send it". A bare "yes" or "ok" is not one: it may answer some other question in the same reply. */
-const YES = String.raw`(?:approved?|confirm(?:ed)?|go ahead|do it|send it|send|onaylıyorum|onayla|onaylandı|onaylı|gönder|موافق|ارسل|أرسل|ابعت|ابعث|ابعتها|ارسلها)`;
+export const APPROVAL_YES = String.raw`(?:approved?|confirm(?:ed)?|go ahead|do it|send it|send|onaylıyorum|onayla|onaylandı|onaylı|gönder|موافق|ارسل|أرسل|ابعت|ابعث|ابعتها|ارسلها)`;
 /** Leading filler that may come before the approval word, never on its own. */
-const LEAD = String.raw`(?:yes|yeah|yep|ok(?:ay)?|sure|please|bro|man|then|now|evet|tamam|ايوه|نعم|تمام|yalla|يلا)`;
+export const APPROVAL_LEAD = String.raw`(?:yes|yeah|yep|ok(?:ay)?|sure|please|bro|man|then|now|evet|tamam|ايوه|نعم|تمام|yalla|يلا)`;
 /** One or two approval words, with filler, "please", "bro" and punctuation around them. */
 const APPROVAL = new RegExp(
-  String.raw`^(?:${LEAD}[\s,.!]+)*${YES}(?:[\s,.!]+(?:${YES}|${LEAD}|it|that|this|the message|now|please))*[\s.!]*$`,
+  String.raw`^(?:${APPROVAL_LEAD}[\s,.!]+)*${APPROVAL_YES}(?:[\s,.!]+(?:${APPROVAL_YES}|${APPROVAL_LEAD}|it|that|this|the message|now|please))*[\s.!]*$`,
   "iu",
 );
 
