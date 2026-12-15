@@ -17,7 +17,8 @@
  * left alone and the notification says why. `pnpm --filter brain run update --dry-run` shows what it would do.
  */
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { REPO_ROOT } from "./config.js";
@@ -84,6 +85,8 @@ const StateSchema = z.object({
   quiet: z.object({ text: z.string(), at: z.number() }).optional(),
   dirtySince: z.number().optional(),
   dirtyNotified: z.boolean().optional(),
+  fetchFailingSince: z.number().optional(),
+  fetchNotified: z.boolean().optional(),
 });
 type State = z.infer<typeof StateSchema>;
 type Patch = { [K in keyof State]?: State[K] | undefined };
@@ -126,8 +129,11 @@ async function lockIsStale(file: string, pid: number, probe: LockProbe): Promise
   // Empty or not a number: another start is writing it right now.
   if (!Number.isInteger(holder)) return false;
   if (holder === pid || !probe.isAlive(holder)) return true;
-  const command = await probe.exec("ps", ["-o", "command=", "-p", String(holder)], { timeoutMs: QUICK_TIMEOUT_MS }).catch(() => "");
-  return !/updater/.test(command);
+  const command = (await probe.exec("ps", ["-o", "command=", "-p", String(holder)], { timeoutMs: QUICK_TIMEOUT_MS }).catch(() => "")).trim();
+  // ps failed or said nothing: that alone proves nothing, so the pid-alive and age rules decide.
+  if (command === "") return false;
+  // The real run is `tsx src/updater.ts`; system processes such as accessoryupdaterd only have "updater" in a name.
+  return !/src\/updater\.ts/.test(command);
 }
 
 /** Runs `fn` only when no other run holds data/updater.lock. The lock is created exclusively, so two starts cannot both win. */
@@ -229,8 +235,16 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
   try {
     await git("fetch", "--quiet", "origin", "main");
   } catch (error) {
-    return skip(`could not fetch main: ${(error as Error).message.trim().split("\n")[0]}`);
+    const since = state.fetchFailingSince ?? now;
+    if (state.fetchFailingSince === undefined) await save({ fetchFailingSince: since });
+    const result = await skip(`could not fetch main: ${(error as Error).message.trim().split("\n")[0]}`);
+    if (now - since > DAY_MS && !state.fetchNotified) {
+      await save({ fetchNotified: true });
+      return { ...result, notify: true, notification: { title: "Assistant is not updating", text: "The updater has not been able to fetch for a day." } };
+    }
+    return result;
   }
+  if (state.fetchFailingSince !== undefined) await save({ fetchFailingSince: undefined, fetchNotified: undefined });
   const from = await git("rev-parse", "HEAD");
   const to = await git("rev-parse", "origin/main");
   if (from !== to && !(await isAncestor(from, to))) return skip("main here has commits that are not on GitHub, so nothing was pulled");
@@ -278,26 +292,46 @@ export async function update(o: UpdateOptions): Promise<UpdateResult> {
   const rebuild = async (dir: string) => {
     if (problems.length) return;
     const appName = HELPER_APPS[dir];
-    const app = appName ? path.join(o.repo, dir, ".build", appName) : undefined;
+    if (!appName) {
+      await step(`rebuild ${dir}`, "/bin/sh", [path.join(o.repo, dir, "build.sh")], path.join(o.repo, dir), 900_000);
+      return;
+    }
+    const app = path.join(o.repo, dir, ".build", appName);
     const backupRoot = path.join(o.dataDir, "updater-backup");
-    const copy = appName ? path.join(backupRoot, path.basename(dir), appName) : undefined;
-    let kept = false;
+    const folder = path.join(backupRoot, path.basename(dir));
+    const copy = path.join(folder, appName);
+    const ditto = (from: string, to: string) => o.exec("ditto", [from, to], { timeoutMs: QUICK_TIMEOUT_MS }).then(() => true, () => false);
+    // A restore removes the partial app first and copies into a path that does not exist: ditto copies INTO an
+    // existing folder, which would merge the old app into the new one and break its signature.
+    const restore = async () => {
+      await rm(app, { recursive: true, force: true });
+      return ditto(copy, app);
+    };
+    let keepFolder = false;
     try {
-      if (app && copy) {
-        await mkdir(path.dirname(copy), { recursive: true });
-        kept = await o.exec("ditto", [app, copy], { timeoutMs: QUICK_TIMEOUT_MS }).then(() => true, () => false);
-      }
+      // A run killed mid-build leaves the good copy here and the app missing: put it back before anything else.
+      if (!existsSync(app) && existsSync(copy) && (await restore())) o.log(`restored the old ${appName} from a copy left by an earlier run`);
+      await rm(folder, { recursive: true, force: true });
+      await mkdir(folder, { recursive: true });
+      const kept = await ditto(app, copy);
       const ok = await step(`rebuild ${dir}`, "/bin/sh", [path.join(o.repo, dir, "build.sh")], path.join(o.repo, dir), 900_000);
-      if (!ok && kept && app && copy) {
-        await rm(app, { recursive: true, force: true });
-        if (await o.exec("ditto", [copy, app], { timeoutMs: QUICK_TIMEOUT_MS }).then(() => true, () => false)) o.log(`restored the old ${appName} after the failed build`);
-        else o.log(`FAIL could not restore the old ${appName}; its copy is in ${copy}`);
+      if (!ok && kept) {
+        if (await restore()) o.log(`restored the old ${appName} after the failed build`);
+        else {
+          keepFolder = true;
+          o.log(`FAIL could not restore the old ${appName}; its copy is in ${copy}`);
+        }
       }
     } finally {
-      await rm(backupRoot, { recursive: true, force: true });
+      if (!keepFolder) {
+        await rm(folder, { recursive: true, force: true });
+        await rmdir(backupRoot).catch(() => undefined);
+      }
     }
   };
 
+  // Saved before the pull: killed right after it, HEAD has moved and "the commit before" would be lost.
+  if (state.applied === undefined || state.applied !== since) await save({ applied: since });
   if (from !== to) await step("pull", "git", ["-C", o.repo, "merge", "--ff-only", "--quiet", to]);
   if (plan.install) await step("pnpm install", o.pnpm, ["install", "--frozen-lockfile"]);
   for (const dir of plan.rebuild) await rebuild(dir);

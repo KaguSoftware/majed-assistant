@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -534,5 +534,91 @@ describe("updater: it does not fill the log while it waits", () => {
     expect([first.notify, early.notify, after.notify]).toEqual([undefined, undefined, undefined]);
     expect(late.notify).toBe(true);
     expect(late.notification?.text).toContain("skipping for a day: local changes in the checkout");
+  });
+});
+
+describe("updater: helper backups survive a restore that fails or a run that was killed", () => {
+  const WA = "/r/helpers/whatsapp-send/.build/WhatsAppSendHelper.app";
+  const changed = ["helpers/whatsapp-send/Sources/whatsapp-send-helper/main.swift"];
+  const copyOf = (dataDir: string) => path.join(dataDir, "updater-backup", "whatsapp-send", "WhatsAppSendHelper.app");
+
+  it("updater: when putting the old app back fails, its copy is kept and the log says where", async () => {
+    const logs: string[] = [];
+    const { state } = fresh(changed);
+    const o = base(logs);
+    const { exec } = fakeShell(state, ["helpers/whatsapp-send/build.sh", `ditto ${o.dataDir}`]);
+    const spy: Exec = async (cmd, args, options) => {
+      if (cmd === "ditto" && args[1]?.startsWith(o.dataDir)) mkdirSync(args[1], { recursive: true });
+      return exec(cmd, args, options);
+    };
+    await update({ ...o, exec: spy });
+    expect(existsSync(copyOf(o.dataDir))).toBe(true);
+    expect(logs.some((l) => l.includes("could not restore") && l.includes(copyOf(o.dataDir)))).toBe(true);
+  });
+
+  it("updater: a copy left by a killed run is put back when the app is missing, before the new backup, and is cleared first", async () => {
+    const logs: string[] = [];
+    const { state } = fresh(changed);
+    const o = base(logs);
+    mkdirSync(copyOf(o.dataDir), { recursive: true });
+    writeFileSync(path.join(path.dirname(copyOf(o.dataDir)), "stale.txt"), "x");
+    const { exec, calls } = fakeShell(state, ["helpers/whatsapp-send/build.sh"]);
+    let copyExistedAtBackup: boolean | undefined;
+    const spy: Exec = async (cmd, args, options) => {
+      if (cmd === "ditto" && args[0] === WA) copyExistedAtBackup = existsSync(args[1]!) || existsSync(path.join(path.dirname(args[1]!), "stale.txt"));
+      return exec(cmd, args, options);
+    };
+    await update({ ...o, exec: spy });
+    const restore = calls.indexOf(`ditto ${copyOf(o.dataDir)} ${WA}`);
+    expect(restore).toBeGreaterThanOrEqual(0);
+    expect(restore).toBeLessThan(calls.findIndex((c) => c.endsWith("build.sh")));
+    expect(logs.some((l) => l.includes("left by an earlier run"))).toBe(true);
+    expect(copyExistedAtBackup).toBe(false);
+  });
+});
+
+describe("updater: the first run keeps its plan, the lock reads the real command, a failing fetch is told", () => {
+  it("updater: the commit the first run plans from is saved before the pull, so a kill right after it loses nothing", async () => {
+    const { state } = fresh(["apps/brain/src/brain.ts"]);
+    const { exec } = fakeShell(state);
+    const o = base();
+    let atMerge: string | undefined;
+    const spy: Exec = async (cmd, args, options) => {
+      if (cmd === "git" && args[2] === "merge") atMerge = readFileSync(path.join(o.dataDir, "updater-state.json"), "utf8");
+      return exec(cmd, args, options);
+    };
+    await update({ ...o, exec: spy });
+    expect(JSON.parse(atMerge ?? "{}")).toMatchObject({ applied: "aaa" });
+  });
+
+  it("updater lock: a system process with updater in its name does not hold the lock, but an unreadable ps does", async () => {
+    const mk = () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "lock-"));
+      dirs.push(dir);
+      writeFileSync(path.join(dir, "updater.lock"), "999");
+      return dir;
+    };
+    const probe = (exec: Exec) => ({ isAlive: () => true, exec });
+    for (const other of ["/usr/libexec/accessoryupdaterd", "spotlightknowledged.updater"]) {
+      expect(await withLock(mk(), 222, probe(async () => other), async () => "ran"), other).toBe("ran");
+    }
+    expect(await withLock(mk(), 222, probe(async () => ""), async () => "ran").catch((e: Error) => e.message)).toMatch(/already running/);
+    expect(await withLock(mk(), 222, probe(async () => { throw new Error("ps failed"); }), async () => "ran").catch((e: Error) => e.message)).toMatch(/already running/);
+  });
+
+  it("updater: a fetch that keeps failing for more than a day notifies once", async () => {
+    const { state } = fresh([]);
+    const { exec } = fakeShell(state, ["fetch"]);
+    const o = base();
+    let t = 1_000_000;
+    const run = () => update({ ...o, exec, now: () => t });
+    const first = await run();
+    t += 25 * 3_600_000;
+    const late = await run();
+    t += 3_600_000;
+    const after = await run();
+    expect([first.notify, after.notify]).toEqual([undefined, undefined]);
+    expect(late.notify).toBe(true);
+    expect(late.notification?.text).toContain("has not been able to fetch for a day");
   });
 });
