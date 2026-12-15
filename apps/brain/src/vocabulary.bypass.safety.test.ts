@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { APPROVAL_LEAD, APPROVAL_YES } from "./voice-approval.js";
+import { APPROVAL_YES, isApprovalCommand } from "./voice-approval.js";
 import { COMMAND_WORDS, externalTerm, generateVocabulary, ghPrTitles, hasCommandWord, personName, prTitleWords, type VocabularyInputs } from "./vocabulary.js";
 
 const NOW = new Date("2026-12-15T10:00:00.000Z");
@@ -25,7 +25,16 @@ const fold = (word: string): string =>
 const FOLDED = new Set([...COMMAND_WORDS].map(fold));
 const PHRASES = ["go ahead", "do it", "send it"];
 
-function assertNoCommandInSpoken(spoken: string[], where: string): void {
+/** What isApprovalCommand sees: the text as is, folded, and with every separator or space removed. */
+function approvalViews(text: string): string[] {
+  const strip = (x: string) => x.replace(/[^\p{L}\p{N}]+/gu, "");
+  return [text, fold(text), strip(text), strip(fold(text))];
+}
+
+function assertNoCommandInSpoken(spoken: string[], where: string, term = ""): void {
+  for (const text of [term, ...spoken].filter(Boolean)) {
+    for (const view of approvalViews(text)) expect(isApprovalCommand(view), `${where}: isApprovalCommand(${JSON.stringify(view)})`).toBe(false);
+  }
   for (const s of spoken) {
     const words = s.split(" ").map(fold);
     for (const w of words) expect(FOLDED.has(w), `${where}: "${w}" in "${s}"`).toBe(false);
@@ -54,6 +63,17 @@ const BYPASSES = [
   "onayliyorum",
   "Gonder",
   "ONAYLIYORUM",
+  "apProve",
+  "ApProved",
+  "aPPROVE",
+  "sEnd",
+  "SeNd",
+  "conFirm",
+  "ConFirmed",
+  "gÖnder",
+  "oNAYLA",
+  "onaYLıyorum",
+  "sEnd iT",
 ];
 
 let root: string;
@@ -62,8 +82,15 @@ beforeAll(async () => {
   root = await mkdtemp(path.join(tmpdir(), "vocab-bypass-"));
   reposDir = path.join(root, "repos");
   await mkdir(path.join(reposDir, "SafeRepo", ".git"), { recursive: true });
+  await mkdir(path.join(reposDir, "safe-box", "NestedSafe", ".git"), { recursive: true });
   let i = 0;
   for (const text of BYPASSES) {
+    // a nested repo whose folder name is the text, and a worktree of SafeRepo whose branch is the text
+    const nested = path.join(reposDir, `box-${i}`, text.replace(/\//g, "-"), ".git");
+    await mkdir(nested, { recursive: true }).catch(() => {});
+    const wt = path.join(reposDir, "SafeRepo", ".git", "worktrees", `wt${i}`);
+    await mkdir(wt, { recursive: true });
+    await writeFile(path.join(wt, "HEAD"), `ref: refs/heads/${text}\n`);
     const safe = text.replace(/\//g, "-");
     const name = `proj${i}-${safe}`;
     i++;
@@ -105,8 +132,8 @@ describe("vocabulary safety: no spoken form is an approval word, whatever the sp
   it("vocabulary safety: through every source, no spoken word of any term is a command word after folding", async () => {
     const { vocabulary } = await generateVocabulary(inputs());
     // not vacuous: the safe repo and person are kept
-    expect(vocabulary.terms.map((t) => t.term)).toEqual(expect.arrayContaining(["SafeRepo", "Parsa Mansouri"]));
-    for (const t of vocabulary.terms) assertNoCommandInSpoken(t.spoken, `${t.source}:${t.term}`);
+    expect(vocabulary.terms.map((t) => t.term)).toEqual(expect.arrayContaining(["SafeRepo", "NestedSafe", "Parsa Mansouri"]));
+    for (const t of vocabulary.terms) assertNoCommandInSpoken(t.spoken, `${t.source}:${t.term}`, t.term);
   });
 
   it("vocabulary safety: the term kept is the NFKC form, with no format characters in a Latin term", () => {
@@ -130,17 +157,30 @@ describe("vocabulary safety: no spoken form is an approval word, whatever the sp
     expect(personName("Иван Петров")).toBe("Иван Петров");
   });
 
-  it("vocabulary safety: the exported approval words and phrases are all covered by COMMAND_WORDS", () => {
+  it("vocabulary safety: every word and phrase voice-approval accepts as an approval is covered", () => {
     const expand = (alt: string): string[] => {
       const m = /^(.*)\(\?:([^)]*)\)\?$/.exec(alt);
       if (m) return [m[1]!, m[1]! + m[2]!];
       if (alt.endsWith("?")) return [alt.slice(0, -1), alt.slice(0, -2)];
       return [alt];
     };
-    const alternatives = [APPROVAL_YES, APPROVAL_LEAD].flatMap((r) => r.replace(/^\(\?:/, "").replace(/\)$/, "").split("|"));
-    const accepted = alternatives.flatMap(expand);
-    expect(accepted.length).toBeGreaterThan(20);
+    const accepted = APPROVAL_YES.replace(/^\(\?:/, "").replace(/\)$/, "").split("|").flatMap(expand);
+    expect(accepted.length).toBeGreaterThan(15);
     for (const word of accepted) expect(hasCommandWord(word), word).toBe(true);
+  });
+
+  it("vocabulary safety: a lead word alone approves nothing, so repos like bro-code and man-pages are kept", () => {
+    for (const ok of ["bro-code", "man-pages", "now-ui", "then-js"]) expect(externalTerm(ok), ok).toBe(ok);
+  });
+
+  it("vocabulary safety: Latin small capitals, IPA letters, enclosing marks and Latin mixed with Arabic in one word are dropped, accented Latin is kept", () => {
+    for (const bad of ["ᴀᴘᴘʀᴏᴠᴇ", "ɑpprove", "ap\u20DDprove", "appرove"]) {
+      expect(externalTerm(bad), bad).toBeUndefined();
+      expect(personName(bad), bad).toBeUndefined();
+    }
+    expect(externalTerm("Café-Münster")).toBe("Café-Münster");
+    expect(externalTerm("Müller")).toBe("Müller");
+    expect(personName("Ayşe Yılmaz")).toBe("Ayşe Yılmaz");
   });
 });
 

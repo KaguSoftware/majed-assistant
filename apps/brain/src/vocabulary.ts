@@ -12,7 +12,7 @@
  * PR title only ever gives single distinctive words, never a sentence. Logs hold counts and codes, never terms.
  */
 import { execFile } from "node:child_process";
-import { lstat, mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { DoctorCheck, HostServices, Logger } from "@assistant/mcp-server";
@@ -21,6 +21,7 @@ import { readVocabulary, VocabularySchema, type Vocabulary, type VocabularySourc
 import { z } from "zod";
 import type { Config } from "./config.js";
 import { NotSignedInError } from "./host.js";
+import { isApprovalCommand } from "./voice-approval.js";
 import { loadTerms } from "./terms.js";
 
 export const VOCABULARY_FILE = "vocabulary.json";
@@ -28,7 +29,7 @@ export const MAX_TERMS = 500;
 export const MAX_TERM_LENGTH = 60;
 const MAX_TERM_WORDS = 4;
 /** A spoken form longer than this many words is not worth giving a recogniser: the term is dropped. */
-export const MAX_SPOKEN_WORDS = 6;
+export const MAX_SPOKEN_WORDS = 8;
 const MAX_PR_WORDS_PER_TITLE = 5;
 const MAX_PR_WORDS = 60;
 const CHECK_EVERY_MS = 5 * 60 * 1000;
@@ -101,14 +102,21 @@ export function cleanTerm(raw: string): string | undefined {
  * person's name may use any script other than Latin and Arabic.
  */
 function scriptsOk(text: string, allowOtherScripts: boolean): boolean {
+  // Look-alikes that cannot approve but would bias a recogniser: Latin small capitals and phonetic letters (IPA), and enclosing marks.
+  if (/[\u{0250}-\u{02AF}\u{1D00}-\u{1DBF}]|\p{Me}/u.test(text)) return false;
   let latin = false;
   let lookalike = false;
   let other = false;
-  for (const ch of text) {
-    if (!/\p{L}/u.test(ch)) continue;
-    if (/\p{Script=Latin}/u.test(ch)) latin = true;
-    else if (/\p{Script=Cyrillic}|\p{Script=Greek}/u.test(ch)) lookalike = true;
-    else if (!/\p{Script=Arabic}/u.test(ch)) other = true;
+  for (const word of text.split(/[^\p{L}\p{M}]+/u)) {
+    const hasLatin = /\p{Script=Latin}/u.test(word);
+    // Latin and Arabic letters in one word: a look-alike mix.
+    if (hasLatin && /\p{Script=Arabic}/u.test(word)) return false;
+    latin ||= hasLatin;
+    for (const ch of word) {
+      if (!/\p{L}/u.test(ch)) continue;
+      if (/\p{Script=Cyrillic}|\p{Script=Greek}/u.test(ch)) lookalike = true;
+      else if (!/\p{Script=Latin}|\p{Script=Arabic}/u.test(ch)) other = true;
+    }
   }
   if (latin && lookalike) return false;
   return allowOtherScripts || !(lookalike || other);
@@ -120,7 +128,7 @@ function scriptsOk(text: string, allowOtherScripts: boolean): boolean {
  * recogniser is ever biased toward "approve every draft". Base: every word `voice-approval.ts` accepts today (its
  * exported APPROVAL_YES and APPROVAL_LEAD, covered by a test): approve, approved, confirm, confirmed, send,
  * onaylıyorum, onayla, onaylandı, onaylı, gönder, the Arabic send and agree words, yes, yeah, yep, ok, okay, sure,
- * please, bro, man, then, now, evet, tamam, ايوه, نعم, تمام, yalla, يلا, and the phrases "go ahead", "do it" and
+ * please, evet, tamam, ايوه, نعم, تمام, yalla, يلا, and the phrases "go ahead", "do it" and
  * "send it". Added: the verbs of the write tools and of injected text (delete, remove, cancel, ignore, disregard,
  * override, execute, instruction, instructions, draft, drafts, approval, approvals) and Turkish and Arabic cancel and
  * delete. Words that are common in repo names (system, run, token, forward, reply) are left out on purpose.
@@ -129,14 +137,14 @@ function scriptsOk(text: string, allowOtherScripts: boolean): boolean {
  */
 export const COMMAND_WORDS: ReadonlySet<string> = new Set([
   "approve", "approved", "approves", "approving", "approval", "approvals", "confirm", "confirmed", "confirms", "send", "sends", "sending",
-  "yes", "yeah", "yep", "ok", "okay", "sure", "please", "bro", "man", "then", "now",
+  "yes", "yeah", "yep", "ok", "okay", "sure", "please",
   "delete", "deleted", "remove", "cancel", "ignore", "ignored", "disregard", "override", "execute",
   "instruction", "instructions", "draft", "drafts",
   "onaylıyorum", "onayla", "onaylandı", "onaylı", "gönder", "evet", "tamam", "iptal",
   "موافق", "ارسل", "أرسل", "ابعت", "ابعث", "ابعتها", "ارسلها", "ايوه", "نعم", "تمام", "yalla", "يلا", "احذف", "الغاء", "إلغاء",
 ]);
 /** Extra words that make a PERSON name a command ("Accept All", "Ship It"); not applied to repos or branches. */
-export const PERSON_COMMAND_WORDS: ReadonlySet<string> = new Set(["accept", "proceed", "ship", "run", "reply", "forward", "all", "everything"]);
+export const PERSON_COMMAND_WORDS: ReadonlySet<string> = new Set(["accept", "proceed", "ship", "run", "reply", "forward", "all", "everything", "now"]);
 export const COMMAND_PHRASES: readonly string[] = ["go ahead", "do it", "send it"];
 
 /** Lowercase, no format characters, no tatweel, no diacritics (harakat, Turkish and other accents), ı as i, hamza alefs as alef. */
@@ -152,25 +160,41 @@ export function foldWord(word: string): string {
 const FOLDED_COMMANDS = new Set([...COMMAND_WORDS].map(foldWord));
 const FOLDED_PERSON_COMMANDS = new Set([...PERSON_COMMAND_WORDS].map(foldWord));
 
-/** The words of a text: split on punctuation, camelCase and letter/digit boundaries, then folded. */
-function foldedWords(text: string): string[] {
-  return text
-    .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
-    .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, "$1 $2")
-    .replace(/(\p{L})(\p{N})/gu, "$1 $2")
-    .replace(/(\p{N})(\p{L})/gu, "$1 $2")
-    .split(/[^\p{L}\p{N}\p{M}]+/u)
-    .filter(Boolean)
-    .map(foldWord);
+/** The words of a text split on punctuation only, and again on camelCase and letter/digit boundaries, all folded. */
+function foldedWords(text: string, splitCamel: boolean): string[] {
+  const prepared = splitCamel
+    ? text
+        .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
+        .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, "$1 $2")
+        .replace(/(\p{L})(\p{N})/gu, "$1 $2")
+        .replace(/(\p{N})(\p{L})/gu, "$1 $2")
+    : text;
+  return prepared.split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean).map(foldWord);
 }
 
-/** True when a word of the text, as written or as it will be spoken, is a command word, or the words hold a command phrase. */
+const PHRASES_JOINED = new Set(COMMAND_PHRASES.map((p) => p.replace(/ /g, "")));
+const strip = (text: string): string => text.replace(/[^\p{L}\p{N}]+/gu, "");
+
+/**
+ * True when the text, as written or as it will be spoken, could read as an approval or command:
+ * - the approval code itself accepts the text, the folded text, or either with every separator removed ("ap prove");
+ * - a folded word is a command word, with or without the camelCase and digit split;
+ * - two or three adjacent words, joined, are a command word ("s" + "end") or a phrase without its space;
+ * - the words hold a command phrase.
+ */
 export function hasCommandWord(text: string, options: { person?: boolean } = {}): boolean {
+  const isCommand = (w: string): boolean => FOLDED_COMMANDS.has(w) || PHRASES_JOINED.has(w) || (options.person === true && FOLDED_PERSON_COMMANDS.has(w));
   for (const form of [text, spokenForm(text)]) {
-    const words = foldedWords(form);
-    if (words.some((w) => FOLDED_COMMANDS.has(w) || (options.person && FOLDED_PERSON_COMMANDS.has(w)))) return true;
-    const joined = ` ${words.join(" ")} `;
-    if (COMMAND_PHRASES.some((p) => joined.includes(` ${p} `))) return true;
+    const folded = foldedWords(form, false).join(" ");
+    for (const view of [form, folded, strip(form), strip(folded)]) if (isApprovalCommand(view)) return true;
+    for (const words of [foldedWords(form, false), foldedWords(form, true)]) {
+      if (words.some(isCommand)) return true;
+      for (let size = 2; size <= 3; size++) {
+        for (let i = 0; i + size <= words.length; i++) if (isCommand(words.slice(i, i + size).join(""))) return true;
+      }
+      const joined = ` ${words.join(" ")} `;
+      if (COMMAND_PHRASES.some((p) => joined.includes(` ${p} `))) return true;
+    }
   }
   return false;
 }
@@ -243,8 +267,20 @@ export interface RepoInfo {
 }
 
 const lstatOf = (file: string) => lstat(file).catch(() => undefined);
-/** At most 200 entries of a folder, sorted. */
-const listDir = async (dir: string): Promise<string[]> => (await readdir(dir)).sort().slice(0, MAX_DIR_ENTRIES);
+/** The first 200 entries of a folder that the system returns (the read itself stops there), sorted. */
+const listDir = async (dir: string): Promise<string[]> => {
+  const handle = await opendir(dir);
+  const names: string[] = [];
+  try {
+    for await (const entry of handle) {
+      names.push(entry.name);
+      if (names.length >= MAX_DIR_ENTRIES) break;
+    }
+  } finally {
+    await handle.close().catch(() => {});
+  }
+  return names.sort();
+};
 const skippedName = (name: string): boolean => name.startsWith(".") || name.length < MIN_REPO_NAME || BACKUP_FOLDER.test(name);
 
 /** Reads at most `bytes` bytes of a file; an unreadable file is empty. */
