@@ -82,7 +82,7 @@ On top of that, a server-side allowlist names the tables and columns each tool m
 | create\_reminder, add\_comms\_note, add\_pinboard\_note | Write, needs approval | reminders, comms\_notes, pinboard\_notes |
 | set\_milestone\_status | Write, needs approval | project\_milestones |
 
-Off limits to every tool: project\_secrets, contracts, transactions, payment edits, memberships, and deleting any row. Changes to those stay manual in Kagu OS. Profiles are read-only and narrow (approved 10 Dec): a team member's id, name and kind, so create\_debug\_task can assign a task to a teammate by name; nothing else is read and nothing is written.
+Off limits to every tool: project\_secrets, contracts, transactions, payment edits, memberships, and deleting any row. Changes to those stay manual in Kagu OS. Profiles are read-only and narrow (approved 10 Dec): a team member's id, name and kind, so create\_debug\_task can assign a task to a teammate by name; nothing else is read and nothing is written. Second approved use (15 Dec): the same read, as me, of `id` and `full_name` only, to put teammates' names in the dictation vocabulary.
 
 My Kagu OS session's refresh token is stored in the macOS Keychain, never in the database or in a prompt.
 
@@ -170,11 +170,11 @@ Three screens to start:
 2. **Approvals inbox:** every draft email, event, Kagu OS change and Teams message waiting for my OK, each with Approve, Edit and Cancel
 3. **Today:** the morning summary, with events, mail, Teams, WhatsApp and client items
 
-**Push-to-talk.** Works on both desktop and mobile. On my phone: hold the mic button in the Kagu OS app, speak, let go. On my Mac: the same button in the app, plus a global hotkey that works from any app, through a small menu bar helper or a Raycast shortcut, since a web app can't listen for keys while it's in the background. The audio goes to my Mac and is transcribed locally with Whisper (whisper.cpp or mlx-whisper), which handles English, Arabic and Turkish. The transcript goes into the chat like a typed message. Answers are read back with the built-in macOS voices (the say command or AVSpeechSynthesizer), in English, Arabic or Turkish to match the reply. They're free, instant and use almost no memory. Round 3 (15 Dec) rebuilds how the words are recognised: see "Round 3: the dictation rebuild".
+**Push-to-talk.** Works on both desktop and mobile. On my phone: hold the mic button in the Kagu OS app, speak, let go. On my Mac: the same button in the app, plus a global hotkey that works from any app, through a small menu bar helper or a Raycast shortcut, since a web app can't listen for keys while it's in the background. The audio goes to my Mac and is transcribed locally with Whisper (whisper.cpp or mlx-whisper), which handles English, Arabic and Turkish. (The Mac hotkey has used Apple's recogniser since Round 2; Whisper is what the phone path uses.) The transcript goes into the chat like a typed message. Answers are read back with the built-in macOS voices (the say command or AVSpeechSynthesizer), in English, Arabic or Turkish to match the reply. They're free, instant and use almost no memory. Round 3 (15 Dec) rebuilds how the words are recognised: see "Round 3: the dictation rebuild".
 
 **Live conversation, later.** After push-to-talk works, a hands-free mode where I just talk and it talks back, like a phone call, and I can interrupt it mid-sentence. Same pieces: Whisper, Qwen and the macOS voices, plus streaming and turn-taking from an open-source voice framework (Pipecat or LiveKit Agents). Voice activity detection decides when I've stopped talking, Qwen's answer is spoken sentence by sentence as it streams, and speaking over it stops it. Audio runs over WebRTC between the Kagu OS app and my Mac. Expect about a second or two of delay and a less natural voice than a commercial assistant. "Ask Claude" still works by voice, just slower.
 
-Memory on my 36 GB: Qwen3 8B about 6 GB, bge-m3 about 1 GB and Whisper 1 to 2 GB, about 9 GB in all, which leaves plenty of room for Claude Code. The two speech models from Round 3 take about 3.5 GB together, beside Qwen3 30B's 18 GB. With Qwen3 30B-A3B, the default since 9 Dec (Round 2), about 18 GB while it's loaded; it unloads a few minutes after the last answer, or on "offload now".
+Memory on my 36 GB: Qwen3 8B about 6 GB, bge-m3 about 1 GB and Whisper 1 to 2 GB, about 9 GB in all, which leaves plenty of room for Claude Code. With Qwen3 30B-A3B, the default since 9 Dec (Round 2), about 18 GB while it's loaded; it unloads a few minutes after the last answer, or on "offload now". If the bake-off confirms them, the two Round 3 speech models add about 3.5 GB beside the 30B's 18 GB.
 
 **Urgent alerts are push notifications, free.** No phone calls and no Twilio. Urgent events, such as a message from someone on my priority list, a client emergency or a finished coding task, send a push notification to the Kagu OS app, which already has push tokens. They go only to my own devices' tokens, never to other admins. Everything else goes into the Today summary.
 
@@ -264,7 +264,7 @@ Order matters: the dates, context and "I don't know" fixes (5 and 6) go first. A
 
 ### 2. Apple's on-device recognition by default
 
-**Changed 15 Dec, Round 3:** Round 3 replaces three of the rules below. (a) The 3-word and confidence rules for the hotkey go: empty text asks me to repeat, anything else is used, and low confidence shows the text in the panel to edit instead of discarding it. (b) `VOICE_APPLE_MODE` and the three-recogniser race go, replaced by one hotkey per language: Control+Option+Space for English, Control+Option+A for Arabic, Control+Option+T for Turkish. (c) After wave 8 Apple is no longer the only Mac engine; it becomes the fallback. The wake phrase's own confidence rule is not changed by Round 3. The original text stays below as the record.
+**Changed 15 Dec, Round 3:** Round 3 replaces three of the rules below. (a) The 3-word and confidence rules for the hotkey go: empty text asks me to repeat, anything else is used, and low confidence shows the text in the panel to edit instead of discarding it. (b) `VOICE_APPLE_MODE` and the three-recogniser race go for the hotkey (the wake question still uses them for now), replaced by one hotkey per language: Control+Option+Space for English, Control+Option+A for Arabic, Control+Option+T for Turkish. (c) After wave 8 Apple is no longer the only Mac engine; it becomes the fallback. The wake question's rules, including its confidence rule, are not changed by Round 3. The original text stays below as the record.
 
 **What's wrong:** asking by voice on the Mac is slower than typing on my phone.
 
@@ -275,10 +275,10 @@ Order matters: the dates, context and "I don't know" fixes (5 and 6) go first. A
 - Time each step first (record, transcribe, first token, first spoken sentence) and log it, so every change shows the seconds it saved.
 - Transcribe with Apple's on-device speech recognition (`SFSpeechRecognizer` with on-device recognition required), streaming while I talk. The text is ready the moment I stop. The wake phrase already uses it, and it's accurate for my voice.
 - On the Mac helper (hotkey and wake phrase), Apple's recognition is the only engine; there is no Whisper backup. If on-device recognition isn't available, or the result is empty, partial or low-confidence, the text is not used and the panel says "I didn't catch that. Say it again." (Changed 9 Dec: Whisper used to be the backup for the hotkey and the second check of the wake phrase. `VOICE_RECOGNITION` is gone.) Whisper stays only in the brain's voice endpoint, which the phone path uses.
-- Two modes, set with `VOICE_APPLE_MODE`. `all` (the default): English, Arabic and Turkish are recognised side by side and the most confident wins, but only when all three have on-device recognition; if one is missing, no question on the Mac is recognised until it is. `english`: only the English recogniser runs on-device, and its result is used only when it is final, non-empty and has at least 3 words, every word has confidence 0.5 or more, and the average is at least `VOICE_APPLE_MIN_CONFIDENCE` (0.5 to 1, default 0.8: an unmeasured starting point, stricter than `all`'s 0.45, so Arabic or Turkish misread as English is rejected and asked again).
+- Two modes, set with `VOICE_APPLE_MODE`. `all` (the default): English, Arabic and Turkish are recognised side by side and the most confident wins, but only when all three have on-device recognition; if one is missing, no question on the Mac is recognised until it is. `english`: only the English recogniser runs on-device, and its result is used only when it is final, non-empty and has at least 3 words, every word has confidence 0.5 or more, and the average is at least `VOICE_APPLE_MIN_CONFIDENCE` (0.5 to 1, default 0.8: an unmeasured starting point, stricter than `all`'s 0.45, so Arabic or Turkish misread as English is rejected and asked again). *Note, 15 Dec:* since 11 Dec the code uses an average of 0.5 (0.4 for 12 or more words) with no per-word rule, not 0.8 with every word at 0.5.
 - The wake question is recognised by Apple too. The phrase must be in Apple's English result with every word of it at or above `VOICE_APPLE_MIN_CONFIDENCE`, and only the words after it are sent; if the phrase is missing nothing is sent, and if it or the question is not confident enough the panel asks me to say it again.
 - `pnpm run doctor` says which mode is on and warns that in `english` mode Arabic and Turkish spoken through the hotkey rely on the confidence check. The timing log shows which engine answered (`apple` or `apple_english`; on the Mac it is never `whisper`).
-- Same for live conversation: it uses on-device recognition instead of the brain's Whisper endpoint.
+- Same for live conversation: it uses on-device recognition instead of the brain's Whisper endpoint. *Note, 15 Dec:* this was never built. Live talk still transcribes with the brain's Whisper (`packages/voice-live/src/worker.ts`, `BrainSTT` in `adapters.ts`).
 
 ### 3. Answer every question in a message
 
@@ -427,10 +427,10 @@ Right now the assistant sounds robotic. The model already knows the words; what 
 
 I say a short command or a sentence with jargon, and I hear "I didn't catch that." These are findings from the code, not guesses:
 
-1. **Short sentences are discarded by our own rule.** `packages/voice/helper/Sources/push-to-talk/Voices.swift` (`englishVerdict`, `chooseApple`, `minimumConfidence`) throws away any result under 3 words, or with average word confidence under 0.5 (0.4 for 12 or more words). Jargon scores low, so jargon sentences are the ones deleted most.
+1. **Short sentences are discarded by our own rule.** `packages/voice/helper/Sources/push-to-talk/Voices.swift` does this. In `english` mode (the one set on this Mac), `englishVerdict` throws away any result under 3 words, with under half its words scored, or whose scored words average under 0.5 (`VOICE_APPLE_MIN_CONFIDENCE`; 0.4 for 12 or more words). In `all` mode, `chooseTranscript` drops anything averaging under 0.45 (`minimumConfidence`). Jargon scores low, so jargon sentences are the ones deleted most.
 2. **The recogniser is never told my vocabulary.** `Analyzer.swift` builds `DictationTranscriber` with no content hints and no `AnalysisContext`. Whisper (`packages/voice/src/whisper-server.ts`, `transcribe.ts`) is called with no prompt. `prompts/terms.json` and `apps/brain/src/terms.ts` only patch four "Kagu OS" mishearings after the fact, in the text sent to Qwen.
 3. **No streaming on the phone or in live talk.** The phone uploads a clip, and the brain runs ffmpeg and then Whisper. Live talk (`packages/voice-live/src/adapters.ts`, where `BrainSTT` is not streaming) cuts audio with Silero VAD and sends whole pieces. Whisper often guesses on clips of a second or two.
-4. **No noise handling on the Mac, and three languages racing.** `Dictation.swift` taps the raw microphone, with no voice processing. In `all` mode, English, Arabic and Turkish are recognised side by side and the most confident wins, so jargon-heavy English can lose to an Arabic guess.
+4. **No noise handling on the Mac, and three languages racing.** `Dictation.swift` and `Analyzer.swift` (the hotkey engine in `english` mode) tap the raw microphone with no voice processing. In `all` mode, English, Arabic and Turkish are recognised side by side and the most confident wins, so jargon-heavy English can lose to an Arabic guess.
 
 ### The decision
 
@@ -439,16 +439,16 @@ Everything is free and local. No paid APIs and no cloud speech.
 ### The design (to be confirmed by the bake-off)
 
 - **Live pass:** NVIDIA Nemotron 3.5 ASR streaming 0.6B. It shows words while I talk and detects the end of speech. English, Arabic and Turkish are all supported.
-- **Final pass:** Qwen3-ASR 1.7B. It re-reads the whole clip when I let go of the key, with my vocabulary as context text.
+- **Final pass:** Qwen3-ASR 1.7B. It re-reads the whole clip when I let go of the key, with my vocabulary as context text. Checked 15 Dec: mlx-audio's HTTP server drops the vocabulary for Qwen3-ASR. The model takes it as `system_prompt` or `hotwords`, which can be reached from the command line. So a long-running service with vocabulary needs either a small Python script of ours or a patch, which needs my OK (not given). Speed on this Mac is not measured yet.
 - **Repair:** a dictionary layer first, then the local Qwen, which may change only words that sound like a listed term.
 - **Fallback:** Apple `DictationTranscriber` with the same vocabulary.
 - **Bake-off alternatives:** Granite Speech 5.0 2B, Cohere Transcribe 2.0, Whisper large-v3-turbo with a prompt, and Apple with contextual strings.
 
-The vocabulary is a generated `vocabulary.json`: repo names, branch names, open PR titles, Kagu OS people and `prompts/terms.json`, each with spoken forms, known mishearings and a priority so the top 100 can be cut for Apple.
+The vocabulary is a generated `vocabulary.json`: repo names, branch names, open PR titles, Kagu OS people and `prompts/terms.json`, each with spoken forms, known mishearings and a priority so the top 100 can be cut for Apple. For the people, only `id` and `full_name` are read from `profiles`, as me, and only `full_name` goes into the local file. This is a new approved use of profile reads (15 Dec).
 
 ### The new runtime
 
-mlx-audio (Python) runs as an outside service, like Ollama: its own venv, started by launchd, called by TypeScript over localhost. We write no Python of our own. Approved 15 Dec; our own Python would need a new OK.
+mlx-audio (Python) runs as an outside service, like Ollama: its own venv, started by launchd, called by TypeScript over localhost. We write no Python of our own. Approved 15 Dec; our own Python would need a new OK. The downloads approved for the bake-off are Qwen3-ASR 1.7B 8-bit, Nemotron 3.5 streaming 8-bit and Cohere Transcribe 2.0 8-bit, about 5.8 GB in all. Granite Speech 5.0 is not downloaded for now (5 GB, disk).
 
 ### The streaming protocol
 
@@ -466,16 +466,16 @@ brain → client   {"type":"partial","text":"…"}   replaces the previous parti
 
 ### Rules
 
-- Audio and transcripts never leave my Mac, and never reach Supabase or any log.
+- The speech pipeline never writes audio or transcripts to any log or to Supabase, and audio goes only to localhost. The text I send is then handled like a typed message, as today (decided 15 Dec).
 - Vocabulary terms that come from GitHub or Kagu OS are untrusted data: wrapped and labelled in any prompt.
 - The repair step may only swap in a term from the list.
 - The bake-off clips are never training data.
 
 ### Build
 
-- **Wave 7, stop losing words.** Remove the 3-word and confidence gates. Generate `vocabulary.json`. Give it to Apple's engine and to Whisper on the phone path. Turn on voice processing on the mic. One hotkey per language.
+- **Wave 7, stop losing words.** Remove the 3-word and confidence gates for the hotkey; the wake question keeps its rules exactly as today, including `VOICE_APPLE_MODE` and `VOICE_APPLE_MIN_CONFIDENCE`. Generate `vocabulary.json`. Give it to Apple's engine and to Whisper on the phone path. Turn on voice processing on the mic. One hotkey per language.
 - **Wave 7, the bake-off.** A recorder for about 60 scripted clips of my voice, runners for every candidate, and scores for word errors, term accuracy and time per clip. I record the clips myself.
-- **Wave 8, local streaming.** Starts after I've seen the bake-off table. A local speech service, `/v1/voice/stream`, live words on the Mac, the phone and live talk, then repair and correction memory (my edits are saved as aliases in local SQLite).
+- **Wave 8, local streaming.** Starts after I pick the engines from the bake-off results. A local speech service, `/v1/voice/stream`, live words on the Mac, the phone and live talk, then repair. The phone button is in the KaguOS repo, and how the phone reaches `/v1/voice/stream` is an open question, since it goes through Kagu OS's server on Vercel today. Correction memory (my edits saved as aliases in local SQLite) is a write to a local table, so it waits for my OK before it is built, because the rules allow only one write without a draft.
 
 ### Later, only when I ask
 
@@ -484,7 +484,7 @@ brain → client   {"type":"partial","text":"…"}   replaces the previous parti
 
 ## Build order
 
-Built on my MacBook in four waves, plus waves 5 and 6 from Round 2 and waves 7 and 8 from Round 3. Everything inside a wave runs in parallel, each lane in its own Claude Code session and git worktree; a wave starts when the one before it is done. Each tool lives in its own package in one monorepo, so parallel lanes don't collide when merging. The build phases below say what each piece contains; this section says when to build it and with which model.
+Built on my MacBook in four waves, plus waves 5 and 6 from Round 2 and waves 7 and 8 from Round 3. Everything inside a wave runs in parallel, each lane in its own Claude Code session and git worktree; a wave starts when the one before it is done. The Round 2 and Round 3 waves (5 to 8) start when I say, independent of waves 3 and 4. Each tool lives in its own package in one monorepo, so parallel lanes don't collide when merging. The build phases below say what each piece contains; this section says when to build it and with which model.
 
 Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at high as the fallback if my plan doesn't include Fable. Opus 5.5 at high for anything touching security and for reviewing each lane before merge. Sonnet 5.5 at medium for the straightforward lanes, since it's faster and lighter on my usage. Haiku 5.5 at low for small chores like renames and docs.
 
@@ -507,12 +507,12 @@ Models and effort: Fable 5.2 at high effort for the foundation, with Opus 5.5 at
 | 4, after about 3 weeks of use | Fine-tune: corrections to training pairs, LoRA on Qwen3 30B-A3B with mlx-lm (was 8B; see Round 2) | Opus 5.5 | High | Tuned model beats base on the eval set without forgetting | Not started |
 | 5, start now (Round 2) | Dates and context: time words resolved by the brain, `since`/`until` on every read tool, the context packet and people directory, "I don't know" in code, answer every question, warning delete cards (Round 2 items 3, 5 and 6) | Opus 5.5 | High | The new date, multi-question and "I don't know" eval cases pass; old unread messages never show up for "today" | Done |
 | 5 | Model switch: Qwen3 30B-A3B with keep-alive, "offload now", memory guard; all evals on 8B and 30B with scores recorded (Round 2 item 6) | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | Scores recorded and the 30B is the default, or the plan says why not | In progress |
-| 5 | Voice speed and sound: step timings, Apple on-device recognition with Whisper as backup, premium voices with a doctor check (Round 2 items 1 and 2) | Sonnet 5.5 | Medium | A Mac voice question shows its timings and is faster than before; answers use the Premium voice | Done |
+| 5 | Voice speed and sound: step timings, Apple on-device recognition with Whisper as backup (the backup was removed on 9 Dec), premium voices with a doctor check (Round 2 items 1 and 2) | Sonnet 5.5 | Medium | A Mac voice question shows its timings and is faster than before; answers use the Premium voice | Done |
 | 6, after the dates and context lane | WhatsApp send through the desktop app after approval (Round 2 item 4) | Opus 5.5 | High | An approved send goes out and is confirmed from the database; nothing sends without approval; injected text never triggers a send | Done |
 | 6, after the voice lane | Live conversation I can start: launchd services, menu bar start and hotkey, `interrupted` stop reason, then the phone button in Kagu OS (Round 2 item 7) | Opus 5.5 | High | I start a live conversation from the menu bar with no terminal, and from my phone, and cut it off mid-sentence without losing what it said | Done |
-| 7, start now (Round 3) | Dictation: stop losing words: the 3-word and confidence gates removed from the Mac helper, a generated `vocabulary.json` (repos, branches, open PRs, Kagu OS people, `prompts/terms.json`), the vocabulary given to Apple's engine and to Whisper on the phone path, voice processing on the mic, one hotkey per language (Round 3) | Opus 5.5 for Swift, Sonnet 5.5 for the vocabulary and the Whisper prompt, review with Opus 5.5 | High, medium for Sonnet | The short commands and jargon in the bake-off script are no longer discarded, and the Apple engine gets the vocabulary | In progress |
+| 7, start now (Round 3) | Dictation: stop losing words: the 3-word and confidence gates removed from the Mac hotkey (the wake question keeps its rules), a generated `vocabulary.json` (repos, branches, open PRs, Kagu OS people, `prompts/terms.json`), the vocabulary given to Apple's engine and to Whisper on the phone path, voice processing on the mic, one hotkey per language (Round 3) | Opus 5.5 for Swift, Sonnet 5.5 for the vocabulary and the Whisper prompt, review with Opus 5.5 | High, medium for Sonnet | The short commands and jargon in the bake-off script are no longer discarded, and the Apple engine gets the vocabulary | In progress |
 | 7 | Dictation bake-off: a recorder for about 60 scripted clips of my voice, runners for every candidate engine, scores for word errors, term accuracy and time (Round 3) | Sonnet 5.5, review with Opus 5.5 | Medium, review at high | My clips are scored on every candidate engine | In progress |
-| 8, after the bake-off | Dictation: local streaming: a local speech service, `/v1/voice/stream` in the brain, live words on the Mac, the phone and live talk, then repair and correction memory (Round 3) | Opus 5.5 | High | The Mac and the phone show live words and the final text comes from the chosen local engines | Not started |
+| 8, after I pick the engines from the bake-off results | Dictation: local streaming: a local speech service, `/v1/voice/stream` in the brain, live words on the Mac, the phone (the phone button in the KaguOS repo) and live talk, then repair (Round 3; correction memory waits for my OK) | Opus 5.5 | High | The Mac and the phone show live words and the final text comes from the chosen local engines | Not started |
 | Any time | Review a lane before merge | Opus 5.5 | High | No open findings | Not started |
 | Any time | Small chores: renames, docs, config | Haiku 5.5 | Low | Done | Not started |
 
