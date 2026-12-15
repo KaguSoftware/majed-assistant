@@ -7,7 +7,7 @@
 
   Do not copy this file by hand: the placeholders are filled in by
     pnpm --filter @assistant/voice-live run services:install
-  which installs all three live conversation services. `pnpm doctor` checks them.
+  which installs all three live conversation services. `pnpm run doctor` checks them.
 -->
 <plist version="1.0">
 <dict>
