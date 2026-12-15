@@ -74,10 +74,31 @@ ordinary words wrongly turned into a list term. Engines without a list are count
 
 ## Engines
 
-`whisper-turbo`, `whisper-turbo+prompt`, `whisper-turbo-auto` (`-l auto`, as the phone path), `apple`, `apple+strings`.
+`whisper-turbo`, `whisper-turbo+prompt`, `whisper-turbo-auto` (`-l auto`, as the phone path), `apple`, `apple+strings`,
+`qwen3-asr`, `qwen3-asr+vocab`, `qwen3-asr+vocab-prompt`, `nemotron`, `nemotron-stream`, `cohere`.
 All other engines get the script's language as the hint (the Mac will have one key per language). Apple runs
 `push-to-talk --dictate-test clip --locale <lang>` with `--no-vocabulary` or `--vocabulary <shared top 100>`, and the
 `text:` line (what the hotkey would send) is scored. A missing language model is shown as unavailable for that language.
+
+**MLX engines** run through mlx-audio as an outside tool (no Python code of ours). The environment is a setting:
+`--mlx-venv` or `MLX_AUDIO_VENV`, default `~/.local/share/habibi-speech/venv`. A missing command or a model that is not
+already in the Hugging Face cache makes the engine `unavailable`; nothing is ever downloaded (`HF_HUB_OFFLINE=1` is
+always set) and everything binds to 127.0.0.1 only.
+
+- One `mlx_audio.server` is started on a spare port for `qwen3-asr`, `nemotron`, `nemotron-stream` and `cohere`
+  (`--realtime-transcription-delay-ms 320`). It loads each model on that model's first request, so the per-language
+  warm-up clip absorbs the load. It is stopped at the end, on errors, on Ctrl-C and on SIGTERM (exit handlers kill it
+  synchronously). Speeds are warm-server request times.
+- `qwen3-asr+vocab` (`--gen-kwargs {"hotwords":[...]}`) and `qwen3-asr+vocab-prompt` (`{"system_prompt":"a, b, ..."}`)
+  use the cold command line, because the server cannot pass vocabulary to Qwen3 (`--context` is silently ignored). They get the shared
+  top 100, with each term cleaned (control characters out, 60 characters at most) and passed as one JSON argv element.
+  Their seconds include loading the model each time (cold CLI): the speed cells are n/a.
+- `nemotron` gets the language code. `nemotron-stream` uses the realtime WebSocket: audio paced at real time in 100 ms
+  chunks, manual commit only, 320 ms delay, language auto-detected (the endpoint cannot take one; its Arabic and Turkish
+  rows are shown as they come out). The sample rate is declared with `session.update` (16000); without it the server
+  assumes 24000. Its table shows time to first text and the lag after the last audio chunk.
+- `cohere` does English and Arabic; Turkish is shown as unavailable (it returns nothing).
+- The server occasionally answers 500 ("can't open file for writing"); one retry is made.
 
 ## Scoring
 

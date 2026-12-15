@@ -8,6 +8,7 @@ const BakeoffArgsSchema = z.object({
   limit: z.number().int().positive().optional(),
   vocabulary: z.string().optional(),
   helper: z.string().optional(),
+  mlxVenv: z.string().optional(),
   whisperModel: z.string().optional(),
   dir: z.string().optional(),
 });
@@ -18,7 +19,7 @@ export function parseBakeoffArgs(argv: string[], knownEngines: readonly string[]
   const { values } = parseArgs({
     args: argv[0] === "--" ? argv.slice(1) : argv,
     strict: true,
-    options: { engines: { type: "string" }, category: { type: "string" }, limit: { type: "string" }, vocabulary: { type: "string" }, helper: { type: "string" }, "whisper-model": { type: "string" }, dir: { type: "string" } },
+    options: { engines: { type: "string" }, category: { type: "string" }, limit: { type: "string" }, vocabulary: { type: "string" }, helper: { type: "string" }, "mlx-venv": { type: "string" }, "whisper-model": { type: "string" }, dir: { type: "string" } },
   });
   const engineNames = values.engines?.split(",").map((e) => e.trim()).filter(Boolean);
   if (values.engines !== undefined && engineNames?.length === 0) throw new Error("--engines needs at least one engine name");
@@ -37,6 +38,7 @@ export function parseBakeoffArgs(argv: string[], knownEngines: readonly string[]
     ...parsed.data,
     ...(values.vocabulary ? { vocabulary: values.vocabulary } : {}),
     ...(values.helper ? { helper: values.helper } : {}),
+    ...(values["mlx-venv"] ? { mlxVenv: values["mlx-venv"] } : {}),
     ...(values["whisper-model"] ? { whisperModel: values["whisper-model"] } : {}),
     ...(values.dir ? { dir: values.dir } : {}),
   });

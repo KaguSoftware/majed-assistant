@@ -23,6 +23,8 @@ export const RowSchema = z.object({
   audioSeconds: z.number().nonnegative(),
   /** False when `seconds` is not a processing time (Apple's real-time replay). */
   speedComparable: z.boolean(),
+  firstDeltaSeconds: z.number().nonnegative().optional(),
+  lagSeconds: z.number().nonnegative().optional(),
   refWords: z.number().int().nonnegative(),
   errors: z.number().int().nonnegative(),
   wer: z.number().nonnegative(),
@@ -82,7 +84,7 @@ export function filterClips(clips: readonly ScriptedClip[], f: Filters): Scripte
   return picked.filter((c) => taken.has(c.id));
 }
 
-export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string, seconds: number, speedComparable = true, listTerms: readonly string[] = []): Row {
+export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string, seconds: number, speedComparable = true, listTerms: readonly string[] = [], extras: RowExtras = {}): Row {
   const lang = clip.sentence.lang;
   const refs = references(clip.sentence);
   const e = bestMatch(refs, hypothesis, lang);
@@ -102,6 +104,8 @@ export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string,
     seconds,
     audioSeconds: clip.durationSeconds,
     speedComparable,
+    ...(extras.firstDeltaSeconds !== undefined ? { firstDeltaSeconds: extras.firstDeltaSeconds } : {}),
+    ...(extras.lagSeconds !== undefined ? { lagSeconds: extras.lagSeconds } : {}),
     refWords: e.refWords,
     errors: errorCount(e),
     wer: e.refWords === 0 ? 0 : errorCount(e) / e.refWords,
@@ -119,6 +123,12 @@ export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string,
     sentenceExact: sentenceExact(refs, hypothesis, lang),
     empty: hypothesis.trim() === "",
   };
+}
+
+/** Optional extras a streaming runner reports with its text. */
+export interface RowExtras {
+  firstDeltaSeconds?: number | undefined;
+  lagSeconds?: number | undefined;
 }
 
 export interface VocabularyUse {
@@ -158,6 +168,8 @@ export interface BakeoffOptions {
   /** Only these runner ids; default all. */
   engines?: readonly string[] | undefined;
   onProgress?: (message: string) => void;
+  /** Always called at the end, also after an error: stops servers the runners started. */
+  shutdown?: () => Promise<void>;
 }
 
 const LANGS: Lang[] = ["en", "ar", "tr"];
@@ -169,6 +181,14 @@ const LANGS: Lang[] = ["en", "ar", "tr"];
  * not scored there. An error on a later clip gives an error row for that clip. Nothing unavailable gets a zero score.
  */
 export async function runBakeoff(o: BakeoffOptions): Promise<BakeoffOutput> {
+  try {
+    return await runBakeoffInner(o);
+  } finally {
+    await o.shutdown?.();
+  }
+}
+
+async function runBakeoffInner(o: BakeoffOptions): Promise<BakeoffOutput> {
   const rows: Row[] = [];
   const engines: EngineStatus[] = [];
   const say = o.onProgress ?? (() => {});
@@ -187,6 +207,14 @@ export async function runBakeoff(o: BakeoffOptions): Promise<BakeoffOutput> {
     }
     if (!availability.ok) {
       say(`${runner.id}: unavailable (${availability.reason})`);
+      continue;
+    }
+    try {
+      await runner.prepare?.();
+    } catch (error) {
+      const reason = `could not start: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+      status.availability = { ok: false, reason };
+      say(`${runner.id}: unavailable (${reason})`);
       continue;
     }
     const vocabulary = runner.usesVocabulary ? shared : undefined;
@@ -210,7 +238,7 @@ export async function runBakeoff(o: BakeoffOptions): Promise<BakeoffOutput> {
         n++;
         try {
           const out = TranscriptionSchema.parse(await runner.transcribe(clip, options(clip)));
-          rows.push(scoreRow(runner.id, clip, out.text.trim(), out.seconds, status.speedComparable, listTerms));
+          rows.push(scoreRow(runner.id, clip, out.text.trim(), out.seconds, status.speedComparable, listTerms, out));
         } catch (error) {
           const message = error instanceof Error ? error.message.split("\n")[0]! : String(error);
           rows.push({ ...scoreRow(runner.id, clip, "", 0, status.speedComparable, []), error: message, empty: false });

@@ -8,7 +8,8 @@ import { runBakeoff, type ScriptedClip } from "./harness.ts";
 import { parseBakeoffArgs } from "./cli.ts";
 import { DEFAULT_VOCABULARY_FILE, repoRoot } from "./paths.ts";
 import { markdownReport } from "./report.ts";
-import { allRunners } from "./runners/index.ts";
+import { allRunners, createRunnerSet } from "./runners/index.ts";
+import { installMlxCleanup } from "./runners/mlx-server.ts";
 import type { Sentence } from "./script.ts";
 import { loadVocabulary } from "./vocabulary.ts";
 import { wavSeconds } from "./wav.ts";
@@ -21,8 +22,14 @@ const SAMPLES: Sentence[] = [
   { id: "j91", lang: "en", category: "jargon", text: "Restart the launchd service after you merge the PR.", terms: ["launchd", "PR"] },
 ];
 
+/** System voices for the other languages, used only when installed. */
+const VOICES: { voice: string; sentence: Sentence }[] = [
+  { voice: "Majed", sentence: { id: "a90", lang: "ar", category: "arabic", text: "ما هي مواعيدي اليوم؟", terms: [] } },
+  { voice: "Yelda", sentence: { id: "t90", lang: "tr", category: "turkish", text: "Bugün takvimimde ne var?", terms: [] } },
+];
+
 /**
- * Synthesises three clips with `say` and ffmpeg into a temp dir and runs every available runner over them. Prints the
+ * Synthesises three English clips, plus an Arabic and a Turkish one when the Majed and Yelda voices are installed, with `say` and ffmpeg into a temp dir and runs every available runner over them. Prints the
  * table and every transcript (the clips are synthetic, so nothing private), and fails if an available engine returns
  * nothing for a clip.
  */
@@ -40,8 +47,23 @@ async function main(): Promise<void> {
       await toWav16k(aiff, wav, FFMPEG);
       clips.push({ id: sentence.id, path: wav, durationSeconds: wavSeconds(await readFile(wav)), sentence });
     }
+    const installed = (await run("say", ["-v", "?"])).stdout;
+    for (const { voice, sentence } of VOICES) {
+      if (!new RegExp(`^${voice}\\s`, "m").test(installed)) {
+        console.error(`selftest: voice ${voice} is not installed, skipping the ${sentence.lang} clip`);
+        continue;
+      }
+      const aiff = join(dir, `${sentence.id}.aiff`);
+      const wav = join(dir, `${sentence.id}.wav`);
+      await run("say", ["-v", voice, "-o", aiff, sentence.text]);
+      await toWav16k(aiff, wav, FFMPEG);
+      clips.push({ id: sentence.id, path: wav, durationSeconds: wavSeconds(await readFile(wav)), sentence });
+    }
+    installMlxCleanup();
+    const set = createRunnerSet({ root, ...(args.helper ? { helper: args.helper } : {}), ...(args.mlxVenv ? { mlxVenv: args.mlxVenv } : {}) });
     const result = await runBakeoff({
-      runners: allRunners({ root, ...(args.helper ? { helper: args.helper } : {}) }),
+      runners: set.runners,
+      shutdown: set.shutdown,
       clips,
       vocabulary: await loadVocabulary(DEFAULT_VOCABULARY_FILE),
       engines: args.engines,

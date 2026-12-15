@@ -223,7 +223,7 @@ describe("harness and report", () => {
     expect(out.rows.map((x) => x.lang)).toEqual(["en"]);
     const md = markdownReport(out, { generatedAt: "t", clipCount: 2 });
     expect(md).toContain("unavailable for tr: tr-TR model not installed");
-    expect(md).toContain("n/a (replay)");
+    expect(md).toContain("n/a (not comparable)");
   });
   it("harness: every + engine gets the same top-100 list and the report counts answer terms given and used", async () => {
     const vocab = Array.from({ length: 150 }, (_, i) => term(`w${String(i).padStart(3, "0")}`, 100));

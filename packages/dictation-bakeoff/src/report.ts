@@ -94,7 +94,7 @@ const WARN = " ⚠";
 const pct = (x: number | undefined) => (x === undefined ? "n/a" : `${(x * 100).toFixed(1)}%`);
 const werCell = (a: Aggregate, v: number) => `${pct(v)}${a.words < MIN_WORDS ? WARN : ""}`;
 const termCell = (a: Aggregate, v: number | undefined) => `${pct(v)}${a.termTotal > 0 && a.termTotal < MIN_TERMS ? WARN : ""}`;
-const speedCell = (a: Aggregate, v: string) => (a.speedComparable ? v : "n/a (replay)");
+const speedCell = (a: Aggregate, v: string) => (a.speedComparable ? v : "n/a (not comparable)");
 
 const HEAD = ["Engine", "n (clips/words/terms)", "WER", "WER, failures as 100% (all clips)", "Term acc. exact", "in list", "out of list", "any case", "Sentence acc.", "False corrections", "s/clip", "RTF", "Empty", "Errors"];
 
@@ -193,11 +193,23 @@ export function markdownReport(out: BakeoffOutput, meta: ReportMeta): string {
     lines.push(`| ${e.id} | ${short.length ? pct(aggregate(e.id, "short", short).sentenceAccuracy) : "-"} | ${pct(aggregate(e.id, "all", mine).sentenceAccuracy)} | ${approved ? (approved.error ? "error" : approved.sentenceExact ? "yes" : `no, heard "${approved.hypothesis}"`) : "not recorded"} |`);
   }
 
+  const streaming = out.rows.filter((r) => r.lagSeconds !== undefined && !r.error);
+  if (streaming.length) {
+    lines.push(``, `## Streaming latency (audio paced at real time)`, ``, `| Engine | Language | Clips | Mean time to first text (s) | Mean lag after the last audio chunk (s) |`, `|---|---|---|---|---|`);
+    for (const engine of [...new Set(streaming.map((r) => r.engine))]) {
+      for (const lang of ["en", "ar", "tr"] as const) {
+        const rs = streaming.filter((r) => r.engine === engine && r.lang === lang);
+        if (!rs.length) continue;
+        const first = rs.filter((r) => r.firstDeltaSeconds !== undefined);
+        lines.push(`| ${engine} | ${lang} | ${rs.length} | ${first.length ? (first.reduce((a, r) => a + r.firstDeltaSeconds!, 0) / first.length).toFixed(2) : "n/a"} | ${(rs.reduce((a, r) => a + r.lagSeconds!, 0) / rs.length).toFixed(2)} |`);
+      }
+    }
+  }
   const pairs = noisePairs(out.rows, meta.repeatOf ?? new Map());
   if (pairs.length) {
     lines.push(``, `## Noise minus clean (the same sentence read twice)`, ``, `| Engine | Pairs | WER clean | WER noise | Noise minus clean |`, `|---|---|---|---|---|`);
     for (const p of pairs) lines.push(`| ${p.engine} | ${p.pairs}${p.pairs < 5 ? WARN : ""} | ${pct(p.clean)} | ${pct(p.noise)} | ${p.delta >= 0 ? "+" : ""}${(p.delta * 100).toFixed(1)} pts |`);
   }
-  lines.push(``, `WER is corpus-level (total word errors / total reference words), lower is better; best match over the sentence's accepted spellings. Failures as 100% counts errored clips as all words wrong (in the all-languages table it covers every clip the engine was given, not only the common ones). \"False corrections\" counts list terms in the output that the reference does not contain; \"out of list\" terms are deliberately missing from the vocabulary. RTF = processing seconds / audio seconds; Apple replays audio in real time, so its speed cells are n/a. Seconds are each runner's own figure: see the package README.`);
+  lines.push(``, `WER is corpus-level (total word errors / total reference words), lower is better; best match over the sentence's accepted spellings. Failures as 100% counts errored clips as all words wrong (in the all-languages table it covers every clip the engine was given, not only the common ones). \"False corrections\" counts list terms in the output that the reference does not contain; \"out of list\" terms are deliberately missing from the vocabulary. RTF = processing seconds / audio seconds; Engines whose timing is not a processing time (Apple's real-time replay, the cold Qwen3 command line, the paced stream) show n/a. Seconds are each runner's own figure: see the package README.`);
   return lines.join("\n") + "\n";
 }
