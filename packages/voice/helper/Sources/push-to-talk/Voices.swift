@@ -63,9 +63,56 @@ struct Heard: Equatable {
     var parts: [Part] = []
 }
 
-/// VOICE_APPLE_MODE. `all`: Apple's recognisers run only when English, Arabic and Turkish all work on-device, and the
-/// most confident language wins. `english`: only the English recogniser runs, and its answer is used only when it is
-/// trustworthy (`trustedEnglish`); anything else is not used and the assistant asks again.
+// ── The hotkey's rule ───────────────────────────────────────────────────────
+
+/// Below this average word confidence a hotkey result is still used, but the panel marks it "not sure" and offers
+/// to correct it. It never decides whether the text is used: only the wake phrase has a confidence rule.
+let unsureConfidence: Float = 0.5
+
+/// What a hotkey press's text becomes. Only one person holds the key, so nothing they said is thrown away: on 15 Dec
+/// the old English rule (3 words or more, an average of 0.5) deleted "push it", "offload" and "open PRs", and
+/// jargon, which scores low, most of all. Only empty text asks again.
+enum HotkeyOutcome: Equatable {
+    /// Nothing was heard (no result, or only spaces): asked to say it again.
+    case askAgain
+    /// The text is used. `unsure`: a low average or a result that was never finalised, shown so it can be corrected.
+    case use(String, unsure: Bool)
+}
+
+func hotkeyOutcome(_ heard: Heard?, unsureBelow: Float = unsureConfidence) -> HotkeyOutcome {
+    guard let heard else { return .askAgain }
+    let text = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.isEmpty { return .askAgain }
+    return .use(text, unsure: !heard.isFinal || heard.confidence < unsureBelow)
+}
+
+/// The outcome in the log's words: "used", "used, not sure" or "empty". Never the text.
+func hotkeyVerdict(_ outcome: HotkeyOutcome) -> String {
+    switch outcome {
+    case .askAgain: return "empty, asked to say it again"
+    case .use(_, let unsure): return unsure ? "used, not sure" : "used"
+    }
+}
+
+/// One line about one hotkey result for the log: locale, words, average and lowest confidence, and the outcome.
+func describeHotkeyResult(_ heard: Heard?) -> String {
+    let verdict = hotkeyVerdict(hotkeyOutcome(heard))
+    guard let heard else { return "no result: \(verdict)" }
+    return "\(heard.locale) \(heard.isFinal ? "final" : "partial"), \(heard.words.count) words, average \(rounded(heard.confidence)), lowest \(rounded(heard.words.min() ?? 0)): \(verdict)"
+}
+
+/// The engine name in the timing report. The brain accepts only "apple", "apple_english" and "whisper"
+/// (packages/voice/src/timing.ts), so the English key reports "apple_english" and the Arabic and Turkish keys "apple".
+func hotkeyEngineName(_ language: DictationLanguage) -> String { language == .en ? "apple_english" : "apple" }
+
+// ── The wake question's rules ───────────────────────────────────────────────
+// Everything from here to `chooseTranscript` decides only wake-phrase questions now (`wakeQuestion`, `--ask` no
+// longer). Anyone in the room can say the wake phrase, so its rules stay as they were; the hotkey uses `hotkeyOutcome`.
+
+/// VOICE_APPLE_MODE, read for the wake phrase only. `all`: Apple's recognisers run only when English, Arabic and
+/// Turkish all work on-device, and the most confident language wins. `english`: only the English recogniser runs, and
+/// its answer is used only when it is trustworthy (`trustedEnglish`); anything else is not used and it asks again.
+/// The hotkey ignores it: each language has its own key (`DictationLanguage`).
 enum AppleMode: String {
     case all, english
     static func parse(_ text: String?) -> AppleMode { AppleMode(rawValue: (text ?? "").lowercased()) ?? .all }
@@ -181,8 +228,8 @@ struct UtteranceJoiner {
     }
 }
 
-/// Why one result was or was not used, in plain words, for the log. Never contains what was said: only counts,
-/// confidences and which rule decided. The order matches `trustedEnglish` (English mode) and `chooseTranscript` (all).
+/// Why one wake-question result was or was not used, in plain words, for the log. Never contains what was said: only
+/// counts, confidences and which rule decided. The order matches `trustedEnglish` (English mode) and `chooseTranscript` (all).
 func recognitionVerdict(_ heard: Heard?, mode: AppleMode, minimum: Float = defaultEnglishConfidence) -> String {
     guard let heard else { return "no result" }
     if heard.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "empty" }
@@ -205,7 +252,7 @@ private func rounded(_ value: Float) -> String { String(format: "%.2f", value) }
 /// `silentMicrophone` nothing was said into the microphone (or it was muted), which the log and the panel say.
 let silentMicrophone: Float = -50
 
-/// What Apple's recognisers' results become, by mode.
+/// What Apple's recognisers' results become for a wake question, by mode.
 func chooseApple(_ candidates: [Heard], mode: AppleMode, minimum: Float = defaultEnglishConfidence) -> Heard? {
     switch mode {
     case .all: return chooseTranscript(candidates)
@@ -213,12 +260,12 @@ func chooseApple(_ candidates: [Heard], mode: AppleMode, minimum: Float = defaul
     }
 }
 
-/// The engine name in the timing report: which recogniser answered.
+/// The engine name in the timing report for a wake question: which recogniser answered.
 func engineName(mode: AppleMode) -> String { mode == .english ? "apple_english" : "apple" }
 
-/// How long to wait, after the hotkey is let go, for the live recognisers' final results. A fixed two seconds was
-/// enough for a short phrase, but a question of two sentences (three recognisers side by side in `all` mode) often
-/// finished later, only partial results were in, and you were asked to say it again. Grows with the recording: two
+/// How long to wait, after the hotkey is let go, for the live recogniser's final result. A fixed two seconds was
+/// enough for a short phrase, but a question of two sentences (with three recognisers side by side, as it once ran)
+/// often finished later, only partial results were in, and you were asked to say it again. Grows with the recording: two
 /// seconds plus 0.4 s per second spoken, at most eight. Whatever is still missing then comes from the whole recording.
 func liveWaitSeconds(recordSeconds: TimeInterval) -> TimeInterval {
     min(8, 2 + max(0, recordSeconds) * 0.4)

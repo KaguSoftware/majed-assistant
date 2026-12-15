@@ -10,10 +10,10 @@ let recognitionLog = Logger(subsystem: "com.majed.assistant.push-to-talk", categ
 
 /// Apple's on-device speech recognition for questions. Every request requires on-device recognition, so audio
 /// never goes to Apple's servers; a language that cannot be recognised on this Mac is simply left out.
+/// The hotkey runs one language per key (`DictationLanguage`). Wake questions keep VOICE_APPLE_MODE: in `all`,
 /// English, Arabic and Turkish are recognised side by side and the language that fits the speech wins
-/// (`chooseTranscript`); when none is usable the caller asks you to say it again. With VOICE_APPLE_MODE=english only the
-/// English recogniser runs and its result must pass `trustedEnglish`.
-let dictationLocales = ["en-US", "ar-SA", "tr-TR"]
+/// (`chooseTranscript`); with `english` only the English recogniser runs and its result must pass `trustedEnglish`.
+let dictationLocales = DictationLanguage.allCases.map(\.locale)
 
 /// The languages that have no on-device recogniser on this Mac, for the doctor and for the choice below.
 func missingOnDeviceLocales() -> [String] {
@@ -68,8 +68,16 @@ final class PeakMeter: @unchecked Sendable {
     var value: Float { lock.lock(); defer { lock.unlock() }; return loudest }
 }
 
-/// The recognisers to run side by side, or none. They are used only when English, Arabic and Turkish all have
-/// an on-device recogniser: with one missing, speech in that language would be guessed by another language's
+/// One language's older recogniser when it runs on this Mac and recognition is allowed, otherwise nil.
+func onDeviceRecogniser(_ locale: String) -> SFSpeechRecognizer? {
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized, let recogniser = RecogniserPool.shared.recogniser(locale),
+          onDeviceProblem(available: recogniser.isAvailable, onDevice: recogniser.supportsOnDeviceRecognition) == nil
+    else { return nil }
+    return recogniser
+}
+
+/// For a wake question: the recognisers to run side by side, or none. They are used only when English, Arabic and
+/// Turkish all have an on-device recogniser: with one missing, speech in that language would be guessed by another language's
 /// recogniser and look confident, so nothing is recognised and you are asked to say it again.
 private func onDeviceRecognisers(mode: AppleMode) -> [SFSpeechRecognizer] {
     guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return [] }
@@ -89,7 +97,8 @@ private func makeHeard(_ result: SFSpeechRecognitionResult, locale: String) -> H
     return Heard(text: result.bestTranscription.formattedString, confidence: confidence, locale: locale, isFinal: result.isFinal, words: segments.map { $0.confidence }, parts: parts)
 }
 
-/// Listens while the hotkey is held, on its own microphone tap, and has the text ready the moment it is let go.
+/// The older engine for one hotkey language: listens while the key is held, on its own microphone tap, and has the
+/// text ready the moment it is let go.
 final class LiveDictation {
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "dictation")
@@ -102,8 +111,12 @@ final class LiveDictation {
     private var waiter: CheckedContinuation<Heard?, Never>?
     private var ending = false
     private var resolved = false
-    private let mode: AppleMode
-    private let minimum: Float
+    private let locale: String
+    /// Contextual strings for the recogniser. Never logged.
+    private let vocabulary: [String]
+    private let voiceProcessing: Bool
+    /// True once voice processing is on for this press, for the log.
+    private(set) var processed = false
     /// How many results each recogniser sent and the first error each one gave, for the log.
     private var resultCounts: [Int: Int] = [:]
     private var errors: [Int: String] = [:]
@@ -117,15 +130,16 @@ final class LiveDictation {
     /// The loudest the microphone got while the key was held.
     let peak = PeakMeter()
 
-    init(mode: AppleMode = .all, minimum: Float = defaultEnglishConfidence) {
-        self.mode = mode
-        self.minimum = minimum
+    init(locale: String, vocabulary: [String] = [], voiceProcessing: Bool = false) {
+        self.locale = locale
+        self.vocabulary = vocabulary
+        self.voiceProcessing = voiceProcessing
     }
 
     /// Every result as it arrives, with its recogniser's index. For `--dictate-test` only; never set in the app.
     var onResult: ((Int, SFSpeechRecognitionResult) -> Void)?
 
-    /// False when nothing can run on-device (no permission, or no language available), so the question cannot be recognised.
+    /// False when the language cannot run on-device (no permission, or not on this Mac), so the question cannot be recognised.
     func start() -> Bool {
         guard startRecognisers() else { return false }
         return startMicrophone()
@@ -133,17 +147,18 @@ final class LiveDictation {
 
     /// Starts the recognisers without the microphone. `feed` then gives them audio (for `--dictate-test`).
     func startRecognisers() -> Bool {
-        let recognisers = onDeviceRecognisers(mode: mode)
-        guard !recognisers.isEmpty else {
-            recognitionLog.notice("hotkey live: no on-device recogniser is available, so it will use the recording")
+        guard let recogniser = onDeviceRecogniser(locale) else {
+            recognitionLog.notice("hotkey live \(self.locale, privacy: .public): no on-device recogniser is available")
             return false
         }
+        let recognisers = [recogniser]
         startedAt = ProcessInfo.processInfo.systemUptime
         for (index, recogniser) in recognisers.enumerated() {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
             request.taskHint = .dictation
+            if !vocabulary.isEmpty { request.contextualStrings = Array(vocabulary.prefix(vocabularyLimit)) }
             let locale = recogniser.locale.identifier(.bcp47)
             locales[index] = locale
             requests.append(request)
@@ -179,21 +194,41 @@ final class LiveDictation {
 
     private func startMicrophone() -> Bool {
         usesMicrophone = true
+        if voiceProcessing {
+            processed = enableVoiceProcessing(engine)
+            if processed, startTap() { return true }
+            if processed {
+                recognitionLog.notice("hotkey live: voice processing would not start, listening without it")
+                if engine.isRunning { engine.stop() }
+                engine.inputNode.removeTap(onBus: 0)
+                try? engine.inputNode.setVoiceProcessingEnabled(false)
+                processed = false
+            }
+        }
+        if startTap() { return true }
+        cancel()
+        return false
+    }
+
+    private func startTap() -> Bool {
         let input = engine.inputNode
+        // Read after voice processing is set: it changes the format (one channel becomes nine on this Mac).
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { recognitionLog.error("hotkey live: the microphone gave no audio format; using the recording instead"); cancel(); return false }
+        guard format.sampleRate > 0, format.channelCount > 0 else { recognitionLog.error("hotkey live: the microphone gave no audio format; using the recording instead"); return false }
         let requests = self.requests
         let peak = self.peak
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
-            for request in requests { request.append(buffer) }
-            peak.add(peakDecibels(buffer))
+            // The first channel is the voice; the recogniser wants one.
+            guard let mono = firstChannel(buffer) else { return }
+            for request in requests { request.append(mono) }
+            peak.add(peakDecibels(mono))
         }
         engine.prepare()
         do {
             try engine.start()
         } catch {
             recognitionLog.error("hotkey live: listening could not start (\((error as NSError).domain, privacy: .public) \((error as NSError).code, privacy: .public)); using the recording instead")
-            cancel()
+            input.removeTap(onBus: 0)
             return false
         }
         return true
@@ -236,13 +271,15 @@ final class LiveDictation {
         if ending && finished.count == tasks.count { resolve() }
     }
 
-    /// Runs on the queue. Answers once, with whatever the recognisers had by now.
+    /// Runs on the queue. Answers once, with whatever the recogniser had by now, however confident: the caller
+    /// decides with `hotkeyOutcome`. Empty text comes back as nil.
     private func resolve(timedOut: Bool = false) {
         guard !resolved, let waiter else { return }
         resolved = true
         self.waiter = nil
         tasks.forEach { $0.cancel() }
-        let chosen = chooseApple(Array(latest.values), mode: mode, minimum: minimum)
+        let heard = latest[0]
+        let chosen = heard.flatMap { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         logOutcome(timedOut: timedOut, used: chosen != nil)
         waiter.resume(returning: chosen)
     }
@@ -260,15 +297,15 @@ final class LiveDictation {
                 state += String(format: " %.2fs after the key went down%@", at - startedAt, early ? ", BEFORE the key was let go" : "")
             }
             let error = errors[index].map { ", error \($0)" } ?? ""
-            recognitionLog.notice("hotkey live \(locale, privacy: .public): \(self.resultCounts[index] ?? 0, privacy: .public) results, \(state, privacy: .public)\(error, privacy: .public), after \(waited, privacy: .public), loudest \(level, privacy: .public); last: \(describeResult(self.latest[index], mode: self.mode, minimum: self.minimum), privacy: .public)")
+            recognitionLog.notice("hotkey live \(locale, privacy: .public): \(self.resultCounts[index] ?? 0, privacy: .public) results, \(state, privacy: .public)\(error, privacy: .public), after \(waited, privacy: .public), loudest \(level, privacy: .public); last: \(describeHotkeyResult(self.latest[index]), privacy: .public)")
         }
         if tasks.isEmpty { recognitionLog.notice("hotkey live: no recogniser was running") }
-        recognitionLog.notice("hotkey live: \(used ? "used" : "nothing usable, trying the whole recording", privacy: .public)")
+        recognitionLog.notice("hotkey live: \(used ? "heard something" : "nothing heard, trying the whole recording", privacy: .public)")
     }
 }
 
-/// Recognises a finished recording (a wake question, or a file) with Apple's on-device recognisers, side by side,
-/// and returns each final result. Empty when nothing can run on-device or nothing finished within `limit` seconds.
+/// Recognises a finished wake-question recording with Apple's on-device recognisers, side by side, and returns each
+/// final result. Empty when nothing can run on-device or nothing finished within `limit` seconds.
 func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10) async -> [Heard] {
     // English mode uses the newer engine when it is ready: it hears long questions whole and scores them fairly.
     if #available(macOS 26.0, *), mode == .english, NewEngine.shared.ready {
@@ -280,6 +317,25 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
         recognitionLog.notice("recording: no on-device recogniser is available, nothing recognised")
         return []
     }
+    return await recogniseWithOlder(audio, recognisers: recognisers, limit: limit) { describeResult($0, mode: mode) }
+}
+
+/// The hotkey's second try, when nothing came from listening live: the whole recording, with the same language's
+/// recogniser and vocabulary. Nil when nothing was heard.
+func recogniseHotkeyRecording(_ audio: Data, language: DictationLanguage, vocabulary: [String], limit: TimeInterval = 15) async -> Heard? {
+    if #available(macOS 26.0, *), NewEngine.shared.isReady(language) {
+        if let heard = await analyzeRecording(audio, limit: limit, hotkey: language, vocabulary: vocabulary) { return heard }
+        recognitionLog.notice("hotkey recording: the new engine heard nothing, trying the older one")
+    }
+    guard let recogniser = onDeviceRecogniser(language.locale) else {
+        recognitionLog.notice("hotkey recording: no on-device \(language.locale, privacy: .public) recogniser, nothing recognised")
+        return nil
+    }
+    return await recogniseWithOlder(audio, recognisers: [recogniser], limit: limit, vocabulary: vocabulary, describe: describeHotkeyResult).first
+}
+
+/// Runs the older recognisers over a recording, side by side, and returns each final result.
+private func recogniseWithOlder(_ audio: Data, recognisers: [SFSpeechRecognizer], limit: TimeInterval, vocabulary: [String] = [], describe: @escaping @Sendable (Heard) -> String) async -> [Heard] {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("recognise-\(UUID().uuidString).m4a")
     guard (try? audio.write(to: url)) != nil else { return [] }
     defer { try? FileManager.default.removeItem(at: url) }
@@ -291,6 +347,7 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
                     request.requiresOnDeviceRecognition = true
                     // Needed to see each utterance's scored result: the final one only holds the words after the last pause.
                     request.shouldReportPartialResults = true
+                    if !vocabulary.isEmpty { request.contextualStrings = Array(vocabulary.prefix(vocabularyLimit)) }
                     let joiner = JoinerBox()
                     request.taskHint = .dictation
                     let locale = recogniser.locale.identifier(.bcp47)
@@ -302,7 +359,7 @@ func recogniseRecording(_ audio: Data, mode: AppleMode, limit: TimeInterval = 10
                         if let result, result.isFinal, let joined {
                             if once.take() {
                                 let heard = joined
-                                recognitionLog.notice("recording \(locale, privacy: .public): finished after \(took(), privacy: .public); \(describeResult(heard, mode: mode), privacy: .public)")
+                                recognitionLog.notice("recording \(locale, privacy: .public): finished after \(took(), privacy: .public); \(describe(heard), privacy: .public)")
                                 continuation.resume(returning: heard)
                             }
                         } else if let error {

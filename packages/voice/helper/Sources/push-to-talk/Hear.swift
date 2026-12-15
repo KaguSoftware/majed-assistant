@@ -80,83 +80,92 @@ func runHear(audioPath: String, outPath: String?) -> Never {
     dispatchMain()
 }
 
-/// Plays a recorded clip into the hotkey's live recogniser at normal speed, as if the key were held for its length,
-/// then lets go and recognises the whole clip the way the fallback does. Writes every result Apple sent along the
-/// way (with its text: the clip is a test recording, not a real question) and what the helper would have done.
-/// `push-to-talk --dictate-test clip.m4a [--out result.txt]`
-func runDictateTest(audioPath: String, outPath: String?) -> Never {
+/// Plays a recorded clip into one language key's recogniser at normal speed, as if the key were held for its length,
+/// with the same engine, hints and vocabulary the key uses, then lets go. Then recognises the whole clip the way the
+/// hotkey's second try does. Writes every result Apple sent along the way (with its text: the clip is a test
+/// recording, not a real question) and the outcome the hotkey would act on: the live result, or the whole clip's
+/// when nothing came live. Lines the bake-off harness reads (ENGINE is "new" or "old"):
+///   ENGINE engine live (0.12s after letting go): "<text>"        ("" when nothing was heard)
+///   ENGINE engine recording: "<text>" — <describeHotkeyResult>   (for example `en-US final, 2 words, average 0.81, lowest 0.62: used`)
+///   outcome: used | used, not sure (…) | asked to say it again | not on this Mac
+/// It never asks for the speech-recognition permission (a prompt from a process with no window hangs): the new engine
+/// does not need it, and the older one is refused with a line saying so.
+/// `push-to-talk --dictate-test clip.m4a [--locale en|ar|tr] [--vocabulary f.json | --no-vocabulary] [--out result.txt]`
+func runDictateTest(_ options: DictateTestOptions) -> Never {
     var lines: [String] = []
     let lock = NSLock()
     func note(_ line: String) { lock.lock(); lines.append(line); lock.unlock() }
     func finish(_ code: Int32) -> Never {
         lock.lock(); let text = lines.joined(separator: "\n") + "\n"; lock.unlock()
-        if let outPath { try? text.write(toFile: outPath, atomically: true, encoding: .utf8) } else { print(text, terminator: "") }
+        if let outPath = options.out { try? text.write(toFile: outPath, atomically: true, encoding: .utf8) } else { print(text, terminator: "") }
         exit(code)
     }
+    let language = options.language
     let settings = Settings.load()
-    SFSpeechRecognizer.requestAuthorization { status in
-        guard status == .authorized else { note("not allowed: speech recognition permission is \(status.rawValue)"); finish(1) }
-        Task {
-            let url = URL(fileURLWithPath: audioPath)
-            guard let file = try? AVAudioFile(forReading: url) else { note("could not read \(audioPath)"); finish(1) }
-            let format = file.processingFormat
-            let seconds = Double(file.length) / format.sampleRate
-            note(String(format: "clip %.1fs, mode %@, minimum %.2f", seconds, settings.appleMode.rawValue, settings.appleMinConfidence))
-            let began = ProcessInfo.processInfo.systemUptime
-            let at = { String(format: "%5.2fs", ProcessInfo.processInfo.systemUptime - began) }
-            let live = LiveDictation(mode: settings.appleMode, minimum: settings.appleMinConfidence)
-            live.onResult = { index, result in
-                let segments = result.bestTranscription.segments
-                let first = segments.first.map { String(format: "%.2f", $0.timestamp) } ?? "-"
-                let confidences = segments.map { String(format: "%.2f", $0.confidence) }.joined(separator: " ")
-                note("\(at()) live[\(index)] \(result.isFinal ? "FINAL  " : "partial") \(segments.count) segs from \(first)s: \"\(result.bestTranscription.formattedString)\" [\(confidences)]")
-            }
-            guard live.startRecognisers() else { note("no on-device recogniser"); finish(1) }
-            let frames: AVAudioFrameCount = 2048
-            let pace = Double(frames) / format.sampleRate
-            while let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames), (try? file.read(into: buffer, frameCount: frames)) != nil, buffer.frameLength > 0 {
-                live.feed(buffer)
-                try? await Task.sleep(nanoseconds: UInt64(pace * 1_000_000_000))
-            }
-            note("\(at()) key let go")
-            let chosen = await live.finish(wait: liveWaitSeconds(recordSeconds: seconds))
-            note("\(at()) live chose: \(chosen.map { "\"\($0.text)\"" } ?? "nothing usable")")
-            guard let audio = try? Data(contentsOf: url) else { finish(1) }
-            let results = await recogniseRecording(audio, mode: settings.appleMode, limit: 15)
-            for heard in results { note("\(at()) recording: \"\(heard.text)\" — \(describeResult(heard, mode: settings.appleMode, minimum: settings.appleMinConfidence))") }
-            if results.isEmpty { note("\(at()) recording: no result") }
-            let fallback = chooseApple(results, mode: settings.appleMode, minimum: settings.appleMinConfidence)
-            note("old engine would: \(chosen != nil ? "send the live text" : fallback != nil ? "send the recording's text" : "say \"I didn't catch that\"")")
-            if #available(macOS 26.0, *) {
-                let installed = await DictationTranscriber.installedLocales.map { $0.identifier }.sorted()
-                note("new engine: installed \(installed.joined(separator: ", ")); en-US ready: \(await AnalyzerDictation.isReady())")
-                if !(await AnalyzerDictation.isReady()) { await AnalyzerDictation.installIfNeeded() }
-                let fresh = AnalyzerDictation()
-                let liveStart = ProcessInfo.processInfo.systemUptime
-                // Like a key press: audio starts at once, while the analyzer is still getting ready.
-                let starting = Task { await fresh.startAnalyzer() }
-                guard let replay = try? AVAudioFile(forReading: url) else { finish(1) }
-                while let buffer = AVAudioPCMBuffer(pcmFormat: replay.processingFormat, frameCapacity: frames), (try? replay.read(into: buffer, frameCount: frames)) != nil, buffer.frameLength > 0 {
-                    fresh.feed(buffer)
-                    try? await Task.sleep(nanoseconds: UInt64(pace * 1_000_000_000))
-                }
-                guard await starting.value else { note("new engine: could not start"); finish(1) }
-                let letGo = ProcessInfo.processInfo.systemUptime
-                let heard = await fresh.finish(wait: 8)
-                let after = String(format: "%.2fs after letting go", ProcessInfo.processInfo.systemUptime - letGo)
-                _ = liveStart
-                if let heard {
-                    note("new engine live (\(after)): \"\(heard.text)\"")
-                    note("new engine words: [\(heard.words.map { String(format: "%.2f", $0) }.joined(separator: " "))]")
-                    note("new engine verdict: \(describeResult(heard, mode: settings.appleMode, minimum: settings.appleMinConfidence))")
-                } else {
-                    note("new engine live (\(after)): nothing")
-                }
-                let whole = await analyzeRecording(audio)
-                note("new engine recording: \(whole.map { "\"\($0.text)\" — \(describeResult($0, mode: settings.appleMode, minimum: settings.appleMinConfidence))" } ?? "nothing")")
-            }
-            finish(0)
+    let quote = { (heard: Heard?) in "\"\(heard?.text ?? "")\"" }
+    // However Apple behaves, the test ends: what was found so far is written.
+    DispatchQueue.global().asyncAfter(deadline: .now() + 120) { note("gave up after 120s"); finish(3) }
+    Task {
+        let permission = SFSpeechRecognizer.authorizationStatus()
+        note("speech recognition permission: \(permission == .authorized ? "allowed" : "not allowed (\(permission.rawValue)); the older engine cannot run, the new one does not need it")")
+        let url = URL(fileURLWithPath: options.clip)
+        guard let file = try? AVAudioFile(forReading: url) else { note("could not read \(options.clip)"); finish(1) }
+        let format = file.processingFormat
+        let seconds = Double(file.length) / format.sampleRate
+        if #available(macOS 26.0, *) {
+            // As at launch: the English model is fetched if missing; another language is only checked here.
+            if language == .en { await AnalyzerDictation.installIfNeeded() }
+            NewEngine.shared.set(language, ready: await AnalyzerDictation.isReady(locale: Locale(identifier: language.locale)))
         }
+        let vocabulary: VocabularyLoad
+        switch options.vocabulary {
+        case .dataDir:
+            vocabulary = VocabularyStore(url: settings.vocabularyFile).current()
+            note("vocabulary \(settings.vocabularyFile?.path ?? "no repo root found"): \(vocabulary.summary)")
+        case .file(let path):
+            vocabulary = VocabularyStore(url: URL(fileURLWithPath: path)).current()
+            note("vocabulary \(path) (--vocabulary): \(vocabulary.summary)")
+        case .none:
+            vocabulary = .none("off")
+            note("vocabulary off (--no-vocabulary)")
+        }
+        let engine = hotkeyEngine(language)
+        note(String(format: "clip %.1fs, locale %@ (%@), engine %@", seconds, language.rawValue, language.locale, "\(engine)"))
+        guard engine != .missing else {
+            note("new engine: the \(language.locale) model is not installed; old engine: not on this Mac or not allowed")
+            note("outcome: not on this Mac (the panel would say so)")
+            finish(1)
+        }
+        let name = engine == .new ? "new" : "old"
+        let began = ProcessInfo.processInfo.systemUptime
+        let at = { String(format: "%5.2fs", ProcessInfo.processInfo.systemUptime - began) }
+        let listener = HotkeyListener(language: language, vocabulary: vocabulary.strings, voiceProcessing: false)
+        guard listener.startForTest(onResult: { text in note("\(at()) piece: \"\(text)\"") }) else { note("could not start the \(language.locale) recogniser"); finish(1) }
+        let frames: AVAudioFrameCount = 2048
+        let pace = Double(frames) / format.sampleRate
+        while let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames), (try? file.read(into: buffer, frameCount: frames)) != nil, buffer.frameLength > 0 {
+            listener.feed(buffer)
+            try? await Task.sleep(nanoseconds: UInt64(pace * 1_000_000_000))
+        }
+        note("\(at()) key let go")
+        let letGo = ProcessInfo.processInfo.systemUptime
+        let live = await listener.finish(wait: liveWaitSeconds(recordSeconds: seconds))
+        note("\(name) engine live (\(String(format: "%.2fs", ProcessInfo.processInfo.systemUptime - letGo)) after letting go): \(quote(live))")
+        note("live verdict: \(describeHotkeyResult(live))")
+        guard let audio = try? Data(contentsOf: url) else { finish(1) }
+        let whole = await recogniseHotkeyRecording(audio, language: language, vocabulary: vocabulary.strings)
+        note("\(name) engine recording: \(quote(whole)) — \(describeHotkeyResult(whole))")
+        // What the hotkey acts on: the live result, or the whole recording when nothing came live.
+        let used = live ?? whole
+        if let used { note("words: [\(used.words.map { String(format: "%.2f", $0) }.joined(separator: " "))]") }
+        switch hotkeyOutcome(used) {
+        case .askAgain:
+            note("outcome: asked to say it again")
+        case .use(let text, let unsure):
+            note("outcome: \(unsure ? "used, not sure (shown with a way to correct it)" : "used")")
+            note("text: \"\(text)\"")
+        }
+        finish(0)
     }
     dispatchMain()
 }
