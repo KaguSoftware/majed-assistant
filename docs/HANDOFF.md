@@ -19,9 +19,11 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
   next run retries it even with no new commit (`data/updater-state.json` holds the last fully applied commit). A failure
   is notified once per commit and step, one run at a time (`data/updater.lock`), and it logs "up to date at <commit>" at
   most once an hour. It only runs `pnpm install --frozen-lockfile` and `pnpm run autostart`, and every step has a timeout.
-- Not fixed: `packages/voice/helper/build.sh` deletes `PushToTalk.app` before it copies and signs the new one, so a failed
-  build leaves no app. The updater retries the build next run, but the app is missing until it works. Fixing it means
-  building into a temporary folder and swapping, in `build.sh` and `helpers/sign.sh`; not touched here.
+- Not fixed: all three helper `build.sh` files (`packages/voice/helper`, `helpers/whatsapp-send`, `helpers/eventkit`) delete
+  the app before they make the new one, and the brain opens the WhatsApp and EventKit apps whenever it needs them, so a
+  failed build would break WhatsApp sending or the calendar at once. The updater does not change those scripts. It copies
+  the old app aside (`ditto`, which keeps the signature) before each build, puts it back if the build fails and logs
+  that, and retries the same failed commit at most once an hour. A new commit is tried at once.
 - Not checked on the Mac: the installed plist and a real launchd run.
 
 Waiting on me, in this order.
@@ -55,9 +57,12 @@ cd ~/Developer/repos/majed-assistant && git restore apps/brain/package.json pnpm
 cd ~/Developer/repos/majed-assistant && pnpm install --frozen-lockfile --offline && pnpm test && git add apps/brain/package.json pnpm-lock.yaml && git -c core.hooksPath=.githooks commit -m "chore: bump hono, @hono/node-server and tsx" && git push origin main
 ```
 
-5. Bring the fix in. It arrives with the dictation wave 7 merge (this branch goes into `lane/dictation-wave7`), or by merging
-`fix/updater-command` on its own. Once `main` has it, in the live clone, install and reinstall the agents (this writes the fixed
-plist and reloads the updater):
+5. Bring the fix in, once everything already pulled is installed by hand. It arrives with the dictation wave 7 merge (this
+branch goes into `lane/dictation-wave7`), or by merging `fix/updater-command` on its own. The updater will not rebuild or
+restart anything that was pulled before its first run: on its first run it logs "first run: treating <commit> as already
+installed" and counts whatever is checked out as done. So first do every by-hand step of the dictation wave 7 entry (the
+install, the helper builds with `SIGN_IDENTITY` read from `.env.local`, restarting Push to Talk, the kickstarts), and only
+then install the fixed agent. Once `main` has the fix, in the live clone:
 
 ```sh
 cd ~/Developer/repos/majed-assistant && git pull && pnpm install --frozen-lockfile --offline && pnpm run autostart
@@ -66,11 +71,11 @@ cd ~/Developer/repos/majed-assistant && git pull && pnpm install --frozen-lockfi
 If I rebooted between steps 1 and 5, stop the old agent again first, with the first line of step 1.
 
 6. Check it. The first command shows `run` then `update` in the arguments, the second prints the plan or "up to date", and
-after about 5 minutes the third shows the "up to date" line:
+after about 5 minutes the third shows the "first run" line and the "up to date" line:
 
 ```sh
 launchctl print gui/$(id -u)/com.majed.assistant.updater | grep -A7 arguments
-pnpm --filter brain run update --dry-run
+cd ~/Developer/repos/majed-assistant && pnpm --filter brain run update --dry-run
 tail -n 5 ~/Developer/repos/majed-assistant/data/updater.log
 ```
 
