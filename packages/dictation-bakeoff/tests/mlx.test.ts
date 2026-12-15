@@ -74,11 +74,11 @@ describe("mlx server", () => {
   }, 30_000);
   it("mlx server: transcription sends model, language and json format, and parses the response", async () => {
     const { server, wav } = await setup();
-    expect(await server.transcribe("mlx-community/x", "Turkish", wav)).toBe("mlx-community/x|Turkish|json");
+    expect(await server.transcribe("mlx-community/x", "Turkish", wav)).toEqual({ text: "mlx-community/x|Turkish|json", retried: false });
   }, 30_000);
   it("mlx server: one 500 is retried, an unexpected response shape is an error", async () => {
     const { server, wav } = await setup();
-    expect(await server.transcribe("flaky", "en", wav)).toBe("flaky|en|json");
+    expect(await server.transcribe("flaky", "en", wav)).toEqual({ text: "flaky|en|json", retried: true });
     await expect(server.transcribe("bad", "en", wav)).rejects.toThrow();
   }, 30_000);
   it("mlx server: streaming declares 16 kHz, sends 100 ms chunks paced at real time and reports first text and lag", async () => {

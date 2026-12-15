@@ -16,8 +16,8 @@ export function qwen3Runner(settings: MlxSettings, server: MlxServer): Runner {
     prepare: async () => void (await server.start()),
     async transcribe(clip, { lang }) {
       const started = performance.now();
-      const text = await server.transcribe(MLX_MODELS.qwen3, QWEN_LANGUAGE[lang], clip.path);
-      return { text, seconds: (performance.now() - started) / 1000 };
+      const r = await server.transcribe(MLX_MODELS.qwen3, QWEN_LANGUAGE[lang], clip.path);
+      return { text: r.text, seconds: (performance.now() - started) / 1000, ...(r.retried ? { retried: true } : {}) };
     },
   };
 }
@@ -42,7 +42,7 @@ export function parseCliJson(stdout: string): string {
       return CliResultSchema.parse(JSON.parse(c)).text.trim();
     } catch {}
   }
-  throw new Error(`mlx_audio.stt.generate printed no JSON result: ${trimmed.slice(0, 200)}`);
+  throw new Error(`mlx_audio.stt.generate printed no JSON result (${trimmed.length} chars)`);
 }
 
 /**

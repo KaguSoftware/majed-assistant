@@ -1,5 +1,6 @@
 // A stand-in for mlx_audio.server used by the unit tests: no model, no Python. Speaks just enough HTTP and WebSocket.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import http from "node:http";
 
 const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
@@ -18,6 +19,8 @@ const server = http.createServer((req, res) => {
       const body = Buffer.concat(chunks).toString("latin1");
       const field = (n) => new RegExp(`name="${n}"\\r\\n\\r\\n([^\\r]*)`).exec(body)?.[1] ?? "";
       const model = field("model");
+      // Like the real server: every upload is written to a temporary file that SIGKILL would leave behind.
+      if (process.env.FAKE_TMP_DIR) writeFileSync(`${process.env.FAKE_TMP_DIR}/${(Date.now() / 1000).toFixed(6)}_${randomBytes(16).toString("hex")}.wav`, "voice", { mode: 0o644 });
       if (model.includes("flaky") && !flakyFailed) {
         flakyFailed = true;
         res.statusCode = 500;

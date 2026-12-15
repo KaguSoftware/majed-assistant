@@ -11,8 +11,8 @@ export function cohereRunner(settings: MlxSettings, server: MlxServer): Runner {
     async transcribe(clip, { lang }) {
       if (lang === "tr") throw new UnavailableError("Cohere Transcribe does not support Turkish");
       const started = performance.now();
-      const text = await server.transcribe(MLX_MODELS.cohere, lang, clip.path);
-      return { text, seconds: (performance.now() - started) / 1000 };
+      const r = await server.transcribe(MLX_MODELS.cohere, lang, clip.path);
+      return { text: r.text, seconds: (performance.now() - started) / 1000, ...(r.retried ? { retried: true } : {}) };
     },
   };
 }

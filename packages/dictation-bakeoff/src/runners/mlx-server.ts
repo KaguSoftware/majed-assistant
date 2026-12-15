@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import net from "node:net";
 import { basename, join } from "node:path";
@@ -15,6 +15,10 @@ export interface MlxSettings {
   /** Where Hugging Face keeps downloaded models. Nothing is ever downloaded: HF_HUB_OFFLINE=1 is always set. */
   hubCache?: string;
   startTimeoutMs?: number;
+  /** Where the server writes a temporary copy of every upload. Default /tmp. */
+  tmpDir?: string;
+  /** Where the pid file of the running server is kept (the results folder), so a later run can reap an orphan. */
+  stateDir?: string;
 }
 
 export const DEFAULT_MLX_VENV = join(homedir(), ".local", "share", "habibi-speech", "venv");
@@ -51,7 +55,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface StreamResult {
   text: string;
-  /** Seconds from the first audio chunk to the first partial text. */
+  /** Seconds from the start of the speech (the clip's own first non-silent audio) to the first partial text. */
   firstDeltaSeconds: number | undefined;
   /** Seconds from the last audio chunk to the completed transcript. */
   lagSeconds: number;
@@ -59,26 +63,69 @@ export interface StreamResult {
   totalSeconds: number;
 }
 
-// Every server this process started, so a signal handler can kill them synchronously.
-const running = new Set<ChildProcess>();
-export function killMlxServersNow(): void {
-  for (const child of running) {
+/** The server writes each upload to /tmp/<epoch>.<fraction>_<32 hex>.wav (mode 644) and SIGKILL skips its cleanup. */
+export const SERVER_TMP_PATTERN = /^\d+\.\d+_[0-9a-f]{32}\.wav$/;
+
+/**
+ * Deletes the server's temporary copies of the clips: files named exactly like the server names them, regular files
+ * (a symlink is never followed or removed), owned by this user, modified since `sinceMs` (a second of slack). Returns how many.
+ */
+export function removeServerTempFiles(dir: string, sinceMs: number): number {
+  let removed = 0;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!SERVER_TMP_PATTERN.test(name)) continue;
+    const path = join(dir, name);
     try {
-      child.kill("SIGKILL");
+      const st = lstatSync(path);
+      if (!st.isFile() || st.isSymbolicLink() || st.uid !== process.getuid?.() || st.mtimeMs < sinceMs - 1000) continue;
+      unlinkSync(path);
+      removed++;
     } catch {}
   }
-  running.clear();
+  return removed;
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+const commandOf = (pid: number) => {
+  try {
+    return execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" }).trim();
+  } catch {
+    return "";
+  }
+};
+
+const PidFileSchema = z.object({ pid: z.number().int(), port: z.number().int(), startedAt: z.number() });
+
+// Every server this process started, so a signal handler can stop them and an exit handler can kill them synchronously.
+const instances = new Set<MlxServer>();
+export function killMlxServersNow(): void {
+  for (const server of instances) server.killNow();
 }
 let cleanupInstalled = false;
-/** On exit, Ctrl-C and SIGTERM no mlx_audio server is left running. */
+/**
+ * On exit, Ctrl-C and SIGTERM no mlx_audio server is left running and no copy of a clip is left in /tmp. Signals stop
+ * each server politely first (SIGTERM, up to 3 s, then SIGKILL); the exit handler is the synchronous last resort.
+ */
 export function installMlxCleanup(): void {
   if (cleanupInstalled) return;
   cleanupInstalled = true;
   process.on("exit", killMlxServersNow);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
-      killMlxServersNow();
-      process.exit(130);
+      void Promise.allSettled([...instances].map((s) => s.stop())).finally(() => process.exit(130));
     });
   }
 }
@@ -87,12 +134,22 @@ export function installMlxCleanup(): void {
 export class MlxServer {
   private starting: Promise<string> | undefined;
   private child: ChildProcess | undefined;
+  private startedAt = 0;
 
   constructor(
     private readonly settings: MlxSettings,
     /** Nemotron's streaming delay: the server allows 80, 320, 560 or 1120. */
     private readonly delayMs: 80 | 320 | 560 | 1120 = 320,
-  ) {}
+  ) {
+    instances.add(this);
+  }
+
+  private get tmpDir() {
+    return this.settings.tmpDir ?? "/tmp";
+  }
+  private get pidFile() {
+    return this.settings.stateDir ? join(this.settings.stateDir, "mlx-server.pid.json") : undefined;
+  }
 
   /** `http://127.0.0.1:<port>`, starting the server if needed. */
   start(): Promise<string> {
@@ -100,20 +157,52 @@ export class MlxServer {
     return this.starting;
   }
 
+  /**
+   * A server left by an earlier run of this harness that was killed without cleaning up (found through its pid file,
+   * and only if the process is still the one that was started: same port on its command line) is stopped, and the
+   * clip copies it left in the temp folder are deleted.
+   */
+  async reapOrphan(): Promise<void> {
+    const file = this.pidFile;
+    if (!file || !existsSync(file)) return;
+    let recorded: z.infer<typeof PidFileSchema> | undefined;
+    try {
+      recorded = PidFileSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+    } catch {}
+    rmSync(file, { force: true });
+    if (!recorded) return;
+    if (alive(recorded.pid) && commandOf(recorded.pid).includes(`--port ${recorded.port}`)) {
+      try {
+        process.kill(recorded.pid, "SIGTERM");
+      } catch {}
+      for (let i = 0; i < 60 && alive(recorded.pid); i++) await sleep(50);
+      if (alive(recorded.pid)) {
+        try {
+          process.kill(recorded.pid, "SIGKILL");
+        } catch {}
+      }
+    }
+    removeServerTempFiles(this.tmpDir, recorded.startedAt);
+  }
+
   private async launch(): Promise<string> {
+    await this.reapOrphan();
     const port = await sparePort();
+    this.startedAt = Date.now();
     const child = spawn(mlxBin(this.settings, "mlx_audio.server"), ["--host", "127.0.0.1", "--port", String(port), "--realtime-transcription-delay-ms", String(this.delayMs)], {
       env: { ...process.env, ...OFFLINE_ENV },
       stdio: ["ignore", "ignore", "pipe"],
     });
     this.child = child;
-    running.add(child);
+    if (this.pidFile && child.pid !== undefined) {
+      await mkdir(this.settings.stateDir!, { recursive: true });
+      writeFileSync(this.pidFile, JSON.stringify({ pid: child.pid, port, startedAt: this.startedAt }));
+    }
     let stderr = "";
     child.stderr?.on("data", (d: Buffer) => (stderr = (stderr + d.toString()).slice(-2000)));
     let exited = false;
     child.on("exit", () => {
       exited = true;
-      running.delete(child);
     });
     child.on("error", () => (exited = true));
     const base = `http://127.0.0.1:${port}`;
@@ -136,25 +225,38 @@ export class MlxServer {
     }
   }
 
-  /** SIGTERM, then SIGKILL after 3 s. Safe to call any number of times. */
+  /** Last resort for an exit handler: SIGKILL, then the same temp-file and pid-file cleanup, all synchronous. */
+  killNow(): void {
+    const child = this.child;
+    this.child = undefined;
+    this.starting = undefined;
+    if (child) {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    }
+    if (this.startedAt) removeServerTempFiles(this.tmpDir, this.startedAt);
+    if (this.pidFile) rmSync(this.pidFile, { force: true });
+  }
+
+  /** SIGTERM, up to 3 s for the server to go, then SIGKILL; then its temporary copies of the clips are deleted. Safe to call any number of times. */
   async stop(): Promise<void> {
     const child = this.child;
     this.child = undefined;
     this.starting = undefined;
-    if (!child || child.exitCode !== null || child.signalCode !== null) {
-      if (child) running.delete(child);
-      return;
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const gone = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
+      await gone;
+      clearTimeout(timer);
     }
-    const gone = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    child.kill("SIGTERM");
-    const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
-    await gone;
-    clearTimeout(timer);
-    running.delete(child);
+    if (this.startedAt) removeServerTempFiles(this.tmpDir, this.startedAt);
+    if (this.pidFile) rmSync(this.pidFile, { force: true });
   }
 
-  /** POST /v1/audio/transcriptions. The server cannot take vocabulary for Qwen3 this way. One retry on a 500: the server sometimes fails to open its temporary file. */
-  async transcribe(model: string, language: string, wavPath: string): Promise<string> {
+  /** POST /v1/audio/transcriptions. The server cannot take vocabulary for Qwen3 this way. One retry on a 500 (the server sometimes fails to open its temporary file); the caller is told, and that clip's time is left out of the speed figures. */
+  async transcribe(model: string, language: string, wavPath: string): Promise<{ text: string; retried: boolean }> {
     const base = await this.start();
     const bytes = await readFile(wavPath);
     for (let attempt = 0; ; attempt++) {
@@ -168,8 +270,8 @@ export class MlxServer {
         await sleep(200);
         continue;
       }
-      if (!response.ok) throw new Error(`mlx_audio.server answered ${response.status}: ${(await response.text()).slice(0, 200)}`);
-      return TranscriptionResponseSchema.parse(await response.json()).text.trim();
+      if (!response.ok) throw new Error(`mlx_audio.server answered ${response.status}`);
+      return { text: TranscriptionResponseSchema.parse(await response.json()).text.trim(), retried: attempt > 0 };
     }
   }
 
@@ -250,7 +352,7 @@ export class MlxServer {
       const done = completed as unknown as { text: string; at: number };
       return {
         text: (done.text || deltas.join("")).trim(),
-        firstDeltaSeconds: firstDeltaAt === undefined ? undefined : (firstDeltaAt - startedAt) / 1000,
+        firstDeltaSeconds: firstDeltaAt === undefined ? undefined : Math.max(0, (firstDeltaAt - startedAt) / 1000 - speechOnsetSeconds(pcm)),
         lagSeconds: Math.max(0, (done.at - lastChunkAt) / 1000),
         totalSeconds: (done.at - startedAt) / 1000,
       };
@@ -261,6 +363,18 @@ export class MlxServer {
       } catch {}
     }
   }
+}
+
+/** Seconds until the first 10 ms frame of 16 kHz 16-bit PCM whose RMS is above 1% of full scale; 0 when none is. */
+export function speechOnsetSeconds(pcm: Uint8Array): number {
+  const frame = 160;
+  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  for (let start = 0; start + frame * 2 <= pcm.byteLength; start += frame * 2) {
+    let sum = 0;
+    for (let i = 0; i < frame; i++) sum += view.getInt16(start + i * 2, true) ** 2;
+    if (Math.sqrt(sum / frame) > 328) return start / 2 / 16000;
+  }
+  return 0;
 }
 
 function sparePort(): Promise<number> {

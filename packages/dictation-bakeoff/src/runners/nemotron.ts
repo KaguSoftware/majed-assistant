@@ -10,8 +10,8 @@ export function nemotronRunner(settings: MlxSettings, server: MlxServer): Runner
     prepare: async () => void (await server.start()),
     async transcribe(clip, { lang }) {
       const started = performance.now();
-      const text = await server.transcribe(MLX_MODELS.nemotron, lang, clip.path);
-      return { text, seconds: (performance.now() - started) / 1000 };
+      const r = await server.transcribe(MLX_MODELS.nemotron, lang, clip.path);
+      return { text: r.text, seconds: (performance.now() - started) / 1000, ...(r.retried ? { retried: true } : {}) };
     },
   };
 }
@@ -24,7 +24,7 @@ export function nemotronRunner(settings: MlxSettings, server: MlxServer): Runner
 export function nemotronStreamRunner(settings: MlxSettings, server: MlxServer): Runner {
   return {
     id: "nemotron-stream",
-    label: "Nemotron 3.5 streaming, realtime WebSocket (320 ms, auto language)",
+    label: "Nemotron 3.5 streaming, realtime WebSocket (320 ms, language auto-detected)",
     speedComparable: false,
     available: async () => mlxAvailable(settings, MLX_MODELS.nemotron, "server"),
     prepare: async () => void (await server.start()),

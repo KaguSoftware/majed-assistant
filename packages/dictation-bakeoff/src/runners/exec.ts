@@ -21,7 +21,7 @@ export class ExecError extends Error {
 export function exec(file: string, args: readonly string[], timeoutMs = 120_000, env?: Record<string, string>): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
     execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) }, (error, stdout, stderr) => {
-      if (error) reject(new ExecError(`${file} failed: ${error.message}\n${stderr}`.trim(), (error as NodeJS.ErrnoException).code ?? null, stdout, stderr));
+      if (error) reject(new ExecError(`${file.split("/").pop()} failed (${(error as NodeJS.ErrnoException).code ?? "killed"}; ${stdout.length} chars on stdout, ${stderr.length} on stderr)`, (error as NodeJS.ErrnoException).code ?? null, stdout, stderr));
       else resolve({ stdout, stderr });
     });
   });

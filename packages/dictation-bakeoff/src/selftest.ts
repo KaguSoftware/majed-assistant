@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -6,8 +7,9 @@ import { promisify } from "node:util";
 import { FFMPEG, toWav16k } from "./ffmpeg.ts";
 import { runBakeoff, type ScriptedClip } from "./harness.ts";
 import { parseBakeoffArgs } from "./cli.ts";
-import { DEFAULT_VOCABULARY_FILE, repoRoot } from "./paths.ts";
+import { DEFAULT_VOCABULARY_FILE, repoRoot, resultsDir } from "./paths.ts";
 import { markdownReport } from "./report.ts";
+import { SELFTEST_HELP } from "./recorder-text.ts";
 import { allRunners, createRunnerSet } from "./runners/index.ts";
 import { installMlxCleanup } from "./runners/mlx-server.ts";
 import type { Sentence } from "./script.ts";
@@ -37,7 +39,19 @@ async function main(): Promise<void> {
   const root = repoRoot();
   const known = allRunners({ root }).map((r) => r.id);
   const args = parseBakeoffArgs(process.argv.slice(2), known);
+  if (args.help) {
+    console.log(SELFTEST_HELP);
+    return;
+  }
   const dir = await mkdtemp(join(tmpdir(), "bakeoff-selftest-"));
+  // A stopped selftest leaves no synthetic clips behind (they are removed on SIGINT and SIGTERM too).
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => {
+      rmSync(dir, { recursive: true, force: true });
+      process.exit(130);
+    });
+  }
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
   try {
     const clips: ScriptedClip[] = [];
     for (const sentence of SAMPLES) {
@@ -60,7 +74,7 @@ async function main(): Promise<void> {
       clips.push({ id: sentence.id, path: wav, durationSeconds: wavSeconds(await readFile(wav)), sentence });
     }
     installMlxCleanup();
-    const set = createRunnerSet({ root, ...(args.helper ? { helper: args.helper } : {}), ...(args.mlxVenv ? { mlxVenv: args.mlxVenv } : {}) });
+    const set = createRunnerSet({ root, stateDir: resultsDir(root), ...(args.helper ? { helper: args.helper } : {}), ...(args.mlxVenv ? { mlxVenv: args.mlxVenv } : {}) });
     const result = await runBakeoff({
       runners: set.runners,
       shutdown: set.shutdown,

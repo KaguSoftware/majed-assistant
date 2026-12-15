@@ -14,6 +14,8 @@ export interface RunnerSettings {
   helper?: string;
   /** The mlx-audio Python environment. Default ~/.local/share/habibi-speech/venv, or MLX_AUDIO_VENV. */
   mlxVenv?: string;
+  /** Where the mlx server's pid file goes (the results folder), so a later run can reap an orphan. */
+  stateDir?: string;
 }
 
 export interface RunnerSet {
@@ -29,7 +31,7 @@ export interface RunnerSet {
 export function createRunnerSet(s: RunnerSettings): RunnerSet {
   const whisper = { cli: s.whisperCli ?? process.env.WHISPER_CLI ?? "whisper-cli", model: s.whisperModel ?? defaultWhisperModel(s.root) };
   const apple = { helper: s.helper ?? process.env.DICTATION_HELPER ?? join(s.root, "packages", "voice", "helper", ".build", "release", "push-to-talk") };
-  const mlx: MlxSettings = { venv: s.mlxVenv ?? process.env.MLX_AUDIO_VENV ?? DEFAULT_MLX_VENV };
+  const mlx: MlxSettings = { venv: s.mlxVenv ?? process.env.MLX_AUDIO_VENV ?? DEFAULT_MLX_VENV, ...(s.stateDir ? { stateDir: s.stateDir } : {}) };
   const server = new MlxServer(mlx, 320);
   return {
     runners: [

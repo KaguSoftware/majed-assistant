@@ -28,6 +28,8 @@ export const TranscriptionSchema = z.object({
   lagSeconds: z.number().nonnegative().optional(),
   /** What the tool said about the vocabulary it was given (Apple's `vocabulary …: N terms` line): a count, never a term. */
   note: z.string().optional(),
+  /** The server answered 500 once and the request was repeated: this clip's time is left out of the speed figures. */
+  retried: z.boolean().optional(),
 });
 export type Transcription = z.infer<typeof TranscriptionSchema>;
 
