@@ -50,6 +50,8 @@ export interface Runner {
   vocabularyUsed?(vocabulary: readonly VocabularyTerm[]): string[];
   available(): Promise<Availability>;
   /** Starts whatever the runner needs (a shared server). Throwing marks the engine unavailable. Idempotent. */
-  prepare?(): Promise<void>;
+  prepare?(context: { vocabulary: readonly VocabularyTerm[] }): Promise<void>;
+  /** How `vocabularyUsed` was found: "measured" with the tool itself, or an "estimate". Default "exact" (the engine takes the whole list). */
+  vocabularyBasis?(): "exact" | "measured" | "estimate";
   transcribe(clip: Clip, options: TranscribeOptions): Promise<Transcription>;
 }

@@ -66,7 +66,9 @@ export const NOISE_INSTRUCTION = "Say this one with the TV (or other background 
 export const references = (s: Sentence): string[] => [s.text, ...(s.accept ?? [])];
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-/** Hash of what a take was read from: the sentence text and every accepted spelling. A changed sentence needs a new take. */
-export const sentenceHash = (s: Sentence): string => sha256(JSON.stringify([s.text, s.accept ?? []]));
+/** Hash of the sentence text a take was read from. A changed text needs a new take; an added accepted spelling does not. */
+export const sentenceHash = (s: Sentence): string => sha256(s.text);
+/** Hash of the accepted spellings, recorded for information only. */
+export const acceptHash = (s: Sentence): string => sha256(JSON.stringify(s.accept ?? []));
 /** Hash of the whole script as it is now. */
 export const scriptHash = (script: Script): string => sha256(JSON.stringify(script));

@@ -695,7 +695,7 @@
    "text": "The cargo ship arrives in Istanbul tomorrow morning.",
    "terms": [],
    "targets": [
-    "KAGU"
+    "Kagu"
    ]
   },
   {
@@ -732,7 +732,7 @@
    "id": "c05",
    "lang": "en",
    "category": "confusable",
-   "text": "Please write a sequel light version of the story.",
+   "text": "Is the sequel light enough to read on the plane?",
    "terms": [],
    "targets": [
     "SQLite"

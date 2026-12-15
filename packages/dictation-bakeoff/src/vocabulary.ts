@@ -24,15 +24,27 @@ export type Vocabulary = z.infer<typeof VocabularySchema>;
 /** How the sources take turns, so any prefix of the list is a fair mix: glossary, repo, glossary, person, repo, ... */
 export const INTERLEAVE: readonly VocabularyTerm["source"][] = ["terms", "repo", "terms", "person", "repo", "terms", "branch", "repo", "terms", "pr"];
 
+/**
+ * His own glossary comes first, in this order, as in the live system where `prompts/terms.json` (priority 100) ranks
+ * before everything else. These are his everyday words by his own description of his work, not picked from the script.
+ */
+export const HIS_OWN_GLOSSARY = ["Kagu OS", "Kagu", "PR", "PRs", "GitHub", "pull request", "Claude Code", "Supabase", "WhatsApp", "launchd", "worktree", "Ollama"] as const;
+
 const rankKey = (term: string) => createHash("sha256").update(term).digest("hex");
 
 /**
- * The one order every engine uses, most important first. Within a source the terms carry no importance of their own
+ * The one order every engine uses, most important first: his own glossary (above), then the other sources. Within a source the terms carry no importance of their own
  * (the source gives them all the same priority), so they are ranked by a hash of the term: neither alphabetical nor
  * influenced by what the script says. The sources then take turns in the INTERLEAVE pattern, skipping a source that has
  * run out. "manual" terms, if any, go last. Each engine takes as many as its own limit allows from the front.
  */
 export function orderVocabulary(terms: readonly VocabularyTerm[]): VocabularyTerm[] {
+  const own = HIS_OWN_GLOSSARY.map((name) => terms.find((t) => t.term === name)).filter((t): t is VocabularyTerm => t !== undefined);
+  const ownNames = new Set(own.map((t) => t.term));
+  return [...own, ...interleave(terms.filter((t) => !ownNames.has(t.term)))];
+}
+
+function interleave(terms: readonly VocabularyTerm[]): VocabularyTerm[] {
   const queues = new Map<string, VocabularyTerm[]>();
   for (const t of [...terms].sort((a, b) => (rankKey(a.term) < rankKey(b.term) ? -1 : 1))) queues.set(t.source, [...(queues.get(t.source) ?? []), t]);
   const out: VocabularyTerm[] = [];

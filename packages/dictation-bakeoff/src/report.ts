@@ -171,13 +171,13 @@ export function markdownReport(out: BakeoffOutput, meta: ReportMeta): string {
   if (meta.load) lines.push(``, `Machine at the start: ${meta.load}`);
   const withVocab = out.engines.filter((e) => e.vocabulary);
   if (withVocab.length) {
-    lines.push(``, `## Vocabulary handed to the "+" engines`, ``, `| Engine | Terms given | Terms it uses | Script answer terms among given | ...among used | Loaded by the tool (its own count) |`, `|---|---|---|---|---|---|`);
+    lines.push(``, `## Vocabulary handed to the "+" engines`, ``, `| Engine | Terms given | Terms it uses | Script answer terms among given | ...among used | How "uses" was found | Loaded by the tool (its own count) |`, `|---|---|---|---|---|---|---|`);
     for (const e of withVocab) {
       const note = out.rows.find((r) => r.engine === e.id && r.note)?.note;
       const loaded = note ? (/(\d+) terms$/.exec(note)?.[1] ?? "n/a") : "not reported";
-      lines.push(`| ${e.id} | ${e.vocabulary!.given} | ${e.vocabulary!.used} | ${e.vocabulary!.answersGiven} | ${e.vocabulary!.answersUsed} | ${loaded} |`);
+      lines.push(`| ${e.id} | ${e.vocabulary!.given} | ${e.vocabulary!.used} | ${e.vocabulary!.answersGiven} | ${e.vocabulary!.answersUsed} | ${e.vocabulary!.basis} | ${loaded} |`);
     }
-    lines.push(``, `Whisper's "terms it uses" is an estimate (whisper.cpp keeps the tail of its 224-token prompt window; the token count is a conservative guess, not a tokenizer).`);
+    lines.push(``, `"measured" = found by running whisper-cli itself (it keeps the tail of its 224-token prompt window and says when a prompt is too long); "estimate" = a conservative guess used only when that line could not be read; "exact" = the engine takes the whole list.`);
   }
   for (const [lang, title] of [["en", "English"], ["ar", "Arabic"], ["tr", "Turkish"]] as const) {
     const rows = out.rows.filter((r) => r.lang === lang);

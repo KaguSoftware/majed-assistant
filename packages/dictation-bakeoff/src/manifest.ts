@@ -16,6 +16,8 @@ export const ClipEntrySchema = z.object({
   text: z.string().optional(),
   sentenceHash: z.string().optional(),
   scriptHash: z.string().optional(),
+  /** For information: the accepted spellings at recording time. Changing them does not invalidate the take. */
+  acceptHash: z.string().optional(),
 }).superRefine((entry, ctx) => {
   if (entry.status === "kept" && !(entry.file && entry.text !== undefined && entry.sentenceHash && entry.scriptHash)) {
     ctx.addIssue({ code: "custom", message: `${entry.id}: a kept clip needs its file, text, sentenceHash and scriptHash` });

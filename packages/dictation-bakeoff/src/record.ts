@@ -11,7 +11,7 @@ import { acquireRecorderLock, type RecorderLock } from "./lock.ts";
 import { changedSinceRecording, deviceChanged, loadManifest, nextPending, progress, saveManifest, withEntry } from "./manifest.ts";
 import { CHECKLIST, MINUTES_PER_SENTENCE, NOISE_SETUP, RECORD_HELP } from "./recorder-text.ts";
 import { clipsDir } from "./paths.ts";
-import { loadScript, scriptHash, sentenceHash } from "./script.ts";
+import { acceptHash, loadScript, scriptHash, sentenceHash } from "./script.ts";
 import { wavSeconds } from "./wav.ts";
 
 /** Cut from the end of every take: the Enter keypress and the hand moving. */
@@ -148,7 +148,7 @@ async function main(): Promise<void> {
         }
         if (choice === "k") {
           await rename(part, join(dir, finalFile));
-          manifest = withEntry(manifest, { id: sentence.id, status: "kept", file: finalFile, durationSeconds: seconds, trimmedTailSeconds: trimmed, recordedAt: new Date().toISOString(), text: sentence.text, sentenceHash: sentenceHash(sentence), scriptHash: scriptHash(script) });
+          manifest = withEntry(manifest, { id: sentence.id, status: "kept", file: finalFile, durationSeconds: seconds, trimmedTailSeconds: trimmed, recordedAt: new Date().toISOString(), text: sentence.text, sentenceHash: sentenceHash(sentence), scriptHash: scriptHash(script), acceptHash: acceptHash(sentence) });
           await saveManifest(dir, manifest);
           decided = true;
           break;
