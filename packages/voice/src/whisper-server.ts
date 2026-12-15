@@ -115,6 +115,7 @@ export function createWhisperServer(command: string, model: string, deps: Whispe
       form.set("response_format", "verbose_json");
       form.set("language", language);
       form.set("temperature", "0.0");
+      // Accepted limit: a 30 s clip is cut into windows and later ones lose the glossary.
       // A plain form field: never part of a command line or URL. Absent when there is no prompt, so the request is unchanged.
       const clean = sanitizePrompt(prompt);
       if (clean) form.set("prompt", clean);

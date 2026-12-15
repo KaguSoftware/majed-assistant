@@ -64,6 +64,7 @@ export function createTranscriber(config: VoiceConfig, run: Run, engine?: Whispe
       // The prompt is English glossary terms (nothing checks the script). It is sent only when the clip is asked for in English:
       // with Arabic or Turkish, or auto-detect (a clip with no language hint), it could pull Whisper toward English.
       // Whatever the caller passes is cleaned and capped here, so a raw string cannot break the argv or the form.
+      // Accepted limits: a 30 s clip is cut into windows and later ones lose the glossary, and the prompt shows in `ps` while whisper-cli runs.
       const usable = hint === "en" ? sanitizePrompt(prompt) : undefined;
       const heard = await timer.time("whisper", () => runWhisper(config, run, engine, wav, join(dir, "out"), hint, usable));
       const language = LanguageSchema.safeParse(heard.language);

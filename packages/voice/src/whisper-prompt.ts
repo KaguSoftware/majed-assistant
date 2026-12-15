@@ -1,29 +1,29 @@
 /** Whisper's context holds 224 tokens, and one slot goes to <|startofprev|>, so a prompt can use at most 223. */
 export const WHISPER_PROMPT_TOKENS = 223;
-/** Estimated-token budget we aim for. The estimate is an upper bound, so this leaves real margin. */
-export const DEFAULT_PROMPT_BUDGET = 150;
+/** Estimated-token budget we aim for. */
+export const DEFAULT_PROMPT_BUDGET = 120;
 /** No caller can raise the budget past this, however it asks. */
-export const MAX_PROMPT_BUDGET = 200;
+export const MAX_PROMPT_BUDGET = 150;
 export const MAX_TERM_CHARS = 60;
 
 export interface WhisperPromptOptions {
-  /** Estimated tokens the prompt may use. Default 150. Anything not a finite positive number falls back to the default; never more than 200. */
+  /** Estimated tokens the prompt may use. Default 120. Anything not a finite positive number falls back to the default; never more than 150. */
   budget?: number;
 }
 
 /**
- * An upper bound on Whisper's token count, with no tokenizer. Measured against Whisper's tokenizer, English
- * identifiers ran at about 0.4 tokens per character, so an ASCII letter or space is costed at 0.5 (a 25 percent
- * margin), and an ASCII digit or punctuation mark at 1, since those split into single tokens. Any other
- * character is costed at its UTF-8 byte count, because the tokenizer is byte-level and Arabic, Turkish letters,
- * emoji and CJK measured at 1.5 to 3 tokens per code point, which never exceeds the byte count. The ", " between
- * terms and the prefix are not included: the caller adds them.
+ * An estimate of Whisper's token count with no tokenizer, not a bound. Lowercase ASCII letters and spaces cost 0.5,
+ * every other ASCII character (uppercase, digits, punctuation) costs 1, and any other code point costs its UTF-8
+ * byte count (the tokenizer is byte-level; Arabic, Turkish letters, emoji and CJK measured at 1.5 to 3 tokens per
+ * code point). Measured against Whisper's tokenizer the worst case is about 1.45x the estimate, for lowercase
+ * gibberish, and the 150 cap keeps that under the 223-token window. The ", " between terms and the prefix are
+ * not included here: `whisperPrompt` adds them. The builder and `sanitizePrompt` both use this one estimator.
  */
 export function estimateTokens(text: string): number {
   let halves = 0;
   for (const char of text) {
     const code = char.codePointAt(0) as number;
-    if (code < 0x80) halves += /[A-Za-z ]/.test(char) ? 1 : 2;
+    if (code < 0x80) halves += /[a-z ]/.test(char) ? 1 : 2;
     else halves += 2 * (code < 0x800 ? 2 : code < 0x10000 ? 3 : 4);
   }
   return Math.ceil(halves / 2);
@@ -79,31 +79,60 @@ export function whisperPrompt(terms: readonly string[], opts: WhisperPromptOptio
 }
 
 /**
- * For a prompt that did not come from `whisperPrompt`: the same cleaning, and the same cap. When it is too long the
- * START is cut, since Whisper keeps the end. Prompts from `whisperPrompt` pass through unchanged. Undefined if nothing is left.
+ * For a prompt that did not come from `whisperPrompt`: the same cleaning, and the same cap with the same estimator,
+ * so anything `whisperPrompt` produced passes through unchanged. A too-long prompt is cut at a ", " boundary,
+ * never inside a term, keeping the END (Whisper keeps the end). Only a single term longer than the cap is cut
+ * inside itself. Undefined if nothing is left.
  */
 export function sanitizePrompt(prompt: string | undefined): string | undefined {
   if (prompt === undefined) return undefined;
-  const chars = Array.from(stripUnwanted(prompt.slice(-4000)));
-  let used = 0;
-  let start = chars.length;
-  while (start > 0) {
-    const cost = estimateTokens(chars[start - 1] as string);
-    if (used + cost > MAX_PROMPT_BUDGET) break;
-    used += cost;
-    start -= 1;
+  const cleaned = stripUnwanted(prompt.slice(-4000));
+  if (estimateTokens(cleaned) <= MAX_PROMPT_BUDGET) return cleaned || undefined;
+  const pieces = cleaned.split(", ");
+  let kept = pieces.at(-1) as string;
+  if (estimateTokens(kept) > MAX_PROMPT_BUDGET) {
+    const chars = Array.from(kept);
+    let start = chars.length;
+    let used = 0;
+    while (start > 0) {
+      const cost = estimateTokens(chars[start - 1] as string);
+      if (used + cost > MAX_PROMPT_BUDGET) break;
+      used += cost;
+      start -= 1;
+    }
+    return chars.slice(start).join("").trim() || undefined;
   }
-  return chars.slice(start).join("").trim() || undefined;
+  for (let i = pieces.length - 2; i >= 0; i--) {
+    const next = `${pieces[i]}, ${kept}`;
+    if (estimateTokens(next) > MAX_PROMPT_BUDGET) break;
+    kept = next;
+  }
+  return kept;
 }
 
-/** True when a transcript is Whisper repeating the prompt back (common on silence) rather than something said. */
+const normalise = (s: string) => s.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/**
+ * True when a transcript is Whisper repeating the prompt back (common on silence) rather than something said.
+ * An echo is only (1) a transcript that starts with the word "glossary" and whose rest is made only of glossary
+ * terms, or (2) two or more pieces that are all glossary terms and form a contiguous run of the prompt's term
+ * list in the prompt's own order. A single term said alone, or terms in another order, is real speech.
+ * Empty or punctuation-only text counts as no speech.
+ */
 export function isPromptEcho(transcript: string, prompt: string): boolean {
-  const norm = (s: string) => s.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  const heard = norm(transcript);
+  const heard = normalise(transcript);
   if (!heard) return true;
-  if (heard.startsWith("glossary")) return true;
-  if (norm(prompt) === heard) return true;
-  const terms = new Set(prompt.replace(/^Glossary:\s*/i, "").replace(/\.\s*$/, "").split(",").map(norm).filter(Boolean));
-  const pieces = transcript.split(/[,;.]+/).map(norm).filter(Boolean);
-  return pieces.length > 0 && pieces.every((piece) => terms.has(piece));
+  const terms = prompt.replace(/^Glossary:\s*/i, "").replace(/\.\s*$/, "").split(",").map(normalise).filter(Boolean);
+  const known = new Set(terms);
+  const piecesOf = (text: string) => text.split(/[,;.:]+/).map(normalise).filter(Boolean);
+  if (/^\s*glossary\b/i.test(transcript)) {
+    const rest = transcript.replace(/^\s*glossary\b/i, "");
+    if (/^[\s:,;.\-]*$/.test(rest) || piecesOf(rest).every((piece) => known.has(piece))) return true;
+  }
+  const pieces = piecesOf(transcript);
+  if (pieces.length < 2 || !pieces.every((piece) => known.has(piece))) return false;
+  for (let i = 0; i + pieces.length <= terms.length; i++) {
+    if (pieces.every((piece, j) => terms[i + j] === piece)) return true;
+  }
+  return false;
 }

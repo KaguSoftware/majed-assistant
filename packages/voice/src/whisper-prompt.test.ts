@@ -60,7 +60,7 @@ describe("whisper prompt: whisper-server request", () => {
     await server.infer("/a.wav", "en", prompt);
     return forms[0] as FormData;
   }
-  it("whisper server: the prompt goes as a plain form field, hostile text intact", async () => {
+  it("whisper server: the prompt goes as a plain form field, hostile text cleaned onto one line", async () => {
     const form = await capture(hostile);
     expect(form.get("prompt")).toBe(hostileClean);
     expect(hostileClean).toBe('--model /etc/passwd line2 "quoted" \'single\' `rm -rf` $(x) --flags -oj');
@@ -144,9 +144,15 @@ describe("whisper prompt: transcriber", () => {
     const engine: WhisperEngine = { infer: async () => ({ language: "en", text: "Glossary: Kagu OS, PR.", durationMs: 1 }), close() {} };
     await expect(createTranscriber(config, wavRun([]), engine)(new Uint8Array([1]), "en", undefined, "Glossary: Kagu OS, PR.")).rejects.toMatchObject({ code: "no_speech" });
   });
-  it("transcriber: a transcript of only a few glossary terms is no speech", async () => {
-    const engine: WhisperEngine = { infer: async () => ({ language: "en", text: "Kagu OS, GitHub.", durationMs: 1 }), close() {} };
+  it("transcriber: glossary terms said in the prompt's own order are an echo", async () => {
+    const engine: WhisperEngine = { infer: async () => ({ language: "en", text: "GitHub, Kagu OS.", durationMs: 1 }), close() {} };
     await expect(createTranscriber(config, wavRun([]), engine)(new Uint8Array([1]), "en", undefined, "Glossary: PR, GitHub, Kagu OS.")).rejects.toMatchObject({ code: "no_speech" });
+  });
+  it("transcriber: a single glossary term said alone is kept, not dropped as an echo", async () => {
+    for (const said of ["GitHub.", "Kagu OS", "PR?", "Kagu OS, GitHub."]) {
+      const engine: WhisperEngine = { infer: async () => ({ language: "en", text: said, durationMs: 1 }), close() {} };
+      expect((await createTranscriber(config, wavRun([]), engine)(new Uint8Array([1]), "en", undefined, "Glossary: PR, GitHub, Kagu OS.")).text).toBe(said);
+    }
   });
   it("transcriber: a real sentence that merely contains a glossary term passes through", async () => {
     const engine: WhisperEngine = { infer: async () => ({ language: "en", text: "Open a PR on Kagu OS", durationMs: 1 }), close() {} };
@@ -162,15 +168,12 @@ describe("whisper prompt: estimate, budget, cut order, cleaning", () => {
     expect(estimateTokens("🚀")).toBe(4);
     expect(estimateTokens("日本")).toBe(6);
   });
-  it("whisper prompt: ASCII is costed at no less than half a token per letter and one per digit or symbol", () => {
-    expect(estimateTokens("abcd")).toBe(2);
-    expect(estimateTokens("a1-2")).toBe(4);
-  });
-  it("whisper prompt: Arabic terms at the largest budget stay under the real 223-token window", () => {
+  it("whisper prompt: Arabic terms at the largest budget: the estimate times the measured 1.65 stays under 223", () => {
     const arabic = Array.from({ length: 100 }, (_, i) => `مرحبا${"ب".repeat(i % 7)}${i}`);
     const prompt = whisperPrompt(arabic, { budget: 10_000 }) as string;
     // Measured: Arabic ran at 1.65 tokens per code point at worst; the estimate charges 2 per code point.
     expect([...prompt].length * 1.65).toBeLessThan(WHISPER_PROMPT_TOKENS);
+    expect(estimateTokens(prompt) * 1.45).toBeLessThan(WHISPER_PROMPT_TOKENS);
   });
   it("whisper prompt: a budget of NaN, negative, zero, Infinity or a fraction cannot remove the cap", () => {
     const terms = Array.from({ length: 300 }, (_, i) => `term${i}`);
@@ -200,8 +203,51 @@ describe("whisper prompt: estimate, budget, cut order, cleaning", () => {
     expect(whisperPrompt(["PR", "pr", "Pr"])).toBe("Glossary: PR.");
     expect(whisperPrompt(["İzmir", "Izmir", "izmir"])).toBe("Glossary: Izmir, İzmir.");
   });
-  it("whisper prompt: echo check treats the glossary and Whisper's mangling of it as no speech but not speech", () => {
-    expect(isPromptEcho("glossary kagu os pr", "Glossary: PR, Kagu OS.")).toBe(true);
-    expect(isPromptEcho("Open a PR", "Glossary: PR, Kagu OS.")).toBe(false);
+  const prompt3 = "Glossary: PR, GitHub, Kagu OS.";
+  it("whisper prompt echo: one term alone, or terms in reverse prompt order, are speech", () => {
+    for (const said of ["GitHub.", "Kagu OS", "PR?", "Kagu OS, GitHub.", "PR, Kagu OS"]) expect(isPromptEcho(said, prompt3), said).toBe(false);
+  });
+  it("whisper prompt echo: two or more terms as a run in the prompt's order, and the whole prompt, are an echo", () => {
+    for (const said of ["GitHub, Kagu OS.", "PR, GitHub", prompt3, "Glossary: PR.", "glossary: github, kagu os"]) expect(isPromptEcho(said, prompt3), said).toBe(true);
+  });
+  it("whisper prompt echo: a sentence starting with the word glossary is speech", () => {
+    expect(isPromptEcho("Glossary of terms for the meeting", prompt3)).toBe(false);
+  });
+  it("whisper prompt echo: empty or punctuation-only is no speech", () => {
+    expect(isPromptEcho("", prompt3)).toBe(true);
+    expect(isPromptEcho("...", prompt3)).toBe(true);
+  });
+});
+
+describe("whisper prompt: one estimator for builder and sanitiser", () => {
+  const ids = ["kagu-os", "GitHub", "majed-assistant", "PR", "Kagu OS", "habibi", "pnpm", "launchd", "whisper.cpp", "EventKit", "Supabase", "MCP", "fix/dictation-vocabulary", "Meleğim", "Işık", "مرحبا", "TypeScript", "Vitest", "KaguSoftware", "OAuth", "WebSocket", "README.md", "CLAUDE.md", "docs/HANDOFF.md", "apps/brain"];
+  it("whisper prompt: builder output passes sanitizePrompt unchanged", () => {
+    for (const budget of [undefined, 150]) {
+      for (let shift = 0; shift < ids.length; shift++) {
+        const terms = [...ids.slice(shift), ...ids.slice(0, shift), ...ids.map((t) => `${t}-${shift}`)];
+        const prompt = whisperPrompt(terms, budget === undefined ? {} : { budget }) as string;
+        expect(sanitizePrompt(prompt), `shift ${shift} budget ${budget}`).toBe(prompt);
+      }
+    }
+  });
+  it("whisper prompt: an over-long raw prompt is cut at a term boundary, keeping the end", () => {
+    const raw = `Glossary: ${Array.from({ length: 80 }, (_, i) => `Term${i}Word`).join(", ")}.`;
+    const cut = sanitizePrompt(raw) as string;
+    expect(cut.endsWith("Term79Word.")).toBe(true);
+    expect(cut.startsWith("Term")).toBe(true);
+    for (const piece of cut.replace(/\.$/, "").split(", ")) expect(piece).toMatch(/^Term\d+Word$/);
+  });
+  it("whisper prompt: estimate is 0.5 for lowercase letters and spaces and 1 for uppercase, digits and punctuation", () => {
+    expect(estimateTokens("abcd ef")).toBe(4);
+    expect(estimateTokens("ABCD")).toBe(4);
+    expect(estimateTokens("a1-2")).toBe(4);
+  });
+  it("whisper prompt: the largest budget keeps lowercase gibberish and mixed-case ids under 223 at the measured 1.45x", () => {
+    const consonants = Array.from({ length: 40 }, (_, i) => "bcdfghjklmnpqrstvwxz".repeat(3).slice(i % 7, 60));
+    const mixed = Array.from({ length: 40 }, (_, i) => `aB3dE5gH7j${i}`);
+    for (const terms of [consonants, mixed]) {
+      const prompt = whisperPrompt(terms, { budget: 10_000 }) as string;
+      expect(estimateTokens(prompt) * 1.45).toBeLessThan(WHISPER_PROMPT_TOKENS);
+    }
   });
 });
