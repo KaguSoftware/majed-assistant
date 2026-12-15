@@ -5,7 +5,7 @@ import { parseDictateTest } from "../src/runners/apple.ts";
 import type { Runner } from "../src/runners/types.ts";
 import { parseWhisperSeconds, whisperRunner } from "../src/runners/whisper.ts";
 import { parseScript } from "../src/script.ts";
-import { vocabularyPrompt, type VocabularyTerm } from "../src/vocabulary.ts";
+import { whisperGlossaryPrompt, type VocabularyTerm } from "../src/vocabulary.ts";
 
 const script = parseScript({
   version: 1,
@@ -37,7 +37,7 @@ describe("bake-off harness", () => {
   it("harness: warms each engine up on the first clip without counting it", async () => {
     const r = fake("a", { s01: "open PRs", j01: "check GitHub", t01: "taslağı onayla" });
     const out = await runBakeoff({ runners: [r], clips, vocabulary: vocab });
-    expect(r.calls).toEqual(["s01", "s01", "j01", "t01"]);
+    expect(r.calls).toEqual(["s01", "s01", "j01", "t01", "t01"]); // one uncounted warm-up per language
     expect(out.rows).toHaveLength(3);
   });
   it("harness: an unavailable engine is listed with its reason and produces no rows", async () => {
@@ -54,11 +54,11 @@ describe("bake-off harness", () => {
     expect(out.rows.map((x) => x.clipId)).toEqual(["s01", "j01"]);
     expect(out.engines[0]?.skippedLanguage).toBe(1);
   });
-  it("harness: an engine that fails its warm-up clip is reported unavailable instead of failing every clip", async () => {
+  it("harness: an engine that fails a language's warm-up clip is unavailable for that language instead of failing every clip", async () => {
     const r = fake("broken", {}, { transcribe: async () => { throw new Error("no permission"); } });
     const out = await runBakeoff({ runners: [r], clips, vocabulary: vocab });
     expect(out.rows).toEqual([]);
-    expect(out.engines[0]?.availability).toMatchObject({ ok: false, reason: expect.stringContaining("no permission") });
+    expect(out.engines[0]?.unavailableLanguages).toEqual({ en: "warm-up failed: no permission", tr: "warm-up failed: no permission" });
   });
   it("harness: an error on one clip is an error row, left out of the scores", async () => {
     let n = 0;
@@ -67,7 +67,7 @@ describe("bake-off harness", () => {
     expect(out.rows.find((x) => x.clipId === "j01")?.error).toBe("boom");
     expect(aggregateAll(out.rows).find((a) => a.group === "all")).toMatchObject({ clips: 2, errored: 1 });
   });
-  it("harness: only plain-vocabulary variants are given the vocabulary when they ask for it", async () => {
+  it("harness: only variants that ask for the vocabulary are given it, and all get the same shared list", async () => {
     const seen: unknown[] = [];
     const plain = fake("plain", {}, { transcribe: async (_c, o) => { seen.push(["plain", o.vocabulary]); return { text: "x", seconds: 0 }; } });
     const plus = fake("plus", {}, { usesVocabulary: true, transcribe: async (_c, o) => { seen.push(["plus", o.vocabulary]); return { text: "x", seconds: 0 }; } });
@@ -119,35 +119,22 @@ describe("runner parsing", () => {
     const calls: string[][] = [];
     const exec = async (_f: string, args: readonly string[]) => { calls.push([...args]); return { stdout: " Open the PR.\n", stderr: "" }; };
     const settings = { cli: "whisper-cli", model: "/m.bin", exec, exists: () => true };
-    await whisperRunner(settings, false).transcribe(clips[0]!, { lang: "en", vocabulary: vocab });
-    const withPrompt = await whisperRunner(settings, true).transcribe(clips[0]!, { lang: "en", vocabulary: vocab });
+    await whisperRunner(settings, "turbo").transcribe(clips[0]!, { lang: "en", vocabulary: vocab });
+    const withPrompt = await whisperRunner(settings, "turbo+prompt").transcribe(clips[0]!, { lang: "en", vocabulary: vocab });
     expect(calls[0]).not.toContain("--prompt");
     expect(calls[1]).toContain("--prompt");
     expect(calls[1]![calls[1]!.indexOf("--prompt") + 1]).toContain("GitHub");
     expect(withPrompt.text).toBe("Open the PR.");
   });
   it("whisper runner: reports unavailable when the model file is missing", async () => {
-    const r = whisperRunner({ cli: "whisper-cli", model: "/none.bin", exists: () => false }, false);
+    const r = whisperRunner({ cli: "whisper-cli", model: "/none.bin", exists: () => false }, "turbo");
     expect(await r.available()).toMatchObject({ ok: false });
   });
-  it("vocabulary prompt: highest priority first and stays under the budget", () => {
-    const many = Array.from({ length: 200 }, (_, i) => ({ term: `term${i}`, spoken: [], heardAs: [], source: "manual" as const, priority: 100 - i / 10 }));
-    const p = vocabularyPrompt(many, 100);
-    expect(p.length).toBeLessThanOrEqual(100);
-    expect(p.startsWith("Vocabulary: term0, term1")).toBe(true);
-  });
-  it("apple: reads the new engine's whole-recording text from --dictate-test output", () => {
-    const out = [
-      'clip 1.9s, mode strict, minimum 0.50',
-      '0.30s live chose: "open the PR"',
-      'new engine live (0.31s after letting go): "open the P R"',
-      'new engine recording: "Open the PR." — sent (confidence 0.9)',
-    ].join("\n");
-    expect(parseDictateTest(out)).toEqual({ text: "Open the PR.", seconds: 0.31 });
-  });
-  it("apple: falls back to the live line, and 'nothing' is an empty transcript", () => {
-    expect(parseDictateTest('new engine live (0.40s after letting go): "push it"')).toEqual({ text: "push it", seconds: 0.4 });
-    expect(parseDictateTest("new engine recording: nothing")).toEqual({ text: "", seconds: 0 });
-    expect(parseDictateTest("no on-device recogniser")).toBeUndefined();
+  it("glossary prompt: Glossary format, highest priority last, within 120 estimated tokens", () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({ term: `term${i}`, spoken: [], heardAs: [], source: "terms" as const, priority: 100 }));
+    const p = whisperGlossaryPrompt(many);
+    expect(p.startsWith("Glossary: ")).toBe(true);
+    expect(Math.ceil(p.length / 3)).toBeLessThanOrEqual(120);
+    expect(p.endsWith("term1, term0.")).toBe(true);
   });
 });

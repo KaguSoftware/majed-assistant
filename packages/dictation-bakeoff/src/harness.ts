@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { Manifest } from "./manifest.ts";
 import type { Clip, Runner } from "./runners/types.ts";
-import { TranscriptionSchema } from "./runners/types.ts";
-import { errorCount, termScore, wordErrors } from "./scoring.ts";
-import { CategorySchema, LangSchema, type Category, type Script, type Sentence } from "./script.ts";
-import type { VocabularyTerm } from "./vocabulary.ts";
+import { TranscriptionSchema, UnavailableError } from "./runners/types.ts";
+import { bestMatch, errorCount, sentenceExact, termScore } from "./scoring.ts";
+import { CategorySchema, LangSchema, references, type Category, type Lang, type Script, type Sentence } from "./script.ts";
+import { sharedVocabulary, type VocabularyTerm } from "./vocabulary.ts";
 
 export interface ScriptedClip extends Clip {
   sentence: Sentence;
@@ -21,14 +21,21 @@ export const RowSchema = z.object({
   hypothesis: z.string(),
   seconds: z.number().nonnegative(),
   audioSeconds: z.number().nonnegative(),
+  /** False when `seconds` is not a processing time (Apple's real-time replay). */
+  speedComparable: z.boolean(),
   refWords: z.number().int().nonnegative(),
   errors: z.number().int().nonnegative(),
   wer: z.number().nonnegative(),
+  /** Arabic spelling-sensitive word errors (same as `errors` for other languages). */
+  errorsStrict: z.number().int().nonnegative(),
+  refWordsStrict: z.number().int().nonnegative(),
   termTotal: z.number().int().nonnegative(),
   termExact: z.number().int().nonnegative(),
   termCaseInsensitive: z.number().int().nonnegative(),
+  /** The whole sentence is right after normalisation (against the text or any accepted variant). */
+  sentenceExact: z.boolean(),
   empty: z.boolean(),
-  /** Set when the engine threw: the clip is excluded from scores and counted as an error. */
+  /** Set when the engine threw: the clip is excluded from scores, counted as an error, and as 100% in the failure-inclusive WER. */
   error: z.string().optional(),
 });
 export type Row = z.infer<typeof RowSchema>;
@@ -50,31 +57,59 @@ export interface Filters {
   limit?: number | undefined;
 }
 
+/** `--category` keeps one category. `--limit n` takes n clips spread round-robin across the categories, in script order. */
 export function filterClips(clips: readonly ScriptedClip[], f: Filters): ScriptedClip[] {
   const picked = f.category ? clips.filter((c) => c.sentence.category === f.category) : [...clips];
-  return f.limit !== undefined ? picked.slice(0, f.limit) : picked;
+  if (f.limit === undefined) return picked;
+  const groups = new Map<Category, ScriptedClip[]>();
+  for (const c of picked) groups.set(c.sentence.category, [...(groups.get(c.sentence.category) ?? []), c]);
+  const taken = new Set<string>();
+  for (let round = 0; taken.size < f.limit && round < picked.length; round++) {
+    for (const g of groups.values()) {
+      const c = g[round];
+      if (c && taken.size < f.limit) taken.add(c.id);
+    }
+  }
+  return picked.filter((c) => taken.has(c.id));
 }
 
-export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string, seconds: number): Row {
-  const e = wordErrors(clip.sentence.text, hypothesis, clip.sentence.lang);
+export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string, seconds: number, speedComparable = true): Row {
+  const lang = clip.sentence.lang;
+  const refs = references(clip.sentence);
+  const e = bestMatch(refs, hypothesis, lang);
+  const strict = bestMatch(refs, hypothesis, lang, true);
   const t = termScore(clip.sentence.terms, hypothesis);
   return {
     engine,
     clipId: clip.id,
     category: clip.sentence.category,
-    lang: clip.sentence.lang,
+    lang,
     reference: clip.sentence.text,
     hypothesis,
     seconds,
     audioSeconds: clip.durationSeconds,
+    speedComparable,
     refWords: e.refWords,
     errors: errorCount(e),
     wer: e.refWords === 0 ? 0 : errorCount(e) / e.refWords,
+    errorsStrict: errorCount(strict),
+    refWordsStrict: strict.refWords,
     termTotal: t.total,
     termExact: t.exact,
     termCaseInsensitive: t.caseInsensitive,
+    sentenceExact: sentenceExact(refs, hypothesis, lang),
     empty: hypothesis.trim() === "",
   };
+}
+
+export interface VocabularyUse {
+  /** Terms handed to the engine: the shared list. */
+  given: number;
+  /** Terms the engine really uses after its own limit. */
+  used: number;
+  /** How many of the script's answer terms were among those given / used. */
+  answersGiven: number;
+  answersUsed: number;
 }
 
 export interface EngineStatus {
@@ -83,6 +118,10 @@ export interface EngineStatus {
   availability: { ok: true } | { ok: false; reason: string };
   /** Clips skipped because the engine does not do their language. */
   skippedLanguage: number;
+  /** Languages the engine could not run (for example a missing language model), with the reason. Not a score. */
+  unavailableLanguages: Partial<Record<Lang, string>>;
+  speedComparable: boolean;
+  vocabulary?: VocabularyUse;
 }
 
 export interface BakeoffOutput {
@@ -93,55 +132,71 @@ export interface BakeoffOutput {
 export interface BakeoffOptions {
   runners: readonly Runner[];
   clips: readonly ScriptedClip[];
+  /** The full sorted vocabulary; every "+" variant gets the same top 100 of it. */
   vocabulary: readonly VocabularyTerm[];
+  /** The script's answer terms, for the report of how many were handed to each engine. Default: from the clips. */
+  answerTerms?: ReadonlySet<string>;
   /** Only these runner ids; default all. */
   engines?: readonly string[] | undefined;
   onProgress?: (message: string) => void;
 }
 
+const LANGS: Lang[] = ["en", "ar", "tr"];
+
 /**
  * Runs each available runner over every clip, one engine at a time and one clip at a time so timings are fair.
- * Each engine first transcribes the first clip once, uncounted, to warm it up. An engine that throws on a clip gets
- * an error row for that clip; it never gets a score of zero. Unavailable engines are reported, not run.
+ * Each engine first transcribes the first clip of each language once, uncounted, to warm it up. An engine that cannot
+ * run a language (warm-up fails, or it says its model is missing) is reported unavailable for that language and is
+ * not scored there. An error on a later clip gives an error row for that clip. Nothing unavailable gets a zero score.
  */
 export async function runBakeoff(o: BakeoffOptions): Promise<BakeoffOutput> {
   const rows: Row[] = [];
   const engines: EngineStatus[] = [];
   const say = o.onProgress ?? (() => {});
+  const shared = sharedVocabulary(o.vocabulary);
+  const answers = o.answerTerms ?? new Set(o.clips.flatMap((c) => c.sentence.terms));
   const selected = o.runners.filter((r) => !o.engines || o.engines.includes(r.id));
   for (const runner of selected) {
     const availability = await runner.available();
     const mine = o.clips.filter((c) => !runner.languages || runner.languages.includes(c.sentence.lang));
-    engines.push({ id: runner.id, label: runner.label, availability, skippedLanguage: o.clips.length - mine.length });
+    const status: EngineStatus = { id: runner.id, label: runner.label, availability, skippedLanguage: o.clips.length - mine.length, unavailableLanguages: {}, speedComparable: runner.speedComparable !== false };
+    engines.push(status);
+    if (runner.usesVocabulary) {
+      const used = runner.vocabularyUsed ? runner.vocabularyUsed(shared) : shared.map((t) => t.term);
+      status.vocabulary = { given: shared.length, used: used.length, answersGiven: shared.filter((t) => answers.has(t.term)).length, answersUsed: used.filter((t) => answers.has(t)).length };
+    }
     if (!availability.ok) {
       say(`${runner.id}: unavailable (${availability.reason})`);
       continue;
     }
-    const first = mine[0];
-    if (!first) continue;
-    const vocabulary = runner.usesVocabulary ? o.vocabulary : undefined;
+    const vocabulary = runner.usesVocabulary ? shared : undefined;
     const options = (c: ScriptedClip) => ({ lang: c.sentence.lang, ...(vocabulary ? { vocabulary } : {}) });
-    say(`${runner.id}: warming up`);
-    try {
-      await runner.transcribe(first, options(first));
-    } catch (error) {
-      // An engine that cannot even run its warm-up clip is reported as unavailable instead of failing every clip.
-      const reason = `warm-up failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
-      engines[engines.length - 1] = { id: runner.id, label: runner.label, availability: { ok: false, reason }, skippedLanguage: o.clips.length - mine.length };
-      say(`${runner.id}: unavailable (${reason})`);
-      continue;
-    }
-    let n = 0;
-    for (const clip of mine) {
-      n++;
+    for (const lang of LANGS) {
+      const group = mine.filter((c) => c.sentence.lang === lang);
+      const first = group[0];
+      if (!first) continue;
+      say(`${runner.id} ${lang}: warming up`);
       try {
-        const out = TranscriptionSchema.parse(await runner.transcribe(clip, options(clip)));
-        rows.push(scoreRow(runner.id, clip, out.text.trim(), out.seconds));
+        await runner.transcribe(first, options(first));
       } catch (error) {
         const message = error instanceof Error ? error.message.split("\n")[0]! : String(error);
-        rows.push({ ...scoreRow(runner.id, clip, "", 0), error: message, empty: false });
+        const reason = error instanceof UnavailableError ? message : `warm-up failed: ${message}`;
+        status.unavailableLanguages[lang] = reason;
+        say(`${runner.id} ${lang}: unavailable (${reason})`);
+        continue;
       }
-      say(`${runner.id}: ${n}/${mine.length}`);
+      let n = 0;
+      for (const clip of group) {
+        n++;
+        try {
+          const out = TranscriptionSchema.parse(await runner.transcribe(clip, options(clip)));
+          rows.push(scoreRow(runner.id, clip, out.text.trim(), out.seconds, status.speedComparable));
+        } catch (error) {
+          const message = error instanceof Error ? error.message.split("\n")[0]! : String(error);
+          rows.push({ ...scoreRow(runner.id, clip, "", 0, status.speedComparable), error: message, empty: false });
+        }
+        say(`${runner.id} ${lang}: ${n}/${group.length}`);
+      }
     }
   }
   return { rows, engines };

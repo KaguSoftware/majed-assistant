@@ -1,18 +1,17 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { FFMPEG, toWav16k } from "./ffmpeg.ts";
 import { runBakeoff, type ScriptedClip } from "./harness.ts";
+import { parseBakeoffArgs } from "./cli.ts";
 import { DEFAULT_VOCABULARY_FILE, repoRoot } from "./paths.ts";
 import { markdownReport } from "./report.ts";
 import { allRunners } from "./runners/index.ts";
 import type { Sentence } from "./script.ts";
 import { loadVocabulary } from "./vocabulary.ts";
 import { wavSeconds } from "./wav.ts";
-import { readFile } from "node:fs/promises";
 
 const run = promisify(execFile);
 
@@ -22,12 +21,17 @@ const SAMPLES: Sentence[] = [
   { id: "j91", lang: "en", category: "jargon", text: "Restart the launchd service after you merge the PR.", terms: ["launchd", "PR"] },
 ];
 
-/** Synthesises three clips with `say` and ffmpeg into a temp dir and runs every available runner over them. */
+/**
+ * Synthesises three clips with `say` and ffmpeg into a temp dir and runs every available runner over them. Prints the
+ * table and every transcript (the clips are synthetic, so nothing private), and fails if an available engine returns
+ * nothing for a clip.
+ */
 async function main(): Promise<void> {
-  const { values } = parseArgs({ options: { engines: { type: "string" }, helper: { type: "string" } } });
+  const root = repoRoot();
+  const known = allRunners({ root }).map((r) => r.id);
+  const args = parseBakeoffArgs(process.argv.slice(2), known);
   const dir = await mkdtemp(join(tmpdir(), "bakeoff-selftest-"));
   try {
-    await mkdir(dir, { recursive: true });
     const clips: ScriptedClip[] = [];
     for (const sentence of SAMPLES) {
       const aiff = join(dir, `${sentence.id}.aiff`);
@@ -36,16 +40,21 @@ async function main(): Promise<void> {
       await toWav16k(aiff, wav, FFMPEG);
       clips.push({ id: sentence.id, path: wav, durationSeconds: wavSeconds(await readFile(wav)), sentence });
     }
-    const root = repoRoot();
     const result = await runBakeoff({
-      runners: allRunners({ root, ...(values.helper ? { helper: values.helper } : {}) }),
+      runners: allRunners({ root, ...(args.helper ? { helper: args.helper } : {}) }),
       clips,
       vocabulary: await loadVocabulary(DEFAULT_VOCABULARY_FILE),
-      engines: values.engines?.split(","),
+      engines: args.engines,
       onProgress: (m) => console.error(m),
     });
     console.log(markdownReport(result, { generatedAt: new Date().toISOString(), clipCount: clips.length }));
-    if (!result.engines.some((e) => e.availability.ok)) process.exitCode = 1;
+    console.log("Transcripts (synthetic clips):");
+    for (const r of result.rows) console.log(`  ${r.engine} ${r.clipId}: ${r.error ? `ERROR ${r.error}` : JSON.stringify(r.hypothesis)}  (reference: ${JSON.stringify(r.reference)})`);
+    const ran = result.rows.length > 0;
+    const empty = result.rows.filter((r) => r.empty || r.error);
+    if (!ran) console.error("selftest failed: no engine produced a result");
+    if (empty.length) console.error(`selftest failed: ${empty.length} empty or failed results`);
+    if (!ran || empty.length) process.exitCode = 1;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
