@@ -151,6 +151,8 @@ export interface VocabularyUse {
   /** How many of the script's answer terms were among those given / used. */
   answersGiven: number;
   answersUsed: number;
+  /** How "used" was found: the tool's own limit (exact), whisper's own count (measured) or a guess (estimate). */
+  basis: "exact" | "measured" | "estimate";
 }
 
 export interface EngineStatus {
@@ -215,23 +217,28 @@ async function runBakeoffInner(o: BakeoffOptions): Promise<BakeoffOutput> {
     const mine = o.clips.filter((c) => !runner.languages || runner.languages.includes(c.sentence.lang));
     const status: EngineStatus = { id: runner.id, label: runner.label, availability, skippedLanguage: o.clips.length - mine.length, unavailableLanguages: {}, speedComparable: runner.speedComparable !== false, usedTerms: [] };
     engines.push(status);
-    if (runner.usesVocabulary) {
+    // What the engine uses of the list is worked out after prepare(), because whisper measures its window there.
+    const recordVocabularyUse = () => {
+      if (!runner.usesVocabulary) return;
       const used = runner.vocabularyUsed ? runner.vocabularyUsed(shared) : shared.map((t) => t.term);
       status.usedTerms = used;
-      status.vocabulary = { given: shared.length, used: used.length, answersGiven: shared.filter((t) => answers.has(t.term)).length, answersUsed: used.filter((t) => answers.has(t)).length };
-    }
+      status.vocabulary = { given: shared.length, used: used.length, answersGiven: shared.filter((t) => answers.has(t.term)).length, answersUsed: used.filter((t) => answers.has(t)).length, basis: runner.vocabularyBasis?.() ?? "exact" };
+    };
     if (!availability.ok) {
+      recordVocabularyUse();
       say(`${runner.id}: unavailable (${availability.reason})`);
       continue;
     }
     try {
-      await runner.prepare?.();
+      await runner.prepare?.({ vocabulary: shared });
     } catch (error) {
       const reason = `could not start: ${safeMessage(error)}`;
       status.availability = { ok: false, reason };
+      recordVocabularyUse();
       say(`${runner.id}: unavailable (${reason})`);
       continue;
     }
+    recordVocabularyUse();
     const vocabulary = runner.usesVocabulary ? shared : undefined;
     const usedSet = new Set(status.usedTerms);
     const options = (c: ScriptedClip) => ({ lang: c.sentence.lang, ...(vocabulary ? { vocabulary } : {}) });
@@ -244,9 +251,16 @@ async function runBakeoffInner(o: BakeoffOptions): Promise<BakeoffOutput> {
         await runner.transcribe(first, options(first));
       } catch (error) {
         const message = safeMessage(error);
-        const reason = error instanceof UnavailableError ? message : `warm-up failed: ${message}`;
-        status.unavailableLanguages[lang] = reason;
-        say(`${runner.id} ${lang}: unavailable (${reason})`);
+        if (error instanceof UnavailableError) {
+          // The engine says it cannot do this language (no model, unsupported): not a score and not an error.
+          status.unavailableLanguages[lang] = message;
+          say(`${runner.id} ${lang}: unavailable (${message})`);
+        } else {
+          // The engine was available and then failed (a server that died, a crash): that is an error on every affected
+          // clip, so the run reports it and exits non-zero. It is never shown as "unavailable".
+          for (const clip of group) rows.push({ ...scoreRow(runner.id, clip, "", 0, status.speedComparable, [], {}, usedSet), error: message, empty: false });
+          say(`${runner.id} ${lang}: ERROR on ${group.length} clips (${message})`);
+        }
         continue;
       }
       let n = 0;
@@ -283,3 +297,6 @@ export function checkChangedClips(clips: readonly ScriptedClip[], allowChanged: 
   if (!allowChanged) throw new Error(`${stale.length} clips were recorded from a sentence that has since changed: ${stale.map((c) => c.id).join(", ")}. Re-record them (pnpm dictation:record does it) or pass --allow-changed.`);
   return `scoring ${stale.length} clips whose sentence changed since recording (--allow-changed)`;
 }
+
+/** Whether any clip failed: the run must then exit non-zero. */
+export const hasErrors = (rows: readonly Row[]): boolean => rows.some((r) => r.error);

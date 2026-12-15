@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { loadavg, freemem } from "node:os";
 import { parseBakeoffArgs } from "./cli.ts";
 import { BAKEOFF_HELP } from "./recorder-text.ts";
-import { checkChangedClips, collectClips, filterClips, runBakeoff } from "./harness.ts";
+import { checkChangedClips, collectClips, filterClips, hasErrors, runBakeoff } from "./harness.ts";
 import { loadManifest } from "./manifest.ts";
 import { clipsDir, DEFAULT_VOCABULARY_FILE, repoRoot, resultsDir } from "./paths.ts";
 import { markdownReport } from "./report.ts";
@@ -42,6 +42,10 @@ async function main(): Promise<void> {
   await writeFile(join(out, "summary.md"), md);
   await writeFile(join(out, "engines.json"), JSON.stringify(result.engines, null, 2));
   console.log(md);
+  if (hasErrors(result.rows)) {
+    console.error(`${result.rows.filter((r) => r.error).length} clips failed: see the Errors column. Exiting with an error.`);
+    process.exitCode = 1;
+  }
   console.log(`Per-clip rows (they contain transcripts, local only): ${out}`);
 }
 

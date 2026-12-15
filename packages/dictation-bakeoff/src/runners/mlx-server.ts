@@ -17,8 +17,10 @@ export interface MlxSettings {
   startTimeoutMs?: number;
   /** Where the server writes a temporary copy of every upload. Default /tmp. */
   tmpDir?: string;
-  /** Where the pid file of the running server is kept (the results folder), so a later run can reap an orphan. */
+  /** Where each run's pid file is kept (the results folder), so a later run can reap an orphan. */
   stateDir?: string;
+  /** The harness process that owns the server (default: this process). Tests use another pid to stand in for a second run. */
+  harnessPid?: number;
 }
 
 export const DEFAULT_MLX_VENV = join(homedir(), ".local", "share", "habibi-speech", "venv");
@@ -107,7 +109,12 @@ const commandOf = (pid: number) => {
   }
 };
 
-const PidFileSchema = z.object({ pid: z.number().int(), port: z.number().int(), startedAt: z.number() });
+/** One file per run, named by the run, so two runs never share (or kill) each other's server. */
+const PidFileSchema = z.object({ harnessPid: z.number().int(), pid: z.number().int(), port: z.number().int(), startedAt: z.number(), pending: z.boolean().optional() });
+type PidRecord = z.infer<typeof PidFileSchema> & { file: string };
+const PID_FILE_PATTERN = /^mlx-server\..+\.json$/;
+/** A harness is a bake-off or selftest process: a reused pid that is something else does not count as a live run. */
+const isHarnessCommand = (command: string) => /bakeoff|selftest/.test(command);
 
 // Every server this process started, so a signal handler can stop them and an exit handler can kill them synchronously.
 const instances = new Set<MlxServer>();
@@ -135,6 +142,8 @@ export class MlxServer {
   private starting: Promise<string> | undefined;
   private child: ChildProcess | undefined;
   private startedAt = 0;
+  private myFile: string | undefined;
+  private port = 0;
 
   constructor(
     private readonly settings: MlxSettings,
@@ -147,8 +156,55 @@ export class MlxServer {
   private get tmpDir() {
     return this.settings.tmpDir ?? "/tmp";
   }
-  private get pidFile() {
-    return this.settings.stateDir ? join(this.settings.stateDir, "mlx-server.pid.json") : undefined;
+  private get harnessPid() {
+    return this.settings.harnessPid ?? process.pid;
+  }
+
+  private records(): PidRecord[] {
+    const dir = this.settings.stateDir;
+    if (!dir) return [];
+    let names: string[];
+    try {
+      names = readdirSync(dir).filter((n) => PID_FILE_PATTERN.test(n));
+    } catch {
+      return [];
+    }
+    const out: PidRecord[] = [];
+    for (const name of names) {
+      const file = join(dir, name);
+      try {
+        out.push({ ...PidFileSchema.parse(JSON.parse(readFileSync(file, "utf8"))), file });
+      } catch {
+        rmSync(file, { force: true });
+      }
+    }
+    return out;
+  }
+
+  /** Another bake-off that is still running (and still its harness: the command line says so). */
+  private isLiveRun(r: PidRecord): boolean {
+    return r.file !== this.myFile && !r.pending && alive(r.harnessPid) && isHarnessCommand(commandOf(r.harnessPid));
+  }
+
+  /**
+   * Cleans up after runs that are over. A run that died without cleaning up (harness gone, or no longer a harness) has
+   * its server stopped if it is still the process that was started (same port on its command line). Then, only when no
+   * other run's server is alive, the clip copies written since each finished run started are deleted and its pid file
+   * removed; while another run is alive its files and the finished runs' files are left for a later sweep.
+   */
+  private settle(): void {
+    const records = this.records();
+    if (records.some((r) => this.isLiveRun(r))) return;
+    for (const r of records) {
+      if (r.file === this.myFile && !r.pending) continue;
+      if (alive(r.pid) && commandOf(r.pid).includes(`--port ${r.port}`)) {
+        try {
+          process.kill(r.pid, "SIGKILL");
+        } catch {}
+      }
+      removeServerTempFiles(this.tmpDir, r.startedAt);
+      rmSync(r.file, { force: true });
+    }
   }
 
   /** `http://127.0.0.1:<port>`, starting the server if needed. */
@@ -157,46 +213,35 @@ export class MlxServer {
     return this.starting;
   }
 
-  /**
-   * A server left by an earlier run of this harness that was killed without cleaning up (found through its pid file,
-   * and only if the process is still the one that was started: same port on its command line) is stopped, and the
-   * clip copies it left in the temp folder are deleted.
-   */
+  /** Stops servers left by runs whose harness is gone (politely first), then settles. A live run is never touched. */
   async reapOrphan(): Promise<void> {
-    const file = this.pidFile;
-    if (!file || !existsSync(file)) return;
-    let recorded: z.infer<typeof PidFileSchema> | undefined;
-    try {
-      recorded = PidFileSchema.parse(JSON.parse(readFileSync(file, "utf8")));
-    } catch {}
-    rmSync(file, { force: true });
-    if (!recorded) return;
-    if (alive(recorded.pid) && commandOf(recorded.pid).includes(`--port ${recorded.port}`)) {
-      try {
-        process.kill(recorded.pid, "SIGTERM");
-      } catch {}
-      for (let i = 0; i < 60 && alive(recorded.pid); i++) await sleep(50);
-      if (alive(recorded.pid)) {
+    for (const r of this.records()) {
+      if (r.file === this.myFile || this.isLiveRun(r)) continue;
+      if (alive(r.pid) && commandOf(r.pid).includes(`--port ${r.port}`)) {
         try {
-          process.kill(recorded.pid, "SIGKILL");
+          process.kill(r.pid, "SIGTERM");
         } catch {}
+        for (let i = 0; i < 60 && alive(r.pid); i++) await sleep(50);
       }
+      writeFileSync(r.file, JSON.stringify({ harnessPid: r.harnessPid, pid: r.pid, port: r.port, startedAt: r.startedAt, pending: true }));
     }
-    removeServerTempFiles(this.tmpDir, recorded.startedAt);
+    this.settle();
   }
 
   private async launch(): Promise<string> {
     await this.reapOrphan();
     const port = await sparePort();
+    this.port = port;
     this.startedAt = Date.now();
     const child = spawn(mlxBin(this.settings, "mlx_audio.server"), ["--host", "127.0.0.1", "--port", String(port), "--realtime-transcription-delay-ms", String(this.delayMs)], {
       env: { ...process.env, ...OFFLINE_ENV },
       stdio: ["ignore", "ignore", "pipe"],
     });
     this.child = child;
-    if (this.pidFile && child.pid !== undefined) {
-      await mkdir(this.settings.stateDir!, { recursive: true });
-      writeFileSync(this.pidFile, JSON.stringify({ pid: child.pid, port, startedAt: this.startedAt }));
+    if (this.settings.stateDir && child.pid !== undefined) {
+      await mkdir(this.settings.stateDir, { recursive: true });
+      this.myFile = join(this.settings.stateDir, `mlx-server.${this.harnessPid}-${this.startedAt}.json`);
+      this.writeMine(child.pid, port, false);
     }
     let stderr = "";
     child.stderr?.on("data", (d: Buffer) => (stderr = (stderr + d.toString()).slice(-2000)));
@@ -225,7 +270,19 @@ export class MlxServer {
     }
   }
 
-  /** Last resort for an exit handler: SIGKILL, then the same temp-file and pid-file cleanup, all synchronous. */
+  private writeMine(pid: number, port: number, pending: boolean): void {
+    if (!this.myFile) return;
+    writeFileSync(this.myFile, JSON.stringify({ harnessPid: this.harnessPid, pid, port, startedAt: this.startedAt, ...(pending ? { pending: true } : {}) }));
+  }
+
+  /** Marks this run finished (its server is gone) and sweeps if nothing else is running. */
+  private finish(pid: number | undefined): void {
+    if (this.myFile && pid !== undefined) this.writeMine(pid, this.port, true);
+    if (this.myFile) this.settle();
+    else if (this.startedAt) removeServerTempFiles(this.tmpDir, this.startedAt);
+  }
+
+  /** Last resort for an exit handler: SIGKILL, then the same pid-file and temp-file settling, all synchronous. */
   killNow(): void {
     const child = this.child;
     this.child = undefined;
@@ -235,11 +292,10 @@ export class MlxServer {
         child.kill("SIGKILL");
       } catch {}
     }
-    if (this.startedAt) removeServerTempFiles(this.tmpDir, this.startedAt);
-    if (this.pidFile) rmSync(this.pidFile, { force: true });
+    this.finish(child?.pid);
   }
 
-  /** SIGTERM, up to 3 s for the server to go, then SIGKILL; then its temporary copies of the clips are deleted. Safe to call any number of times. */
+  /** SIGTERM, up to 3 s for the server to go, then SIGKILL; then this run is settled (see `settle`). Safe to call any number of times. */
   async stop(): Promise<void> {
     const child = this.child;
     this.child = undefined;
@@ -251,8 +307,7 @@ export class MlxServer {
       await gone;
       clearTimeout(timer);
     }
-    if (this.startedAt) removeServerTempFiles(this.tmpDir, this.startedAt);
-    if (this.pidFile) rmSync(this.pidFile, { force: true });
+    this.finish(child?.pid);
   }
 
   /** POST /v1/audio/transcriptions. The server cannot take vocabulary for Qwen3 this way. One retry on a 500 (the server sometimes fails to open its temporary file); the caller is told, and that clip's time is left out of the speed figures. */

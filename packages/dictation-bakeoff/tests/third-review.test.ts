@@ -89,22 +89,6 @@ describe("item 4: the server's temporary copies of the clips are removed", () =>
     expect(left.filter((f) => /^\d+\.\d+_[0-9a-f]{32}\.wav$/.test(f))).toEqual([name(1_000_000_000), link.split("/").pop()!].sort());
     expect(await readFile(join(tmp, "notes.txt"), "utf8")).toBe("mine");
   }, 30_000);
-  it("server start: an orphaned server and its temp files from a crashed run are cleaned up", async () => {
-    const { venv, tmp, wav } = await setup();
-    const state = await mkdtemp(join(tmpdir(), "state-"));
-    cleanup.push(() => rm(state, { recursive: true, force: true }));
-    const first = new MlxServer({ venv, exists: () => true, tmpDir: tmp, stateDir: state, startTimeoutMs: 15_000 } as never);
-    await first.transcribe("m", "en", wav);
-    const pid = (first as unknown as { child: { pid: number } }).child.pid;
-    // simulate a crash: the harness vanishes without stopping the server
-    (first as unknown as { child: unknown }).child = undefined;
-    const second = new MlxServer({ venv, exists: () => true, tmpDir: tmp, stateDir: state, startTimeoutMs: 15_000 } as never);
-    cleanup.push(() => second.stop());
-    await second.start();
-    await new Promise((r) => setTimeout(r, 200));
-    expect(() => process.kill(pid, 0)).toThrow();
-    expect((await readdir(tmp)).filter((f) => f.endsWith(".wav"))).toEqual([]);
-  }, 30_000);
 });
 
 import { spawn } from "node:child_process";
@@ -142,10 +126,10 @@ describe("item 5: a take is tied to the sentence it was read from", () => {
     expect(checkChangedClips(clips, true)).toMatch(/1 clips/);
     expect(checkChangedClips(collectClips(scriptA, manifest, "/c", () => true), false)).toBeUndefined();
   });
-  it("changed accept list: a new accepted spelling also counts as a change", () => {
+  it("changed accept list: a new accepted spelling does not block scoring (only the text does)", () => {
     const manifest = withEntry(emptyManifest(), entry(scriptA));
     const scriptC = parseScript({ version: 1, sentences: [{ ...sentenceDef, accept: ["push-it"] }] });
-    expect(changedSinceRecording(scriptC, manifest)).toHaveLength(1);
+    expect(changedSinceRecording(scriptC, manifest)).toHaveLength(0);
   });
 });
 
@@ -180,7 +164,7 @@ describe("item 7: smaller fixes", () => {
     const r: Runner = { id: "apple+strings", label: "x", usesVocabulary: true, available: async () => ({ ok: true }), transcribe: async () => ({ text: "push it", seconds: 0, note: "vocabulary /t/v.json (--vocabulary): 99 terms" }) };
     const s = { id: "s01", lang: "en" as const, category: "short" as const, text: "push it", terms: [] };
     const out = await runBakeoff({ runners: [r], clips: [{ ...clip, sentence: s }], vocabulary: [] });
-    expect(markdownReport(out, { generatedAt: "t", clipCount: 1 })).toMatch(/\| apple\+strings \| 0 \| 0 \| 0 \| 0 \| 99 \|/);
+    expect(markdownReport(out, { generatedAt: "t", clipCount: 1 })).toMatch(/\| apple\+strings \| 0 \| 0 \| 0 \| 0 \| exact \| 99 \|/);
   });
   it("speed: a clip whose request was retried after a 500 is left out of the timing", () => {
     const s = { id: "s01", lang: "en" as const, category: "short" as const, text: "push it", terms: [] };

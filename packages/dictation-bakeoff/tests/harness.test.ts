@@ -54,11 +54,11 @@ describe("bake-off harness", () => {
     expect(out.rows.map((x) => x.clipId)).toEqual(["s01", "j01"]);
     expect(out.engines[0]?.skippedLanguage).toBe(1);
   });
-  it("harness: an engine that fails a language's warm-up clip is unavailable for that language instead of failing every clip", async () => {
+  it("harness: an engine that fails a language's warm-up clip gets error rows on those clips, not an 'unavailable' label", async () => {
     const r = fake("broken", {}, { transcribe: async () => { throw new Error("no permission"); } });
     const out = await runBakeoff({ runners: [r], clips, vocabulary: vocab });
-    expect(out.rows).toEqual([]);
-    expect(out.engines[0]?.unavailableLanguages).toEqual({ en: "warm-up failed: no permission", tr: "warm-up failed: no permission" });
+    expect(out.engines[0]?.unavailableLanguages).toEqual({});
+    expect(out.rows.map((r) => r.error)).toEqual(["no permission", "no permission", "no permission"]);
   });
   it("harness: an error on one clip is an error row, left out of the scores", async () => {
     let n = 0;
