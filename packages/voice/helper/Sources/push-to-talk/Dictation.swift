@@ -60,6 +60,86 @@ func peakDecibels(_ buffer: AVAudioPCMBuffer) -> Float {
     return max(-60, 20 * log10(max(peak, 0.000_001)))
 }
 
+// ── The start of a recording: was he already speaking? ──────────────────────
+// A clipped "don't send it" comes back as a confident "Send it". If speech is already loud in the first 150 ms of
+// the recording, the start was cut off, and an approval-looking result is held back (Majed's call, 15 Dec).
+
+/// One stretch of audio at the start of a recording: when it starts (seconds from the tap's first sample), how long it
+/// is, and its peak level in dBFS (-60 for silence).
+typealias OnsetLevel = (start: TimeInterval, duration: TimeInterval, decibels: Float)
+
+/// The length of the window at the start of a recording that is checked for speech.
+let onsetWindow: TimeInterval = 0.15
+
+/// True when any slice that overlaps the first `window` seconds reaches `threshold` dBFS. No slices: false.
+func speechAtStart(_ levels: [OnsetLevel], window: TimeInterval = onsetWindow, threshold: Float) -> Bool {
+    levels.contains { $0.start < window && $0.start + $0.duration > 0 && $0.decibels >= threshold }
+}
+
+/// The loudest slice in the window, for the log. Nil when there were no slices.
+func onsetPeak(_ levels: [OnsetLevel], window: TimeInterval = onsetWindow) -> Float? {
+    levels.filter { $0.start < window && $0.start + $0.duration > 0 }.map(\.decibels).max()
+}
+
+/// Splits samples into slices of `slice` seconds (10 ms; a 2048-frame buffer is 43 ms at 48 kHz), each with its peak level.
+func onsetSlices(_ samples: [Float], sampleRate: Double, startingAt start: TimeInterval, slice: TimeInterval = 0.01) -> [OnsetLevel] {
+    guard sampleRate > 0, !samples.isEmpty else { return [] }
+    let size = max(1, Int((sampleRate * slice).rounded()))
+    return stride(from: 0, to: samples.count, by: size).map { from in
+        let to = min(samples.count, from + size)
+        let peak = samples[from..<to].reduce(Float(0)) { max($0, abs($1)) }
+        return (start + Double(from) / sampleRate, Double(to - from) / sampleRate, max(-60, 20 * log10(max(peak, 0.000_001))))
+    }
+}
+
+/// Whether this press's start was clipped: the check is on (VOICE_ONSET_CHECK), the tap's levels are there, and one
+/// reaches VOICE_ONSET_DB in the first 150 ms.
+func clippedStart(levels: [OnsetLevel]?, settings: Settings) -> Bool {
+    guard settings.onsetCheck, let levels else { return false }
+    return speechAtStart(levels, threshold: settings.onsetDB)
+}
+
+/// The log's onset line for a press: "onset peak -41.2 dB, speech at start: no". Numbers only.
+func describeOnset(_ levels: [OnsetLevel]?, settings: Settings) -> String {
+    let peak = levels.flatMap { onsetPeak($0) }.map { String(format: "%.1f dB", $0) } ?? "unknown (no live tap)"
+    let check = settings.onsetCheck ? "" : " (check off)"
+    return "onset peak \(peak), speech at start: \(clippedStart(levels: levels, settings: settings) ? "yes" : "no")\(check)"
+}
+
+/// Collects the first `window` seconds of a hotkey tap, timed from the tap's own first buffer, in 10 ms slices, then
+/// stops. `onWindowFilled` runs once, on the audio thread, when the window is full (the key-down sound waits for it).
+final class OnsetMeter: @unchecked Sendable {
+    let window: TimeInterval
+    private let lock = NSLock()
+    private var collected: [OnsetLevel] = []
+    private var elapsed: TimeInterval = 0
+    private var full = false
+    var onWindowFilled: (() -> Void)?
+
+    init(window: TimeInterval = onsetWindow) { self.window = window }
+
+    var levels: [OnsetLevel] { lock.lock(); defer { lock.unlock() }; return collected }
+
+    func add(_ buffer: AVAudioPCMBuffer) {
+        guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+        lock.lock(); let done = full; lock.unlock()
+        if done { return }
+        add(Array(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength))), sampleRate: buffer.format.sampleRate)
+    }
+
+    func add(_ samples: [Float], sampleRate: Double) {
+        lock.lock()
+        guard !full, sampleRate > 0 else { lock.unlock(); return }
+        collected += onsetSlices(samples, sampleRate: sampleRate, startingAt: elapsed).filter { $0.start < window }
+        elapsed += Double(samples.count) / sampleRate
+        let filledNow = elapsed >= window
+        if filledNow { full = true }
+        let callback = onWindowFilled
+        lock.unlock()
+        if filledNow { callback?() }
+    }
+}
+
 /// The loudest level seen, written on the audio thread and read on another, so it goes through a lock.
 final class PeakMeter: @unchecked Sendable {
     private let lock = NSLock()
@@ -130,10 +210,14 @@ final class LiveDictation {
     /// The loudest the microphone got while the key was held.
     let peak = PeakMeter()
 
-    init(locale: String, vocabulary: [String] = [], voiceProcessing: Bool = false) {
+    /// The first 150 ms of the microphone tap, for the clipped-start check. Nil when not measured.
+    private let onset: OnsetMeter?
+
+    init(locale: String, vocabulary: [String] = [], voiceProcessing: Bool = false, onset: OnsetMeter? = nil) {
         self.locale = locale
         self.vocabulary = vocabulary
         self.voiceProcessing = voiceProcessing
+        self.onset = onset
     }
 
     /// Every result as it arrives, with its recogniser's index. For `--dictate-test` only; never set in the app.
@@ -217,9 +301,11 @@ final class LiveDictation {
         guard format.sampleRate > 0, format.channelCount > 0 else { recognitionLog.error("hotkey live: the microphone gave no audio format; using the recording instead"); return false }
         let requests = self.requests
         let peak = self.peak
+        let onset = self.onset
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             // The first channel is the voice; the recogniser wants one.
             guard let mono = firstChannel(buffer) else { return }
+            onset?.add(mono)
             for request in requests { request.append(mono) }
             peak.add(peakDecibels(mono))
         }

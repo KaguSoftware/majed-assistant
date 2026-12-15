@@ -87,7 +87,9 @@ func runHear(audioPath: String, outPath: String?) -> Never {
 /// when nothing came live. Lines the bake-off harness reads (ENGINE is "new" or "old"):
 ///   ENGINE engine live (0.12s after letting go): "<text>"        ("" when nothing was heard)
 ///   ENGINE engine recording: "<text>" — <describeHotkeyResult>   (for example `en-US final, 2 words, average 0.81, lowest 0.62: used`)
-///   outcome: used | used, not sure (…) | held back, unsure approval (…) | asked to say it again | not on this Mac
+///   onset peak -41.2 dB, speech at start: no (threshold -30.0 dBFS)
+///   outcome: used | used, not sure (…) | held back, unsure approval (…) | held back, clipped start (…)
+///            | asked to say it again | not on this Mac
 /// It never asks for the speech-recognition permission (a prompt from a process with no window hangs): the new engine
 /// does not need it, and the older one is refused with a line saying so.
 /// The whole clip is always recognised too, for the harness; the outcome follows the hotkey's own rule
@@ -140,6 +142,16 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
             note("outcome: not on this Mac (the panel would say so)")
             finish(1)
         }
+        // The clip is fed directly, so the onset is the clip's own first 150 ms, measured as the tap does.
+        let onset = OnsetMeter()
+        if let head = try? AVAudioFile(forReading: url) {
+            while let buffer = AVAudioPCMBuffer(pcmFormat: head.processingFormat, frameCapacity: 2048), (try? head.read(into: buffer, frameCount: 2048)) != nil, buffer.frameLength > 0 {
+                onset.add(buffer)
+                if onset.levels.last.map({ $0.start + $0.duration >= onsetWindow }) == true { break }
+            }
+        }
+        let clipped = clippedStart(levels: onset.levels, settings: settings)
+        note("\(describeOnset(onset.levels, settings: settings)) (threshold \(String(format: "%.1f", settings.onsetDB)) dBFS)")
         let name = engine == .new ? "new" : "old"
         let began = ProcessInfo.processInfo.systemUptime
         let at = { String(format: "%5.2fs", ProcessInfo.processInfo.systemUptime - began) }
@@ -163,8 +175,8 @@ func runDictateTest(_ options: DictateTestOptions) -> Never {
         let used = needsWholeRecording(live, engine: listener.kind) ? pickHotkeyHeard(live: live, whole: whole) : live
         if let used { note("words: [\(used.words.map { String(format: "%.2f", $0) }.joined(separator: " "))]") }
         let outcome = hotkeyOutcome(used)
-        if holdsBackApproval(outcome), case .use(let text, _) = outcome {
-            note("outcome: held back, unsure approval (asked to say it again clearly)")
+        if case .holdBack(let text, let reason) = finishedPressAction(outcome, clippedStart: clipped, cancelled: false, superseded: false) {
+            note("outcome: held back, \(reason == .unsure ? "unsure approval" : "clipped start") (asked to say it again clearly)")
             note("text: \"\(text)\"")
             finish(0)
         }

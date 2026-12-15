@@ -38,6 +38,8 @@ private let keyCodes: [String: (code: UInt32, label: String)] = {
 }()
 
 let defaultHotkeyText = "ctrl+opt+space"
+/// VOICE_ONSET_DB's default: unmeasured, a starting point to tune from the logged onset peaks.
+let defaultOnsetDB: Float = -30
 let defaultArabicHotkeyText = "ctrl+opt+a"
 let defaultTurkishHotkeyText = "ctrl+opt+t"
 
@@ -490,6 +492,13 @@ struct Settings {
     var voiceProcessing: Bool = true
     /** The `.shortForm` hint for the hotkey's new engine. Off unless VOICE_SHORT_FORM=on (see AnalyzerPlan.shortForm). */
     var shortForm: Bool = false
+    /** VOICE_ONSET_CHECK: hold back an approval when he was already speaking in the first 150 ms (default on). */
+    var onsetCheck: Bool = true
+    /** VOICE_ONSET_DB: the peak level, in dBFS, that counts as speech at the start. -30 is an unmeasured starting
+        point: tune it from the "onset peak" numbers each press logs. Accepted from -60 to 0. */
+    var onsetDB: Float = defaultOnsetDB
+    /** Set when VOICE_ONSET_DB was given but not accepted; the default is used. */
+    var onsetDBProblem: String?
     /** Set when VOICE_APPLE_MODE is set: the hotkey ignores it now, which `--check` says in one line. */
     var appleModeNote: String?
     /** The repo's root folder (the one with pnpm-workspace.yaml), found like the env file. Nil when not found. */
@@ -567,6 +576,10 @@ struct Settings {
         settings.languageHotkeyProblems = languageProblems
         settings.voiceProcessing = on("VOICE_PROCESSING")
         settings.shortForm = optIn("VOICE_SHORT_FORM")
+        settings.onsetCheck = on("VOICE_ONSET_CHECK")
+        if let text = value("VOICE_ONSET_DB") {
+            if let level = Float(text), (-60...0).contains(level) { settings.onsetDB = level } else { settings.onsetDBProblem = "VOICE_ONSET_DB \"\(text)\" is not a level from -60 to 0 dBFS; using \(defaultOnsetDB)" }
+        }
         if let mode = value("VOICE_APPLE_MODE") {
             settings.appleModeNote = "VOICE_APPLE_MODE=\(mode) is ignored by the hotkey (one key per language now); the wake phrase still reads it"
         }
@@ -1234,13 +1247,50 @@ func runSelfTest() -> Bool {
         return (field["average"] as? NSDecimalNumber) == 0 && (field["unsure"] as? Bool) == true && json(chatBody(message: "x", conversationId: nil, voice: nil, certainty: QuestionCertainty(unsure: false, average: .nan, words: 1))) == #"{"message":"x","recognition":{"average":0,"unsure":true,"words":1}}"#
     }())
 
+    check("chat body: the average is rounded down to 3 decimals, so 0.4996 never reaches the brain as 0.500", {
+        func average(_ value: Float) -> NSDecimalNumber? { recognitionField(QuestionCertainty(unsure: false, average: value, words: 1))["average"] as? NSDecimalNumber }
+        return average(0.4996) == NSDecimalNumber(string: "0.499") && average(0.4999999) == NSDecimalNumber(string: "0.499") && average(0.9) == NSDecimalNumber(string: "0.9") && average(0.8123) == NSDecimalNumber(string: "0.812") && average(0.5) == NSDecimalNumber(string: "0.5") && average(1) == 1 && average(0.00001) == 0
+    }())
+    check("chat body: a clipped start stays inside the helper, never in the JSON", json(chatBody(message: "send it", conversationId: nil, voice: "continue", certainty: QuestionCertainty(unsure: false, average: 0.9, words: 2, clippedStart: true))) == #"{"message":"send it","recognition":{"average":0.9,"unsure":false,"words":2},"voice":"continue"}"#)
+
+    // ── A clipped start (Majed's call, 15 Dec): speech already in the first 150 ms of the recording ──
+
+    check("onset: silence, then speech after the window, is no speech at start", !speechAtStart([(0, 0.01, -55), (0.01, 0.01, -58), (0.14, 0.01, -50), (0.15, 0.01, -8), (0.3, 0.01, -5)], threshold: -30))
+    check("onset: speech from the first slice is speech at start", speechAtStart([(0, 0.01, -12), (0.01, 0.01, -15)], threshold: -30))
+    check("onset: a slice straddling the window's edge counts, one starting at the edge does not", speechAtStart([(0.145, 0.01, -10)], threshold: -30) && !speechAtStart([(0.15, 0.01, -10)], threshold: -30))
+    check("onset: no slices at all is no speech at start", !speechAtStart([], threshold: -30))
+    check("onset: the threshold is inclusive and the window can be changed", speechAtStart([(0.05, 0.01, -30)], threshold: -30) && !speechAtStart([(0.05, 0.01, -30.1)], threshold: -30) && speechAtStart([(0.2, 0.01, -10)], window: 0.25, threshold: -30))
+    check("onset: the peak in the window is reported for the log, nil when there is nothing", onsetPeak([(0, 0.01, -50), (0.05, 0.01, -41.2), (0.2, 0.01, -3)]) == -41.2 && onsetPeak([]) == nil)
+    check("onset slices: a 43 ms buffer is split into 10 ms slices timed from the tap's first sample", {
+        var samples = [Float](repeating: 0, count: 2048)
+        for i in 1000..<1100 { samples[i] = 0.5 }
+        let slices = onsetSlices(samples, sampleRate: 48_000, startingAt: 0.1)
+        return slices.count == 5 && abs(slices[0].start - 0.1) < 1e-9 && abs(slices[0].duration - 0.01) < 1e-9 && slices[0].decibels == -60 && abs(slices[2].decibels - (-6.02)) < 0.01 && abs(slices[4].duration - (2048 - 1920) / 48_000.0) < 1e-9
+    }())
+    check("onset meter: it collects only until the window is full, and says so once", {
+        let meter = OnsetMeter(window: 0.15)
+        var filled = 0
+        meter.onWindowFilled = { filled += 1 }
+        let quiet = [Float](repeating: 0, count: 2048), loud = [Float](repeating: 0.4, count: 2048)
+        for _ in 0..<3 { meter.add(quiet, sampleRate: 48_000) }
+        let before = meter.levels.count
+        for _ in 0..<5 { meter.add(loud, sampleRate: 48_000) }
+        // 3 buffers of 2048 frames (128 ms) give 15 slices; the 4th crosses 150 ms and adds only its 3 slices before it.
+        return before == 15 && meter.levels.count == 18 && filled == 1 && meter.levels.allSatisfy { $0.start < 0.15 } && speechAtStart(meter.levels, threshold: -30)
+    }())
+    check("onset settings: VOICE_ONSET_DB defaults to -30, VOICE_ONSET_CHECK to on; bad values fall back and say so", empty.onsetDB == -30 && empty.onsetCheck && empty.onsetDBProblem == nil && Settings.from(environment: ["VOICE_ONSET_DB": "-41.5", "VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil).onsetDB == -41.5 && !Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil).onsetCheck && Settings.from(environment: ["VOICE_ONSET_DB": "loud"], file: [:], envFile: nil).onsetDB == -30 && Settings.from(environment: ["VOICE_ONSET_DB": "5"], file: [:], envFile: nil).onsetDBProblem != nil)
+    check("clipped start: an approval with speech at start is held back whatever its confidence", finishedPressAction(.use("Send it", unsure: false), clippedStart: true, cancelled: false, superseded: false) == .holdBack("Send it", .clippedStart) && finishedPressAction(.use("approved", unsure: false), clippedStart: true, cancelled: false, superseded: false) == .holdBack("approved", .clippedStart))
+    check("clipped start: an ordinary question with speech at start is sent, its unsure flag unchanged", finishedPressAction(.use("open a PR on Kagu OS", unsure: false), clippedStart: true, cancelled: false, superseded: false) == .send("open a PR on Kagu OS", unsure: false) && finishedPressAction(.use("open PRs", unsure: true), clippedStart: true, cancelled: false, superseded: false) == .send("open PRs", unsure: true))
+    check("clipped start: a clean start sends a sure approval as before", finishedPressAction(.use("approved", unsure: false), clippedStart: false, cancelled: false, superseded: false) == .send("approved", unsure: false))
+    check("clipped start: the check can be switched off, and needs the onset levels", clippedStart(levels: [(0, 0.01, -5)], settings: Settings.from(environment: ["VOICE_ONSET_CHECK": "off"], file: [:], envFile: nil)) == false && clippedStart(levels: [(0, 0.01, -5)], settings: empty) && !clippedStart(levels: nil, settings: empty))
+
     // ── A finished press acts only if it is still the current one ──
 
     let sureAsk = HotkeyOutcome.use("what is on my calendar", unsure: false)
     let unsureApproval = HotkeyOutcome.use("send it", unsure: true)
-    check("finished press: a current press sends, holds back an unsure approval, or asks again", finishedPressAction(sureAsk, cancelled: false, superseded: false) == .send("what is on my calendar", unsure: false) && finishedPressAction(unsureApproval, cancelled: false, superseded: false) == .holdBack("send it") && finishedPressAction(.askAgain, cancelled: false, superseded: false) == .askAgain)
-    check("finished press: a cancelled press does nothing at all, not even the held-back notice", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, cancelled: true, superseded: false) == .nothing })
-    check("finished press: a press a newer one replaced does nothing at all", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, cancelled: false, superseded: true) == .nothing })
+    check("finished press: a current press sends, holds back an unsure approval, or asks again", finishedPressAction(sureAsk, clippedStart: false, cancelled: false, superseded: false) == .send("what is on my calendar", unsure: false) && finishedPressAction(unsureApproval, clippedStart: false, cancelled: false, superseded: false) == .holdBack("send it", .unsure) && finishedPressAction(.askAgain, clippedStart: false, cancelled: false, superseded: false) == .askAgain)
+    check("finished press: a cancelled press does nothing at all, not even the held-back notice", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, clippedStart: false, cancelled: true, superseded: false) == .nothing })
+    check("finished press: a press a newer one replaced does nothing at all", [sureAsk, unsureApproval, .askAgain].allSatisfy { finishedPressAction($0, clippedStart: true, cancelled: false, superseded: true) == .nothing })
 
     // The brain's own table (apps/brain/src/voice-approval.safety.test.ts), plus Majed's cases.
     for text in ["approved", "Approved.", "approve", "yes send it", "send it", "go ahead", "okay approved", "send it bro", "onayla", "gönder", "evet gönder", "ارسل", "موافق", "  SEND IT!  ", "tamam onaylıyorum", "yalla ابعتها", "send\u{FEFF}it", "approved\u{FEFF}", "yes\u{FEFF}send it", "\u{FEFF}approved", "send\u{2028}it"] {

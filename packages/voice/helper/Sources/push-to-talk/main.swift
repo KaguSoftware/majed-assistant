@@ -176,6 +176,16 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
     private var lastQuestion: String?
     /// The timing report's engine for that question, so a corrected resend reports the same one.
     private var lastQuestionEngine = "apple_english"
+    /// The press whose "Tink" has played, so it plays once.
+    private var soundedPress = 0
+
+    /// The key-down sound, once per press and only while that press is still recording.
+    private func startSound(_ serial: Int) {
+        guard serial == pressSerial, soundedPress != serial, recorder != nil else { return }
+        soundedPress = serial
+        play("Tink")
+    }
+
     /// Counts recordings, so a finished press can tell whether a newer one has started since.
     private var pressSerial = 0
     /// True while a fixed notice (a held-back approval) is spoken: its panel stays, and no answer follows it.
@@ -685,8 +695,7 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             return
         }
         made.isMeteringEnabled = true
-        // The sound comes first, so it is not in the recording.
-        play("Tink")
+        // The microphone opens at once; the "Tink" waits until the first 150 ms are captured (see `startSound`).
         guard made.record(forDuration: longestRecording) else {
             show(.problem, "Could not start recording", stayFor: 5)
             return
@@ -701,7 +710,13 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         let words = vocabulary.snapshot()
         pressVocabulary = words.strings
         let live = HotkeyListener(language: language, settings: settings, vocabulary: words.strings)
+        let serial = pressSerial
+        // The Tink (0.56 s, Tink.aiff) is played only once the clipped-start window is captured, so it is never taken
+        // for speech, and speech in that window means he spoke before the cue: the start may be cut off. If the tap
+        // is slow or did not start, it plays after 0.4 s anyway.
+        live.onset.onWindowFilled = { DispatchQueue.main.async { [weak self] in self?.startSound(serial) } }
         dictation = live.start() ? live : nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + (dictation == nil ? 0 : 0.4)) { [weak self] in self?.startSound(serial) }
         recognitionLog.notice("hotkey press: \(language.locale, privacy: .public) with the \(self.dictation?.engine ?? "no live", privacy: .public) engine, voice processing \(self.dictation?.processed == true ? "on" : "off", privacy: .public), vocabulary \(words.summary, privacy: .public)")
         show(.recording, language == .en ? "Listening…" : "Listening in \(language.name)…", detail: "Let go of \(key) when you are done.")
         meter = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
@@ -745,6 +760,10 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
         let live = dictation
         dictation = nil
         let loudest = live?.loudest
+        // The first 150 ms, measured by the tap: logged as numbers on every press, so VOICE_ONSET_DB can be tuned.
+        let onsetLevels = live?.onset.levels
+        let clipped = clippedStart(levels: onsetLevels, settings: settings)
+        recognitionLog.notice("hotkey press: \(describeOnset(onsetLevels, settings: self.settings), privacy: .public)")
         if !send {
             // Nothing of it is used or kept.
             listener.take()?.cancel()
@@ -779,14 +798,14 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
             }
             // A new press during the wait took over: this question is dropped, and its timer must not replace the new one.
             if Task.isCancelled { return }
-            await self.ask(audio, afterWake: false, language: language, press: serial, recordSeconds: length, recognised: recognised, liveEngine: engine, vocabulary: words, recognitionSeconds: recognitionSeconds, loudest: loudest)
+            await self.ask(audio, afterWake: false, language: language, press: serial, clippedStart: clipped, recordSeconds: length, recognised: recognised, liveEngine: engine, vocabulary: words, recognitionSeconds: recognitionSeconds, loudest: loudest)
         }
     }
 
     // ── Ask, answer, speak ────────────────────────────────────────────────────
 
     @MainActor
-    private func ask(_ audio: Data, afterWake: Bool, language: DictationLanguage = .en, press serial: Int = 0, recordSeconds: TimeInterval? = nil, recognised: Heard? = nil, liveEngine: HotkeyEngine = .missing, vocabulary words: [String] = [], recognitionSeconds: TimeInterval = 0, loudest: Float? = nil) async {
+    private func ask(_ audio: Data, afterWake: Bool, language: DictationLanguage = .en, press serial: Int = 0, clippedStart clipped: Bool = false, recordSeconds: TimeInterval? = nil, recognised: Heard? = nil, liveEngine: HotkeyEngine = .missing, vocabulary words: [String] = [], recognitionSeconds: TimeInterval = 0, loudest: Float? = nil) async {
         do {
             show(.working, "Transcribing…")
             var log = StepLog()
@@ -835,21 +854,22 @@ final class PushToTalk: NSObject, NSApplicationDelegate {
                 recognitionLog.notice("hotkey press: \(describeHotkeyResult(heard), privacy: .public)")
                 // Decided only now, after the wait: a press that was cancelled or replaced (its whole-recording pass
                 // ended while the next question was being recorded) does nothing at all, not even the notice below.
-                switch finishedPressAction(outcome, cancelled: Task.isCancelled, superseded: serial != pressSerial || recorder != nil) {
+                switch finishedPressAction(outcome, clippedStart: clipped, cancelled: Task.isCancelled, superseded: serial != pressSerial || recorder != nil) {
                 case .nothing:
                     recognitionLog.notice("hotkey press: dropped, a newer press took over")
                     return
-                case .holdBack(let text):
-                    // An approval the recogniser was not sure of ("send it" from a clipped "don't send it") is never
-                    // sent: he is asked to say it again clearly. The brain refuses one as well.
-                    recognitionLog.notice("hotkey press: held: unsure approval, \(heard?.words.count ?? 0, privacy: .public) words, average \(String(format: "%.2f", heard?.confidence ?? 0), privacy: .public)")
+                case .holdBack(let text, let reason):
+                    // An approval the recogniser was not sure of, or one whose start was clipped ("send it" from a
+                    // cut-off "don't send it"), is never sent: he is asked to say it again clearly. The brain refuses
+                    // an unsure one as well.
+                    recognitionLog.notice("hotkey press: \(heldLogCode(reason), privacy: .public), \(heard?.words.count ?? 0, privacy: .public) words, average \(String(format: "%.2f", heard?.confidence ?? 0), privacy: .public)")
                     heldBackApproval(text, language: language)
                     return
                 case .askAgain:
                     break
                 case .send(let text, _):
                     spoken = text
-                    certainty = QuestionCertainty(heard, outcome: outcome)
+                    certainty = QuestionCertainty(heard, outcome: outcome, clippedStart: clipped)
                 }
             }
             // The whole-recording try can take up to 15 seconds. If the key was pressed again meanwhile, this question
@@ -967,6 +987,7 @@ func runCheck(_ settings: Settings) -> Bool {
     print("keys        \(([DictationLanguage.en, .ar, .tr].compactMap { language in settings.hotkey(for: language).map { "\($0.label) \(language.name)" } }).joined(separator: ", ")) (taken from any other app that uses them)")
     print("voice proc. \(settings.voiceProcessing ? "on" : "off (VOICE_PROCESSING)")")
     print("short form  \(settings.shortForm ? "on (VOICE_SHORT_FORM)" : "off")")
+    print("onset check \(settings.onsetCheck ? "on" : "off (VOICE_ONSET_CHECK)"), speech at start from \(String(format: "%.1f", settings.onsetDB)) dBFS peak in the first 150 ms (VOICE_ONSET_DB, an unmeasured starting point)\(settings.onsetDBProblem.map { "  (\($0))" } ?? "")")
     // The path after following symlinks, and a count or a code only: the terms themselves are never printed.
     print("vocabulary  \(settings.vocabularyFile.map { $0.resolvingSymlinksInPath().path } ?? "no repo root found"): \(VocabularyStore(url: settings.vocabularyFile).current().summary)")
     print("env file    \(settings.envFile?.path ?? "not found (looked for .env.local next to pnpm-workspace.yaml)")")

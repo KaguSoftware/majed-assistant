@@ -40,8 +40,12 @@ final class AnalyzerDictation: @unchecked Sendable {
 
     /// Wake recordings use `AnalyzerPlan.wake` (no hint, no vocabulary, no voice processing, final results only), as
     /// before. The hotkey uses `AnalyzerPlan.hotkey`.
-    init(plan: AnalyzerPlan = .wake) {
+    /// The first 150 ms of the microphone tap, for the clipped-start check (the hotkey only).
+    private let onset: OnsetMeter?
+
+    init(plan: AnalyzerPlan = .wake, onset: OnsetMeter? = nil) {
         self.plan = plan
+        self.onset = onset
         locale = Locale(identifier: plan.locale)
         describe = plan.isHotkey ? describeHotkeyResult : { describeResult($0, mode: .english) }
         transcriber = DictationTranscriber(
@@ -175,6 +179,7 @@ final class AnalyzerDictation: @unchecked Sendable {
         node.installTap(onBus: 0, bufferSize: 2048, format: natural) { [weak self] buffer, _ in
             // The first channel is the voice; the analyzer wants one.
             guard let mono = firstChannel(buffer) else { return }
+            self?.onset?.add(mono)
             self?.feed(mono)
         }
         engine.prepare()
@@ -485,6 +490,8 @@ final class HotkeyListener {
     private var fresh: AnyObject?
     private let settings: Settings
     private let vocabulary: [String]
+    /// The first 150 ms of whichever tap listens. Set `onset.onWindowFilled` before `start`.
+    let onset = OnsetMeter()
 
     init(language: DictationLanguage, settings: Settings, vocabulary: [String]) {
         self.language = language
@@ -516,14 +523,14 @@ final class HotkeyListener {
 
     private func begin(microphone: Bool, onResult: ((String) -> Void)? = nil) -> Bool {
         if #available(macOS 26.0, *), NewEngine.shared.isReady(language) {
-            let dictation = AnalyzerDictation(plan: .hotkey(language, settings: settings, vocabulary: vocabulary, microphone: microphone))
+            let dictation = AnalyzerDictation(plan: .hotkey(language, settings: settings, vocabulary: vocabulary, microphone: microphone), onset: onset)
             if let onResult { dictation.onResult = { onResult(String($0.characters)) } }
             if microphone ? dictation.begin() : dictation.beginWithoutMicrophone() {
                 fresh = dictation
                 return true
             }
         }
-        let dictation = LiveDictation(locale: language.locale, vocabulary: vocabulary, voiceProcessing: microphone && settings.voiceProcessing)
+        let dictation = LiveDictation(locale: language.locale, vocabulary: vocabulary, voiceProcessing: microphone && settings.voiceProcessing, onset: onset)
         if let onResult { dictation.onResult = { _, result in onResult((result.isFinal ? "final: " : "partial: ") + result.bestTranscription.formattedString) } }
         guard microphone ? dictation.start() : dictation.startRecognisers() else { return false }
         old = dictation

@@ -124,18 +124,22 @@ struct QuestionCertainty: Equatable {
     /// The mean word confidence, 0 to 1.
     var average: Float
     var words: Int
+    /// He was already speaking in the first 150 ms (the start may be cut off). For the helper's own decision only:
+    /// never in the JSON, since the brain's `recognition` object is strict.
+    var clippedStart: Bool
 
-    init(unsure: Bool, average: Float, words: Int) {
+    init(unsure: Bool, average: Float, words: Int, clippedStart: Bool = false) {
         self.unsure = unsure
         self.average = average
         self.words = words
+        self.clippedStart = clippedStart
     }
 
     /// From a hotkey result and its outcome.
-    init(_ heard: Heard?, outcome: HotkeyOutcome) {
+    init(_ heard: Heard?, outcome: HotkeyOutcome, clippedStart: Bool = false) {
         var doubt = false
         if case .use(_, let unsure) = outcome { doubt = unsure }
-        self.init(unsure: doubt, average: heard?.confidence ?? 0, words: heard?.words.count ?? 0)
+        self.init(unsure: doubt, average: heard?.confidence ?? 0, words: heard?.words.count ?? 0, clippedStart: clippedStart)
     }
 
     /// A typed or corrected question: sure, its own words.
@@ -151,12 +155,16 @@ struct QuestionCertainty: Equatable {
 }
 
 /// The `recognition` field of the `/v1/chat` body: `{"unsure": Bool, "average": 0...1, "words": Int}`. The average is
-/// rounded to 3 decimals and kept between 0 and 1.
+/// kept between 0 and 1 and rounded DOWN to 3 decimals, so 0.4996 goes out as 0.499 and never passes the brain's
+/// `< 0.5` check as 0.500. `clippedStart` is not sent.
 func recognitionField(_ certainty: QuestionCertainty) -> [String: Any] {
     // No number at all (NaN) is never sure: 0 and unsure.
     let known = certainty.average.isFinite
-    // A decimal, so the JSON says 0.812 and not 0.81200000000000006.
-    let average = NSDecimalNumber(string: String(format: "%.3f", known ? Double(max(0, min(1, certainty.average))) : 0), locale: Locale(identifier: "en_US_POSIX"))
+    // From the Float's shortest decimal form ("0.9", not 0.89999997...), then cut to 3 decimals. A decimal, so the
+    // JSON says 0.812 and not 0.81200000000000006.
+    let clamped = known ? max(0, min(1, certainty.average)) : 0
+    let down = NSDecimalNumberHandler(roundingMode: .down, scale: 3, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)
+    let average = NSDecimalNumber(string: "\(clamped)", locale: Locale(identifier: "en_US_POSIX")).rounding(accordingToBehavior: down)
     return ["unsure": certainty.unsure || !known, "average": average, "words": max(0, certainty.words)]
 }
 
@@ -252,25 +260,40 @@ func hotkeyEventAction(_ event: HotkeyEvent, key: DictationLanguage, recording: 
     return .send
 }
 
+/// Why an approval was held back.
+enum HeldReason: Equatable {
+    /// The recogniser was not sure of it.
+    case unsure
+    /// He was already speaking in the first 150 ms: the start ("don't") may be cut off.
+    case clippedStart
+}
+
 /// What a finished hotkey press does once its recognition is in.
 enum FinishedPress: Equatable {
     /// Nothing at all: no panel, no speech, no menu change, nothing sent.
     case nothing
     case askAgain
-    case holdBack(String)
+    case holdBack(String, HeldReason)
     case send(String, unsure: Bool)
 }
 
 /// Only a press that is still the current one acts. A cancelled press, or one a newer press replaced (its slow
 /// whole-recording pass finished while the next question was being recorded), does nothing at all: a held-back
-/// notice spoken then would land on the new recording.
-func finishedPressAction(_ outcome: HotkeyOutcome, cancelled: Bool, superseded: Bool) -> FinishedPress {
+/// notice spoken then would land on the new recording. An approval is held back when the recogniser was unsure of it,
+/// or, whatever its confidence, when the start was clipped. Ordinary questions are sent either way.
+func finishedPressAction(_ outcome: HotkeyOutcome, clippedStart: Bool, cancelled: Bool, superseded: Bool) -> FinishedPress {
     if cancelled || superseded { return .nothing }
     switch outcome {
     case .askAgain: return .askAgain
-    case .use(let text, let unsure): return holdsBackApproval(outcome) ? .holdBack(text) : .send(text, unsure: unsure)
+    case .use(let text, let unsure):
+        if holdsBackApproval(outcome) { return .holdBack(text, .unsure) }
+        if clippedStart && looksLikeApproval(text) { return .holdBack(text, .clippedStart) }
+        return .send(text, unsure: unsure)
     }
 }
+
+/// The log code for a held-back approval.
+func heldLogCode(_ reason: HeldReason) -> String { reason == .unsure ? "held: unsure approval" : "held: clipped start" }
 
 /// The panel's words when a language key has no recogniser on this Mac, or nil when it has one.
 func missingLanguagePanel(_ language: DictationLanguage, engine: HotkeyEngine, downloading: Bool, key: String) -> (title: String, detail: String)? {
