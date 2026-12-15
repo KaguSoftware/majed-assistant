@@ -342,6 +342,8 @@ export function condenseMessages(question: string, tool: string, rendered: strin
 
 /** Tokens kept free for the answer itself. */
 export const REPLY_TOKENS = 2048;
+/** Added where a tool result was cut. */
+const CUT_NOTE = "[Cut here: the rest did not fit. Say this part may be incomplete.]";
 /** A tool result is never cut below this many characters. */
 const MIN_TOOL_CHARS = 600;
 /**
@@ -365,11 +367,19 @@ export function fitToContext(messages: OllamaMessage[], numCtx: number, toolChar
   if (over <= 0) return;
   // 1. The longest tool results, cut down evenly until it fits.
   const results = messages.filter((m) => m.role === "tool");
+  // A result a cut no longer shortens is left alone: the note made a cut result longer than the floor, so it was
+  // cut again forever and the whole brain froze (11 Dec).
+  const done = new Set<OllamaMessage>();
   while (over > 0) {
-    const longest = results.reduce<OllamaMessage | undefined>((a, m) => (m.content.length > (a?.content.length ?? 0) ? m : a), undefined);
+    const longest = results.reduce<OllamaMessage | undefined>((a, m) => (!done.has(m) && m.content.length > (a?.content.length ?? 0) ? m : a), undefined);
     if (!longest || longest.content.length <= MIN_TOOL_CHARS) break;
     const keep = Math.max(MIN_TOOL_CHARS, longest.content.length - over * 3 - 200, Math.floor(longest.content.length / 2));
-    longest.content = `${longest.content.slice(0, keep)}\n[Cut here: the rest did not fit. Say this part may be incomplete.]`;
+    const shorter = `${longest.content.slice(0, keep)}\n${CUT_NOTE}`;
+    if (shorter.length >= longest.content.length) {
+      done.add(longest);
+      continue;
+    }
+    longest.content = shorter;
     over = size() - budget;
   }
   // 2. Then the oldest earlier turns, as whole question-and-answer pairs.
