@@ -3,6 +3,25 @@
 The running notes between sessions: what changed last, what is waiting on me, and what was decided. Read this
 with the build order table in `docs/PLAN.md` at the start of a session. Newest entry first; keep each entry short.
 
+## 16 Dec 2026
+
+### Everything merged to main
+
+On main now: `lane/dictation-wave7` (plan, vocabulary, Whisper prompt, wiring, unsure approval, Swift helper, the
+updater fix), `lane/dictation-bakeoff`, the orchestrator prompt (`docs/prompts/dictation-orchestrator.md`), and two
+11 Dec fixes that never reached main: the context trim that looped forever and froze the brain (last commit of
+`fix/kaguos-terms`) and `helpers/sign.sh` reading `SIGN_IDENTITY` from `.env.local` (`fix/sign-identity-from-env`).
+`pnpm test` passed on the merge. Not merged, because their work is already on main in a later form: `lane/teams`,
+`lane/voice`, `lane/voice-live`, `lane/live-conversation`, the `review/fix-*` branches and `wip/kaguos-ground-truth`.
+
+The broken updater agent's dependency bump in the live clone is in `git stash` ("updater agent dependency bump"),
+not on main. Steps 3 and the merge and push in step 4 of the 15 Dec list below are done. What is left, in order:
+
+1. Step 1 below: stop the broken updater agent.
+2. Drop the stashed bump (`git stash drop`), or keep it with `git stash pop`, `pnpm test` and a commit.
+3. Step 4 below without its `git merge` and `git push` lines: install, build Push to Talk, restart the services.
+4. Step 6 below: `pnpm run autostart` for the fixed updater.
+
 ## 15 Dec 2026
 
 ### What is waiting on me, in order (the updater fix and dictation wave 7, branch `lane/dictation-wave7`)
