@@ -284,7 +284,7 @@ export interface RepoInfo {
   branches: string[];
   /** GitHub owners from the repo's `origin` remote, read from .git/config. */
   owners: string[];
-  /** When the repo was last used: the newest mtime of .git/HEAD, .git/index and .git/logs/HEAD; a project's folder mtime. 0 if unknown. */
+  /** When the repo was last used: the newest mtime of .git/HEAD, .git/index and .git/logs/HEAD; a project's newest direct child (never .DS_Store). 0 if unknown. */
   touchedMs: number;
   /** When each branch was last used: the mtime of the HEAD (repo or worktree) that has it checked out. */
   branchTouched: Record<string, number>;
@@ -358,9 +358,11 @@ export async function listRepos(dir: string): Promise<RepoInfo[]> {
     }
     if (container) repos.push(...childRepos);
     else if (name.length >= MIN_PROJECT_NAME) {
-      // A project's last use: the newest mtime of the folder and its direct children (no recursion, symlinks not followed).
-      const times = await Promise.all([folder, ...children.map((c) => path.join(folder, c))].map(async (f) => (await lstatOf(f))?.mtimeMs ?? 0));
-      repos.push({ name, git: false, branches: [], owners: [], touchedMs: Math.max(...times), branchTouched: {} });
+      // A project's last use: the newest mtime of its direct children (no recursion, symlinks not followed). The folder's own
+      // mtime is not used while it has children: Finder creating .DS_Store would make an old project look used today.
+      const times = await Promise.all(children.map(async (c) => (await lstatOf(path.join(folder, c)))?.mtimeMs ?? 0));
+      const own = (await lstatOf(folder))?.mtimeMs ?? 0;
+      repos.push({ name, git: false, branches: [], owners: [], touchedMs: times.length > 0 ? Math.max(...times) : own, branchTouched: {} });
     }
   }
   return repos;

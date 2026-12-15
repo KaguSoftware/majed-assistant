@@ -708,6 +708,19 @@ describe("vocabulary ranking of projects with repos, and ties by recency", () =>
     const { vocabulary } = await gen(dir);
     expect(vocabulary.terms.find((t) => t.term === "DeepProject")!.priority).toBe(50);
   });
+  it("vocabulary ranking: a .DS_Store created now does not make an old project look used (folder and child dated 2025-01-01)", async () => {
+    const dir = path.join(root, "mixed-ds");
+    for (let i = 0; i < 12; i++) await repoAged(dir, `recent-repo-${String(i).padStart(2, "0")}`, 1 + i);
+    await projectAged(dir, "OldFinderProject", 700, 700);
+    const old = new Date("2025-01-01T00:00:00Z");
+    await utimes(path.join(dir, "OldFinderProject", "notes.txt"), old, old);
+    await utimes(path.join(dir, "OldFinderProject"), old, old);
+    await writeFile(path.join(dir, "OldFinderProject", ".DS_Store"), "x");
+    const repo = (await listRepos(dir)).find((r) => r.name === "OldFinderProject")!;
+    expect(repo.touchedMs).toBe(old.getTime());
+    const { vocabulary } = await gen(dir);
+    expect(vocabulary.terms.find((t) => t.term === "OldFinderProject")!.priority).toBe(50);
+  });
   it("vocabulary ranking: of two repos at 80, the more recent one comes first in the file and in topTerms", async () => {
     const dir = path.join(root, "mixed-4");
     // names run opposite to age: the older repo sorts first alphabetically
