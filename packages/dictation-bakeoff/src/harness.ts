@@ -25,6 +25,7 @@ export const RowSchema = z.object({
   speedComparable: z.boolean(),
   firstDeltaSeconds: z.number().nonnegative().optional(),
   lagSeconds: z.number().nonnegative().optional(),
+  note: z.string().optional(),
   refWords: z.number().int().nonnegative(),
   errors: z.number().int().nonnegative(),
   wer: z.number().nonnegative(),
@@ -106,6 +107,7 @@ export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string,
     speedComparable,
     ...(extras.firstDeltaSeconds !== undefined ? { firstDeltaSeconds: extras.firstDeltaSeconds } : {}),
     ...(extras.lagSeconds !== undefined ? { lagSeconds: extras.lagSeconds } : {}),
+    ...(extras.note !== undefined ? { note: extras.note } : {}),
     refWords: e.refWords,
     errors: errorCount(e),
     wer: e.refWords === 0 ? 0 : errorCount(e) / e.refWords,
@@ -129,6 +131,7 @@ export function scoreRow(engine: string, clip: ScriptedClip, hypothesis: string,
 export interface RowExtras {
   firstDeltaSeconds?: number | undefined;
   lagSeconds?: number | undefined;
+  note?: string | undefined;
 }
 
 export interface VocabularyUse {

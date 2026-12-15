@@ -316,7 +316,8 @@ describe("runners", () => {
       calls.push([...a]);
       const i = a.indexOf("--vocabulary");
       if (i >= 0) fileDuring = await readFile(a[i + 1]!, "utf8");
-      return { stdout: 'outcome: used\ntext: "hi"\n', stderr: "" };
+      const vocabularyLine = i >= 0 ? "vocabulary /tmp/v.json (--vocabulary): 3 terms" : "vocabulary off (--no-vocabulary)";
+      return { stdout: `${vocabularyLine}\noutcome: used\ntext: "hi"\n`, stderr: "" };
     };
     const settings = { helper: "/h", exec, exists: () => true };
     await appleRunner(settings, false).transcribe(wavClip, { lang: "tr" });

@@ -3,24 +3,23 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 
 // Own copy of the vocabulary contract for this package. packages/voice/src/vocabulary.ts will replace it.
+/** The contract's rules, as strict as the helper's and the brain's readers: they reject the whole file otherwise. */
 export const VocabularyTermSchema = z.object({
   term: z.string().min(1),
-  spoken: z.array(z.string()),
+  /** At least one lowercase spoken form. */
+  spoken: z.array(z.string().min(1).refine((v) => v === v.toLowerCase(), "spoken forms are lowercase")).min(1),
   heardAs: z.array(z.string()),
   source: z.enum(["repo", "branch", "pr", "person", "terms", "manual"]),
-  priority: z.number().min(0).max(100),
+  priority: z.number().int().min(0).max(100),
 });
 export type VocabularyTerm = z.infer<typeof VocabularyTermSchema>;
 
 export const VocabularySchema = z.object({
   version: z.literal(1),
-  generatedAt: z.string(),
+  generatedAt: z.iso.datetime({ offset: true }),
   terms: z.array(VocabularyTermSchema),
 });
 export type Vocabulary = z.infer<typeof VocabularySchema>;
-
-/** Priority by source type, the same rule the live generator uses. It never looks at what the script says. */
-export const SOURCE_PRIORITY: Record<VocabularyTerm["source"], number> = { terms: 100, repo: 80, person: 70, branch: 60, pr: 40, manual: 50 };
 
 /** How the sources take turns, so any prefix of the list is a fair mix: glossary, repo, glossary, person, repo, ... */
 export const INTERLEAVE: readonly VocabularyTerm["source"][] = ["terms", "repo", "terms", "person", "repo", "terms", "branch", "repo", "terms", "pr"];

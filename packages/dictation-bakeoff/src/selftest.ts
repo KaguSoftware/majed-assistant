@@ -70,6 +70,7 @@ async function main(): Promise<void> {
       onProgress: (m) => console.error(m),
     });
     console.log(markdownReport(result, { generatedAt: new Date().toISOString(), clipCount: clips.length }));
+    for (const engine of ["apple+strings"]) console.log(`Helper vocabulary line for ${engine}: ${result.rows.find((r) => r.engine === engine && r.note)?.note ?? "none reported"}`);
     console.log("Transcripts (synthetic clips):");
     for (const r of result.rows) console.log(`  ${r.engine} ${r.clipId}: ${r.error ? `ERROR ${r.error}` : JSON.stringify(r.hypothesis)}  (reference: ${JSON.stringify(r.reference)})`);
     const ran = result.rows.length > 0;

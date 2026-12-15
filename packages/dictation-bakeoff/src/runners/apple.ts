@@ -75,7 +75,11 @@ export function appleRunner(settings: AppleSettings, withStrings: boolean): Runn
         const heard = parseDictateTest(stdout);
         if (!heard) throw new Error(`no outcome line in --dictate-test output:\n${stdout.slice(0, 300)}`);
         if (heard.kind === "missing") throw new UnavailableError(heard.reason);
-        return { text: heard.text, seconds: heard.seconds };
+        const line = stdout.split("\n").find((l) => l.startsWith("vocabulary "));
+        // A "+" run that did not get its list must never be scored, and a plain run must really have had none.
+        if (withStrings && !(line && /\(--vocabulary\): \d+ terms$/.test(line))) throw new Error(`the helper did not load the vocabulary: ${line ?? "no vocabulary line in its output"}`);
+        if (!withStrings && line !== "vocabulary off (--no-vocabulary)") throw new Error(`the helper's vocabulary was not off: ${line ?? "no vocabulary line in its output"}`);
+        return { text: heard.text, seconds: heard.seconds, ...(line ? { note: line } : {}) };
       } finally {
         if (dir) await rm(dir, { recursive: true, force: true });
       }

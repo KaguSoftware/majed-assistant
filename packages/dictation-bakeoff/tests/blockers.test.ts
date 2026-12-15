@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_VOCABULARY_FILE } from "../src/paths.ts";
-import { parseDictateTest } from "../src/runners/apple.ts";
+import { appleRunner, parseDictateTest } from "../src/runners/apple.ts";
 import { whisperRunner } from "../src/runners/whisper.ts";
 import { loadScript } from "../src/script.ts";
-import { loadVocabulary, sharedVocabulary } from "../src/vocabulary.ts";
+import { VocabularySchema, loadVocabulary, sharedVocabulary } from "../src/vocabulary.ts";
 
-const FROZEN_VOCABULARY_SHA256 = "67ba276ae62a7fbcaef71b57577e249f9368548823e2f5d133a101f86f2b79e5";
+const FROZEN_VOCABULARY_SHA256 = "c24318e9c4fb87351a90237b50d94d1fcb2de00addfe74253313ec653818bc0b";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
 
@@ -48,9 +48,19 @@ describe("blocker 1: the vocabulary is not the answer list, and one order serves
     const vocab = await loadVocabulary(DEFAULT_VOCABULARY_FILE);
     expect(vocab.slice(0, 10).map((t) => t.source)).toEqual(["terms", "repo", "terms", "person", "repo", "terms", "branch", "repo", "terms", "pr"]);
   });
-  it("vocabulary: priorities follow the source-type rule and never the script", async () => {
-    const rule = { terms: 100, repo: 80, person: 70, branch: 60, pr: 40 } as Record<string, number>;
-    for (const t of await loadVocabulary(DEFAULT_VOCABULARY_FILE)) expect(t.priority, t.term).toBe(rule[t.source]);
+  it("vocabulary file: passes the strict contract (spoken forms, ISO date, integer priorities, known sources)", async () => {
+    const parsed = VocabularySchema.safeParse(JSON.parse(readFileSync(DEFAULT_VOCABULARY_FILE, "utf8")));
+    expect(parsed.success, parsed.success ? "" : parsed.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")).toBe(true);
+  });
+  it("vocabulary file: real spoken forms, and priorities that never rise down the file so every reader keeps the shared order", async () => {
+    const terms = JSON.parse(readFileSync(DEFAULT_VOCABULARY_FILE, "utf8")).terms as { term: string; spoken: string[]; priority: number }[];
+    const spoken = new Map(terms.map((t) => [t.term, t.spoken]));
+    expect(spoken.get("TouchPadel")).toContain("touch padel");
+    expect(spoken.get("kagu-os")).toContain("kagu os");
+    expect(spoken.get("lane/voice")).toContain("lane slash voice");
+    expect(spoken.get("GitHub")).toContain("git hub");
+    for (const t of terms) expect(t.spoken.length, t.term).toBeGreaterThan(0);
+    for (let i = 1; i < terms.length; i++) expect(terms[i]!.priority, terms[i]!.term).toBeLessThanOrEqual(terms[i - 1]!.priority);
   });
   it("vocabulary: about 150 terms, answers are a minority of the shared top 100", async () => {
     const vocab = await loadVocabulary(DEFAULT_VOCABULARY_FILE);
@@ -61,6 +71,20 @@ describe("blocker 1: the vocabulary is not the answer list, and one order serves
 });
 
 describe("blocker 2: apple runner reads the helper's real output", () => {
+  it("apple +strings: a helper that says its vocabulary is 'none (bad_spoken)' fails the run instead of scoring it", async () => {
+    const stdout = readFileSync(join(import.meta.dirname, "fixtures", "apple-en-vocabulary-rejected.txt"), "utf8");
+    const exec = async () => ({ stdout, stderr: "" });
+    await expect(appleRunner({ helper: "/h", exec, exists: () => true }, true).transcribe({ id: "x", path: "/x.wav", durationSeconds: 1 }, { lang: "en", vocabulary: [] })).rejects.toThrow(/did not load the vocabulary.*bad_spoken/);
+  });
+  it("apple +strings: the helper's 'N terms' line is kept as a note on the row, and plain apple must say vocabulary off", async () => {
+    const good = readFileSync(join(import.meta.dirname, "fixtures", "apple-en-vocabulary.txt"), "utf8");
+    const plain = readFileSync(join(import.meta.dirname, "fixtures", "apple-en-no-vocabulary.txt"), "utf8");
+    const clip = { id: "x", path: "/x.wav", durationSeconds: 1 };
+    const withList = await appleRunner({ helper: "/h", exec: async () => ({ stdout: good, stderr: "" }), exists: () => true }, true).transcribe(clip, { lang: "en", vocabulary: [] });
+    expect(withList.note).toMatch(/^vocabulary .*: 95 terms$/);
+    await expect(appleRunner({ helper: "/h", exec: async () => ({ stdout: good, stderr: "" }), exists: () => true }, false).transcribe(clip, { lang: "en" })).rejects.toThrow(/vocabulary was not off/);
+    await expect(appleRunner({ helper: "/h", exec: async () => ({ stdout: plain, stderr: "" }), exists: () => true }, true).transcribe(clip, { lang: "en", vocabulary: [] })).rejects.toThrow(/did not load the vocabulary/);
+  });
   it("apple: --no-vocabulary output gives the text: line (what the hotkey would send) and the live seconds", () => {
     expect(parseDictateTest(fixture("apple-en-no-vocabulary.txt"))).toEqual({ kind: "text", text: "Open the portal request for K-OS", seconds: 0.11 });
   });

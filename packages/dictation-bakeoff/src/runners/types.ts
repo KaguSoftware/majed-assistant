@@ -26,6 +26,8 @@ export const TranscriptionSchema = z.object({
   firstDeltaSeconds: z.number().nonnegative().optional(),
   /** Streaming engines: seconds from the last audio chunk to the completed transcript. */
   lagSeconds: z.number().nonnegative().optional(),
+  /** What the tool said about the vocabulary it was given (Apple's `vocabulary …: N terms` line): a count, never a term. */
+  note: z.string().optional(),
 });
 export type Transcription = z.infer<typeof TranscriptionSchema>;
 
