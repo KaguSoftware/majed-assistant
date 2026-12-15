@@ -10,42 +10,77 @@ with the build order table in `docs/PLAN.md` at the start of a session. Newest e
 What changed, by branch:
 
 - `lane/dictation-plan`: the Round 3 plan in `docs/PLAN.md`.
-- `lane/dictation-wire` (with `lane/dictation-vocabulary` and `lane/dictation-whisper-prompt`): the generated `data/vocabulary.json` (repos, branches, PRs I authored, Kagu OS names, `prompts/terms.json`), the Whisper prompt for English and unmarked clips, and the wiring.
-- `lane/dictation-unsure-approval`: the brain refuses a spoken approval the recogniser was unsure of. After a brain restart a spoken approval approves nothing and says so.
+- `lane/dictation-wire` (with `lane/dictation-vocabulary` and `lane/dictation-whisper-prompt`): the generated `data/vocabulary.json` (repos, branches, PRs I authored or by authors I list in `VOCABULARY_PR_AUTHORS`, Kagu OS names, `prompts/terms.json`), the Whisper prompt for English and unmarked clips, and the wiring.
+- `lane/dictation-unsure-approval`: the brain refuses a spoken approval the recogniser was unsure of. After a brain restart, a clear "approved" no longer reaches a draft whose approval I was asked to repeat before the restart; it tells me the draft is still in my approvals. A clear approval of a fresh draft works as always.
 - `lane/dictation-helper`: the Swift helper. One key per language (English, Arabic, Turkish), the 3-word and confidence gates gone from the hotkey, voice processing, an unsure or clipped approval held back, vocabulary for Apple's engine.
-- On the integration branch: a test that fails if the helper's approval words drift from the brain's (`apps/brain/src/voice-approval-swift-drift.test.ts`), the doctor's recognition lines and hints now say which hotkey keys are on and that `VOICE_APPLE_MODE` is the wake phrase only, and the new settings in `packages/voice/README.md` and `.env.example`.
+- On the integration branch: the helper's approval matcher is checked against the brain's own answers. `apps/brain/fixtures/voice-approval-cases.json` holds 2750 cases from `isApprovalCommand`; a brain test fails when it is out of date (`pnpm --filter brain approval:cases` rewrites it), and the helper's `--self-test` fails when `looksLikeApproval` disagrees with any case. The word-list test (`apps/brain/src/voice-approval-swift-drift.test.ts`) stays too.
+- The doctor says per key whether it works: a key works when the newer engine has its language (pressing the key downloads it) or the older recogniser does. The wake phrase is judged on the older recogniser alone, and `VOICE_APPLE_MODE` is the wake phrase only. The new settings are in `packages/voice/README.md` and `.env.example`.
 - Swift was built with `swift build -c release` and passed `--self-test`. `build.sh` and signing were not run.
 
 Waiting on me, in this order:
 
-1. Review and merge `lane/dictation-wave7`. `lane/dictation-bakeoff` is separate and is not in it.
-2. In the live clone, install and rebuild the helper. Signing resets the helper's Microphone and Speech Recognition permissions, so I have to grant both again when macOS asks.
+1. Review `lane/dictation-wave7`. `lane/dictation-bakeoff` is separate and is not in it.
+2. Decide the dependency bump in the live clone (my call). Right now `~/Developer/repos/majed-assistant` is on `main` with uncommitted bumps in `apps/brain/package.json` and `pnpm-lock.yaml` (hono 4.13.27, @hono/node-server 2.1.13, tsx 4.23.16) and an untracked `docs/prompts/dictation-orchestrator.md`. The updater (`apps/brain/src/updater.ts`, every 300 s) refuses to pull while any tracked file is modified, so it is blocked now and says so only in `data/updater.log`. Untracked files do not block it. Either keep the bump:
 
 ```
 cd ~/Developer/repos/majed-assistant
-pnpm install --frozen-lockfile --offline
-packages/voice/helper/build.sh
-launchctl kickstart -k gui/$(id -u)/com.majed.assistant.push-to-talk
-launchctl kickstart -k gui/$(id -u)/com.majed.assistant.brain
+git add apps/brain/package.json pnpm-lock.yaml
+git commit -m "chore: bump hono, @hono/node-server and tsx"
+git push origin main
 ```
 
-3. Run the doctor. The vocabulary line should read "N terms, updated Xs ago" once the brain has written the file (it writes at start and every hour). The on-device recognition line should list which hotkey keys are on.
+or drop it:
+
+```
+cd ~/Developer/repos/majed-assistant
+git restore apps/brain/package.json pnpm-lock.yaml
+```
+
+3. Bring the merge in, one of two ways, never both. Rebuilding signs the helper again. The updater loads `.env.local`, where `SIGN_IDENTITY` is set, so its rebuild keeps the same signature and my Microphone and Speech Recognition permissions. A build without `SIGN_IDENTITY` signs ad hoc, which resets both, and the next build with it resets them again.
+
+   a. Let the updater do it. Merge in the wave 7 worktree and fast-forward `main` on GitHub; the clone stays untouched and clean. Within 5 minutes the updater fast-forwards the clone, runs `pnpm install --frozen-lockfile` (`apps/brain/package.json` changed), rebuilds the helper with `build.sh`, restarts the brain and the three live talk agents, quits Push to Talk and opens the new build. It does not run `pnpm run autostart` (no launchd file changed) and it does not run the doctor. It writes each step to `data/updater.log` and shows a notification.
+
+```
+cd ~/Developer/repos/majed-assistant-worktrees/dictation-wave7
+git merge --no-edit main
+git push origin lane/dictation-wave7:main
+tail -f ~/Developer/repos/majed-assistant/data/updater.log
+```
+
+   b. Do it by hand in the clone. The push comes last: until then `main` here has commits that are not on GitHub, so the updater skips, and after it there is nothing left for it to pull.
+
+```
+cd ~/Developer/repos/majed-assistant
+git merge --no-edit lane/dictation-wave7
+pnpm install --frozen-lockfile --offline
+SIGN_IDENTITY="Majed Assistant Local" packages/voice/helper/build.sh
+pkill -x push-to-talk
+open ~/Developer/repos/majed-assistant/packages/voice/helper/.build/PushToTalk.app
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.brain
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.livekit
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.voice-live-worker
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.voice-live-page
+git push origin main
+```
+
+   There is no `com.majed.assistant.push-to-talk` launchd agent on this Mac: Push to Talk runs as an app started with `open`, so it is restarted with `pkill` and `open`, as the updater does.
+4. Run the doctor. The vocabulary line should read "N terms, updated Xs ago" once the brain has written the file (it writes at start and every hour). The on-device recognition line should list which hotkey keys are on.
 
 ```
 pnpm run doctor
 ```
 
-4. Try "push it" and "open a PR on Kagu OS" on the hotkey. Then make a draft and say "approved" clearly, then try a mumbled approval and check that it is held back and I am told to say it again.
-5. Read my per-press onset levels and tune `VOICE_ONSET_DB` (default -30, unmeasured). If every spoken approval is held back, the two ways out are `VOICE_PROCESSING=off` or `VOICE_ONSET_CHECK=off` in `.env.local`.
+5. Try "push it" and "open a PR on Kagu OS" on the hotkey. Then make a draft and say "approved" clearly, then try a mumbled approval and check that it is held back and I am told to say it again.
+6. Read my per-press onset levels and tune `VOICE_ONSET_DB` (default -30 dBFS, unmeasured). Raising it towards 0 (for example -20) holds back less; lowering it holds back more. `VOICE_ONSET_CHECK=off` switches off both the clipped-start hold-back and the hold-back when the start could not be measured. If the onset lines say `speech at start: unknown` with hundreds of ms of leading zeros, the microphone is slow to start (voice processing warming up), and that is the one case where `VOICE_PROCESSING=off` is worth trying.
 
 ```
 log show --last 1d --predicate 'subsystem == "com.majed.assistant.push-to-talk"' | grep 'onset'
 ```
 
-6. If I want the Arabic and Turkish keys, install their dictation models: System Settings > Keyboard > Dictation (the helper's own message says to add the language there). This Mac has only English now (`--recognisers`: en-US ok, ar-SA and tr-TR missing).
-7. Record the bake-off clips: commands in the bake-off entry below.
+7. For the Arabic and Turkish keys, either press the key once (its model downloads, the panel says so, and the key works a minute or two later) or add the language in System Settings > Keyboard > Dictation. The wake phrase needs the System Settings way: it uses the older recogniser, which pressing a key does not install. This Mac has only English now (`--recognisers`: en-US ok, ar-SA and tr-TR missing for both engines).
+8. Record the bake-off clips: commands in the bake-off entry below.
 
-Not verified by anyone: a real microphone, the real keys, voice processing in a real room, the correction dialog, Arabic and Turkish recognition, and the real Kagu OS and `gh` reads inside the live brain (they ran once on a test brain: 24 names, 0 PRs).
+Not verified by anyone: a real microphone, the real keys, voice processing in a real room, the correction dialog, Arabic and Turkish recognition, the real Kagu OS and `gh` reads inside the live brain (they ran once on a test brain: 24 names, 0 PRs), the doctor's key lines against the newer engine on a real install, the `recognition` field on a running brain (checked against the schema and on a test brain only), the restart line on the live brain, the Whisper glossary on a real phone clip, and the vocabulary on a live press.
 
 Found and decided:
 

@@ -57,7 +57,7 @@ Settings, read from `.env.local` at the repo root when it starts (real environme
 | `VOICE_HOTKEY_TR` | `ctrl+opt+t` | The Turkish key, same rule. A language whose on-device dictation model is missing turns off only its own key. |
 | `VOICE_PROCESSING` | `on` | Apple's voice processing (echo and noise removal) on the hotkey's microphone. `off` turns it off. |
 | `VOICE_SHORT_FORM` | `off` | `on` sets `.shortForm` on the hotkey's recogniser. With it on the recogniser never finalises and there are no live words, so every spoken approval is held back. Leave it off. |
-| `VOICE_ONSET_CHECK` | `on` | Holds back an approval when I was already speaking in the first 150 ms of the press (the start was probably clipped). `off` switches the check off. |
+| `VOICE_ONSET_CHECK` | `on` | Holds back an approval when I was already speaking in the first 150 ms of the press (the start was probably clipped), and also when the start could not be measured (no live tap, a press shorter than the window, or the microphone gave no sound in time). `off` switches both off. |
 | `VOICE_ONSET_DB` | `-30` | The peak level, from -60 to 0 dBFS, that counts as speech in those first 150 ms. An unmeasured starting point: tune it from the per-press levels in the log (the `log show` line `--check` prints). |
 | `VOCABULARY_REPOS_DIR` | `~/Developer/repos` | Read by the brain, not the helper. The folder whose repo names go into `data/vocabulary.json`. |
 | `VOCABULARY_PR_AUTHORS` | none | Read by the brain. Extra GitHub logins, comma-separated, whose open PR titles may feed the vocabulary besides mine. Bots never count. |

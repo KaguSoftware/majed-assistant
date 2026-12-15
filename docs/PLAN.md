@@ -480,9 +480,9 @@ brain → client   {"type":"partial","text":"…"}   replaces the previous parti
 ### Decided and found on 15 Dec (wave 7)
 
 - `.shortForm` is a setting, off by default (`VOICE_SHORT_FORM`). With it on the recogniser never finalises and there are no live words, so every spoken approval is held back.
-- The brain refuses a spoken approval the recogniser was unsure of. The helper holds back an unsure approval and one whose start was clipped (speech in the first 150 ms), and tells me to say it again clearly. After a brain restart a spoken approval approves nothing and says so.
+- The brain refuses a spoken approval the recogniser was unsure of. The helper holds back an unsure approval and one whose start was clipped (speech in the first 150 ms), and tells me to say it again clearly. After a brain restart, a clear "approved" no longer reaches a draft whose approval I was asked to repeat before the restart; it tells me the draft is still in my approvals. A clear approval of a fresh draft works as always.
 - The Whisper prompt is sent for English and unmarked clips only. Whisper's window fits about 15 terms, ranked by recent use.
-- The vocabulary drops any outside term (GitHub, Kagu OS) that contains an approval or command word. PR words come only from PRs I authored.
+- The vocabulary drops any outside term (GitHub, Kagu OS) that contains an approval or command word. PR words come only from PRs I authored or by authors I list in `VOCABULARY_PR_AUTHORS`.
 - Known limits: a cut that lands in a pause can still pass the clipped-start check. A noisy room can hold every approval until `VOICE_ONSET_DB` is tuned (its -30 is unmeasured). The live vocabulary has no generic tool words like PR or GitHub unless I add them to `prompts/terms.json`.
 
 ### Later, only when I ask
