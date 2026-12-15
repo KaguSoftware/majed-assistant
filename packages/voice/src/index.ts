@@ -23,6 +23,7 @@ export * from "./voices.js";
 export { createWhisperServer, type WhisperEngine } from "./whisper-server.js";
 export { createDoctorChecks } from "./doctor.js";
 export { systemRun, type Run } from "./run.js";
+export * from "./vocabulary.js";
 
 /** Voice has no tools for Qwen to call. Its endpoints are the routes below, and its checks show up in `pnpm run doctor`. */
 export const createToolPackage: ToolPackageFactory = (host) => {
