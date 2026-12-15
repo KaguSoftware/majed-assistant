@@ -82,7 +82,7 @@ On top of that, a server-side allowlist names the tables and columns each tool m
 | create\_reminder, add\_comms\_note, add\_pinboard\_note | Write, needs approval | reminders, comms\_notes, pinboard\_notes |
 | set\_milestone\_status | Write, needs approval | project\_milestones |
 
-Off limits to every tool: project\_secrets, contracts, transactions, payment edits, memberships, and deleting any row. Changes to those stay manual in Kagu OS. Profiles are read-only and narrow (approved 10 Dec): a team member's id, name and kind, so create\_debug\_task can assign a task to a teammate by name; nothing else is read and nothing is written. Second approved use (15 Dec): the same read, as me, of `id` and `full_name` only, to put teammates' names in the dictation vocabulary.
+Off limits to every tool: project\_secrets, contracts, transactions, payment edits, memberships, and deleting any row. Changes to those stay manual in Kagu OS. Profiles are read-only and narrow (approved 10 Dec): a team member's id, name and kind, so create\_debug\_task can assign a task to a teammate by name; nothing else is read and nothing is written. Second approved use (15 Dec): a read, as me, of `id` and `full_name` only, to put teammates' names in the dictation vocabulary.
 
 My Kagu OS session's refresh token is stored in the macOS Keychain, never in the database or in a prompt.
 
@@ -174,7 +174,7 @@ Three screens to start:
 
 **Live conversation, later.** After push-to-talk works, a hands-free mode where I just talk and it talks back, like a phone call, and I can interrupt it mid-sentence. Same pieces: Whisper, Qwen and the macOS voices, plus streaming and turn-taking from an open-source voice framework (Pipecat or LiveKit Agents). Voice activity detection decides when I've stopped talking, Qwen's answer is spoken sentence by sentence as it streams, and speaking over it stops it. Audio runs over WebRTC between the Kagu OS app and my Mac. Expect about a second or two of delay and a less natural voice than a commercial assistant. "Ask Claude" still works by voice, just slower.
 
-Memory on my 36 GB: Qwen3 8B about 6 GB, bge-m3 about 1 GB and Whisper 1 to 2 GB, about 9 GB in all, which leaves plenty of room for Claude Code. With Qwen3 30B-A3B, the default since 9 Dec (Round 2), about 18 GB while it's loaded; it unloads a few minutes after the last answer, or on "offload now". If the bake-off confirms them, the two Round 3 speech models add about 3.5 GB beside the 30B's 18 GB.
+Memory on my 36 GB: Qwen3 8B about 6 GB, bge-m3 about 1 GB and Whisper 1 to 2 GB, about 9 GB in all, which leaves plenty of room for Claude Code. With Qwen3 30B-A3B, the default since 9 Dec (Round 2), about 18 GB while it's loaded; it unloads a few minutes after the last answer, or on "offload now". If the bake-off confirms them, the two Round 3 speech models add about 3.5 GB beside the 30B's 18 GB, about 23 to 25 GB in all with the 30B.
 
 **Urgent alerts are push notifications, free.** No phone calls and no Twilio. Urgent events, such as a message from someone on my priority list, a client emergency or a finished coding task, send a push notification to the Kagu OS app, which already has push tokens. They go only to my own devices' tokens, never to other admins. Everything else goes into the Today summary.
 
@@ -442,7 +442,7 @@ Everything is free and local. No paid APIs and no cloud speech.
 - **Final pass:** Qwen3-ASR 1.7B. It re-reads the whole clip when I let go of the key, with my vocabulary as context text. Checked 15 Dec: mlx-audio's HTTP server drops the vocabulary for Qwen3-ASR. The model takes it as `system_prompt` or `hotwords`, which can be reached from the command line. So a long-running service with vocabulary needs either a small Python script of ours or a patch, which needs my OK (not given). Speed on this Mac is not measured yet.
 - **Repair:** a dictionary layer first, then the local Qwen, which may change only words that sound like a listed term.
 - **Fallback:** Apple `DictationTranscriber` with the same vocabulary.
-- **Bake-off alternatives:** Granite Speech 5.0 2B, Cohere Transcribe 2.0, Whisper large-v3-turbo with a prompt, and Apple with contextual strings.
+- **Bake-off alternatives:** Granite Speech 5.0 2B (not in this bake-off: not downloaded for now, 5 GB), Cohere Transcribe 2.0, Whisper large-v3-turbo with a prompt, and Apple with contextual strings.
 
 The vocabulary is a generated `vocabulary.json`: repo names, branch names, open PR titles, Kagu OS people and `prompts/terms.json`, each with spoken forms, known mishearings and a priority so the top 100 can be cut for Apple. For the people, only `id` and `full_name` are read from `profiles`, as me, and only `full_name` goes into the local file. This is a new approved use of profile reads (15 Dec).
 
@@ -466,7 +466,7 @@ brain → client   {"type":"partial","text":"…"}   replaces the previous parti
 
 ### Rules
 
-- The speech pipeline never writes audio or transcripts to any log or to Supabase, and audio goes only to localhost. The text I send is then handled like a typed message, as today (decided 15 Dec).
+- The speech pipeline never writes audio or transcripts to any log or to Supabase, and, on the Mac, it sends audio only to services on localhost; audio from my phone reaches the Mac the way it does today. The text I send is then handled like a typed message, as today (decided 15 Dec).
 - Vocabulary terms that come from GitHub or Kagu OS are untrusted data: wrapped and labelled in any prompt.
 - The repair step may only swap in a term from the list.
 - The bake-off clips are never training data.
