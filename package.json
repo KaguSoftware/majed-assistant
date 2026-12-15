@@ -13,7 +13,10 @@
     "doctor": "pnpm --filter brain run doctor",
     "login": "tsx apps/brain/src/login-cli.ts",
     "brain": "pnpm --filter brain start",
-    "autostart": "tsx apps/brain/src/autostart.ts"
+    "autostart": "tsx apps/brain/src/autostart.ts",
+    "dictation:record": "pnpm --filter @assistant/dictation-bakeoff run record",
+    "dictation:bakeoff": "pnpm --filter @assistant/dictation-bakeoff run bakeoff",
+    "dictation:selftest": "pnpm --filter @assistant/dictation-bakeoff run selftest"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",

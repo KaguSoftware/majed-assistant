@@ -1,0 +1,9 @@
+speech recognition permission: not allowed (0); the older engine cannot run, the new one does not need it
+vocabulary /tmp/bakeoff-apple-x/vocabulary.json (--vocabulary): none (bad_spoken)
+clip 2.3s, locale en (en-US), engine new
+ 2.42s key let go
+new engine live (0.11s after letting go): "Open the portal request for K-OS"
+live verdict: en-US final, 6 words, average 0.57, lowest 0.07: used
+new engine recording: "Open the portal request for Kalu OS" — en-US final, 7 words, average 0.57, lowest 0.27: used
+outcome: used
+text: "Open the portal request for K-OS"

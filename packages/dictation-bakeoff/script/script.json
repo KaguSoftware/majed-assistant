@@ -1,0 +1,817 @@
+{
+ "version": 1,
+ "sentences": [
+  {
+   "id": "s01",
+   "lang": "en",
+   "category": "short",
+   "text": "push it",
+   "terms": []
+  },
+  {
+   "id": "s02",
+   "lang": "en",
+   "category": "short",
+   "text": "offload",
+   "terms": [],
+   "accept": [
+    "off load"
+   ]
+  },
+  {
+   "id": "s03",
+   "lang": "en",
+   "category": "short",
+   "text": "open PRs",
+   "terms": [
+    "PRs"
+   ],
+   "spoken": "open P Rs",
+   "accept": [
+    "open P Rs",
+    "open P.Rs"
+   ]
+  },
+  {
+   "id": "s04",
+   "lang": "en",
+   "category": "short",
+   "text": "yes do it",
+   "terms": []
+  },
+  {
+   "id": "s05",
+   "lang": "en",
+   "category": "short",
+   "text": "approved",
+   "terms": []
+  },
+  {
+   "id": "s06",
+   "lang": "en",
+   "category": "short",
+   "text": "cancel that",
+   "terms": []
+  },
+  {
+   "id": "s07",
+   "lang": "en",
+   "category": "short",
+   "text": "what's next",
+   "terms": []
+  },
+  {
+   "id": "s08",
+   "lang": "en",
+   "category": "short",
+   "text": "go ahead",
+   "terms": []
+  },
+  {
+   "id": "s09",
+   "lang": "en",
+   "category": "short",
+   "text": "read it back",
+   "terms": []
+  },
+  {
+   "id": "s10",
+   "lang": "en",
+   "category": "short",
+   "text": "show the diff",
+   "terms": [
+    "diff"
+   ]
+  },
+  {
+   "id": "s11",
+   "lang": "en",
+   "category": "short",
+   "text": "merge the PR",
+   "terms": [
+    "PR"
+   ],
+   "spoken": "merge the P R",
+   "accept": [
+    "merge the P R",
+    "merge the P.R."
+   ]
+  },
+  {
+   "id": "s12",
+   "lang": "en",
+   "category": "short",
+   "text": "stop",
+   "terms": []
+  },
+  {
+   "id": "s13",
+   "lang": "en",
+   "category": "short",
+   "text": "check my email",
+   "terms": [],
+   "accept": [
+    "check my e-mail"
+   ]
+  },
+  {
+   "id": "s14",
+   "lang": "en",
+   "category": "short",
+   "text": "next lane",
+   "terms": []
+  },
+  {
+   "id": "s15",
+   "lang": "en",
+   "category": "short",
+   "text": "run the tests",
+   "terms": []
+  },
+  {
+   "id": "s16",
+   "lang": "en",
+   "category": "short",
+   "text": "start voice",
+   "terms": []
+  },
+  {
+   "id": "s17",
+   "lang": "en",
+   "category": "short",
+   "text": "send it",
+   "terms": []
+  },
+  {
+   "id": "s18",
+   "lang": "en",
+   "category": "short",
+   "text": "never mind",
+   "terms": []
+  },
+  {
+   "id": "s19",
+   "lang": "en",
+   "category": "short",
+   "text": "open GitHub",
+   "terms": [
+    "GitHub"
+   ]
+  },
+  {
+   "id": "s20",
+   "lang": "en",
+   "category": "short",
+   "text": "what's on today",
+   "terms": []
+  },
+  {
+   "id": "j01",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Open the pull request for toofi-op and tell me if the build passed.",
+   "terms": [
+    "toofi-op"
+   ],
+   "spoken": "Open the pull request for toofi op and tell me if the build passed."
+  },
+  {
+   "id": "j02",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Start a new worktree for lane/voice and run the tests there.",
+   "terms": [
+    "worktree",
+    "lane/voice"
+   ],
+   "accept": [
+    "Start a new worktree for lane slash voice and run the tests there.",
+    "Start a new worktree for lane voice and run the tests there.",
+    "Start a new work tree for lane/voice and run the tests there.",
+    "Start a new work tree for lane voice and run the tests there.",
+    "Start a new work tree for lane slash voice and run the tests there."
+   ],
+   "spoken": "Start a new worktree for lane slash voice and run the tests there."
+  },
+  {
+   "id": "j03",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Ask Claude Code to fix the failing Supabase migration in Kagu OS.",
+   "terms": [
+    "Claude Code",
+    "Supabase",
+    "Kagu OS"
+   ]
+  },
+  {
+   "id": "j04",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Restart the launchd service after you merge the PR.",
+   "terms": [
+    "launchd",
+    "PR"
+   ],
+   "spoken": "Restart the launchd service after you merge the P R.",
+   "accept": [
+    "Restart the launchd service after you merge the P R.",
+    "Restart the launchd service after you merge the P.R.."
+   ]
+  },
+  {
+   "id": "j05",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Check the TouchPadel repo for open issues and summarize them.",
+   "terms": [
+    "TouchPadel"
+   ]
+  },
+  {
+   "id": "j06",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Push the sabrina-tourism changes to main and deploy on Vercel.",
+   "terms": [
+    "sabrina-tourism",
+    "Vercel"
+   ],
+   "spoken": "Push the sabrina tourism changes to main and deploy on Vercel."
+  },
+  {
+   "id": "j07",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Which GitHub branches in majed-assistant haven't been touched lately?",
+   "terms": [
+    "GitHub",
+    "majed-assistant"
+   ],
+   "spoken": "Which GitHub branches in majed assistant haven't been touched lately?"
+  },
+  {
+   "id": "j08",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Draft a reply to the PR review comments in VizeMakinesi.",
+   "terms": [
+    "PR",
+    "VizeMakinesi"
+   ],
+   "spoken": "Draft a reply to the P R review comments in VizeMakinesi.",
+   "accept": [
+    "Draft a reply to the P R review comments in VizeMakinesi.",
+    "Draft a reply to the P.R. review comments in VizeMakinesi."
+   ]
+  },
+  {
+   "id": "j09",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Run pnpm test in the dictation-bakeoff worktree and show me the failures.",
+   "terms": [
+    "pnpm",
+    "worktree",
+    "dictation-bakeoff"
+   ],
+   "accept": [
+    "Run pnpm test in the dictation-bakeoff work tree and show me the failures."
+   ],
+   "spoken": "Run pnpm test in the dictation bakeoff worktree and show me the failures."
+  },
+  {
+   "id": "j10",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Add a Kagu OS task to rebuild the Suflor landing page this week.",
+   "terms": [
+    "Kagu OS",
+    "Suflor"
+   ]
+  },
+  {
+   "id": "j11",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Is the Ollama server running, and which Qwen model is loaded?",
+   "terms": [
+    "Ollama",
+    "Qwen"
+   ]
+  },
+  {
+   "id": "j12",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Rebase lane/voice on main and force push with lease.",
+   "terms": [
+    "lane/voice"
+   ],
+   "spoken": "Rebase lane slash voice on main and force push with lease.",
+   "accept": [
+    "Rebase lane slash voice on main and force push with lease.",
+    "Rebase lane voice on main and force push with lease."
+   ]
+  },
+  {
+   "id": "j13",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Open the Supabase dashboard for the Kagu project and check the row level security policies.",
+   "terms": [
+    "Supabase",
+    "Kagu"
+   ]
+  },
+  {
+   "id": "j14",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Tell Claude Code to read docs/HANDOFF.md and continue from there.",
+   "terms": [
+    "Claude Code",
+    "docs/HANDOFF.md"
+   ],
+   "spoken": "Tell Claude Code to read docs slash handoff dot m d and continue from there.",
+   "accept": [
+    "Tell Claude Code to read docs slash handoff md and continue from there.",
+    "Tell Claude Code to read docs slash handoff dot md and continue from there.",
+    "Tell Claude Code to read docs slash handoff dot m d and continue from there."
+   ]
+  },
+  {
+   "id": "j15",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Create a GitHub issue in tofy-web about the broken checkout button.",
+   "terms": [
+    "GitHub",
+    "tofy-web"
+   ],
+   "spoken": "Create a GitHub issue in tofy web about the broken checkout button."
+  },
+  {
+   "id": "j16",
+   "lang": "en",
+   "category": "jargon",
+   "text": "What did the last commit on the UpperDeck repo change?",
+   "terms": [
+    "UpperDeck"
+   ]
+  },
+  {
+   "id": "j17",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Mute the Whisper server and switch dictation to Apple for a minute.",
+   "terms": [
+    "Whisper"
+   ]
+  },
+  {
+   "id": "j18",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Summarize my Outlook inbox and flag anything from the Kagu team.",
+   "terms": [
+    "Outlook",
+    "Kagu"
+   ]
+  },
+  {
+   "id": "j19",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Merge the Dependabot PR if all the checks are green.",
+   "terms": [
+    "Dependabot",
+    "PR"
+   ],
+   "spoken": "Merge the Dependabot P R if all the checks are green.",
+   "accept": [
+    "Merge the Dependabot P R if all the checks are green.",
+    "Merge the Dependabot P.R. if all the checks are green."
+   ]
+  },
+  {
+   "id": "j20",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Ping me when the toofi-op deploy finishes, then open the Kagu OS board.",
+   "terms": [
+    "toofi-op",
+    "Kagu OS"
+   ],
+   "spoken": "Ping me when the toofi op deploy finishes, then open the Kagu OS board."
+  },
+  {
+   "id": "a01",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "ما هي مواعيدي اليوم؟",
+   "terms": []
+  },
+  {
+   "id": "a02",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "اقرأ لي آخر رسائل الواتساب",
+   "terms": []
+  },
+  {
+   "id": "a03",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "ذكّرني بالاتصال بأمي بعد صلاة المغرب",
+   "terms": []
+  },
+  {
+   "id": "a04",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "أضف اجتماعاً غداً الساعة العاشرة صباحاً",
+   "terms": [],
+   "accept": [
+    "أضف اجتماعاً غداً الساعة 10 صباحاً",
+    "أضف اجتماعاً غداً الساعة ١٠ صباحاً"
+   ]
+  },
+  {
+   "id": "a05",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "كيف سيكون الطقس في إسطنبول نهاية الأسبوع؟",
+   "terms": []
+  },
+  {
+   "id": "a06",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "لخّص لي البريد الإلكتروني الجديد",
+   "terms": []
+  },
+  {
+   "id": "a07",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "افتح الـPR الجديد في Kagu OS",
+   "terms": [
+    "PR",
+    "Kagu OS"
+   ],
+   "accept": [
+    "افتح الـP R الجديد في Kagu OS",
+    "افتح الـP.R. الجديد في Kagu OS",
+    "افتح ال PR الجديد في Kagu OS"
+   ],
+   "pronounce": "Say PR as two letters, \"P R\" (pee ar)."
+  },
+  {
+   "id": "a08",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "أرسل رسالة إلى أحمد وقل له إنني سأتأخر قليلاً",
+   "terms": []
+  },
+  {
+   "id": "a09",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "ما هو أقرب مطعم مفتوح الآن؟",
+   "terms": []
+  },
+  {
+   "id": "a10",
+   "lang": "ar",
+   "category": "arabic",
+   "text": "وافق على المسودة وأرسلها",
+   "terms": []
+  },
+  {
+   "id": "t01",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "Bugün takvimimde ne var?",
+   "terms": []
+  },
+  {
+   "id": "t02",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "Yarın sabah dokuzda toplantı ekle.",
+   "terms": [],
+   "accept": [
+    "Yarın sabah 9'da toplantı ekle.",
+    "Yarın sabah 9.00'da toplantı ekle.",
+    "Yarın sabah 09.00'da toplantı ekle."
+   ]
+  },
+  {
+   "id": "t03",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "Son e-postalarımı özetle.",
+   "terms": [],
+   "accept": [
+    "Son epostalarımı özetle."
+   ]
+  },
+  {
+   "id": "t04",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "Anneme akşam geleceğimi yaz.",
+   "terms": []
+  },
+  {
+   "id": "t05",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "Hafta sonu İstanbul'da hava nasıl olacak?",
+   "terms": []
+  },
+  {
+   "id": "t06",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "Bu pull request'i birleştir.",
+   "terms": [
+    "pull request"
+   ]
+  },
+  {
+   "id": "t07",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "Yarın öğleden sonra için bir hatırlatıcı kur.",
+   "terms": []
+  },
+  {
+   "id": "t08",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "En yakın açık eczane nerede?",
+   "terms": []
+  },
+  {
+   "id": "t09",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "WhatsApp'taki okunmamış mesajları oku.",
+   "terms": [
+    "WhatsApp"
+   ]
+  },
+  {
+   "id": "t10",
+   "lang": "tr",
+   "category": "turkish",
+   "text": "Taslağı onayla ve gönder.",
+   "terms": []
+  },
+  {
+   "id": "j21",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Add a Terraform module for the Redis cache and deploy it.",
+   "terms": [
+    "Terraform",
+    "Redis"
+   ],
+   "outOfList": [
+    "Terraform",
+    "Redis"
+   ]
+  },
+  {
+   "id": "j22",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Is the Kubernetes pod crashing, or is Sentry just noisy?",
+   "terms": [
+    "Kubernetes",
+    "Sentry"
+   ],
+   "outOfList": [
+    "Kubernetes",
+    "Sentry"
+   ]
+  },
+  {
+   "id": "j23",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Ask Cursor to refactor the GraphQL resolvers in the Prisma schema.",
+   "terms": [
+    "Cursor",
+    "GraphQL",
+    "Prisma"
+   ],
+   "outOfList": [
+    "Cursor",
+    "GraphQL",
+    "Prisma"
+   ]
+  },
+  {
+   "id": "j24",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Write a Playwright test for the checkout and run it with Jest.",
+   "terms": [
+    "Playwright",
+    "Jest"
+   ],
+   "outOfList": [
+    "Playwright",
+    "Jest"
+   ]
+  },
+  {
+   "id": "j25",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Ship the Flutter build to TestFlight and ping me when Firebase finishes.",
+   "terms": [
+    "Flutter",
+    "TestFlight",
+    "Firebase"
+   ],
+   "outOfList": [
+    "Flutter",
+    "TestFlight",
+    "Firebase"
+   ]
+  },
+  {
+   "id": "j26",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Check the Datadog dashboard and page me if the Vite build fails.",
+   "terms": [
+    "Datadog",
+    "Vite"
+   ],
+   "outOfList": [
+    "Datadog",
+    "Vite"
+   ],
+   "pronounce": "Vite is said \"veet\"."
+  },
+  {
+   "id": "j27",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Use Raycast to open the Expo project, then switch to the Kotlin module.",
+   "terms": [
+    "Raycast",
+    "Expo",
+    "Kotlin"
+   ],
+   "outOfList": [
+    "Raycast",
+    "Expo",
+    "Kotlin"
+   ],
+   "pronounce": "Expo is said \"ex-po\"; Raycast is said \"ray-cast\"."
+  },
+  {
+   "id": "j28",
+   "lang": "en",
+   "category": "jargon",
+   "text": "Summarize the OpenAI changelog and save it in my notes.",
+   "terms": [
+    "OpenAI"
+   ],
+   "outOfList": [
+    "OpenAI"
+   ]
+  },
+  {
+   "id": "c01",
+   "lang": "en",
+   "category": "confusable",
+   "text": "The cargo ship arrives in Istanbul tomorrow morning.",
+   "terms": [],
+   "targets": [
+    "Kagu"
+   ]
+  },
+  {
+   "id": "c02",
+   "lang": "en",
+   "category": "confusable",
+   "text": "Hand me the paddle, the water is calm.",
+   "terms": [],
+   "targets": [
+    "padel"
+   ]
+  },
+  {
+   "id": "c03",
+   "lang": "en",
+   "category": "confusable",
+   "text": "My hubby makes breakfast on Sundays.",
+   "terms": [],
+   "targets": [
+    "Habibi"
+   ]
+  },
+  {
+   "id": "c04",
+   "lang": "en",
+   "category": "confusable",
+   "text": "The queen waved at the crowd.",
+   "terms": [],
+   "targets": [
+    "Qwen"
+   ]
+  },
+  {
+   "id": "c05",
+   "lang": "en",
+   "category": "confusable",
+   "text": "Is the sequel light enough to read on the plane?",
+   "terms": [],
+   "targets": [
+    "SQLite"
+   ]
+  },
+  {
+   "id": "c06",
+   "lang": "en",
+   "category": "confusable",
+   "text": "The major said we could leave early.",
+   "terms": [],
+   "targets": [
+    "Majed"
+   ]
+  },
+  {
+   "id": "n01",
+   "lang": "en",
+   "category": "noise",
+   "text": "Ask Claude Code to fix the failing Supabase migration in Kagu OS.",
+   "terms": [
+    "Claude Code",
+    "Supabase",
+    "Kagu OS"
+   ],
+   "repeatOf": "j03"
+  },
+  {
+   "id": "n02",
+   "lang": "en",
+   "category": "noise",
+   "text": "open PRs",
+   "terms": [
+    "PRs"
+   ],
+   "repeatOf": "s03",
+   "accept": [
+    "open P Rs",
+    "open P.Rs"
+   ],
+   "spoken": "open P Rs"
+  },
+  {
+   "id": "n03",
+   "lang": "ar",
+   "category": "noise",
+   "text": "اقرأ لي آخر رسائل الواتساب",
+   "terms": [],
+   "repeatOf": "a02"
+  },
+  {
+   "id": "n04",
+   "lang": "tr",
+   "category": "noise",
+   "text": "Bu pull request'i birleştir.",
+   "terms": [
+    "pull request"
+   ],
+   "repeatOf": "t06"
+  },
+  {
+   "id": "n05",
+   "lang": "en",
+   "category": "noise",
+   "text": "Which GitHub branches in majed-assistant haven't been touched lately?",
+   "terms": [
+    "GitHub",
+    "majed-assistant"
+   ],
+   "repeatOf": "j07",
+   "spoken": "Which GitHub branches in majed assistant haven't been touched lately?"
+  },
+  {
+   "id": "n06",
+   "lang": "en",
+   "category": "noise",
+   "text": "push it",
+   "terms": [],
+   "repeatOf": "s01"
+  }
+ ]
+}

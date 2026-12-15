@@ -1,0 +1,22 @@
+{
+  "name": "@assistant/dictation-bakeoff",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "record": "tsx src/record.ts",
+    "bakeoff": "tsx src/bakeoff.ts",
+    "selftest": "tsx src/selftest.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,11 @@
+speech recognition permission: not allowed (0); the older engine cannot run, the new one does not need it
+vocabulary packages/dictation-bakeoff/script/bakeoff-vocabulary.json (--vocabulary): 95 terms
+clip 2.3s, locale en (en-US), engine new
+ 2.44s key let go
+ 2.48s piece: "Open the pull request for Kagu OS"
+new engine live (0.04s after letting go): "Open the pull request for Kagu OS"
+live verdict: en-US final, 7 words, average 0.67, lowest 0.36: used
+new engine recording: "Open the pull request for Kagu OS" — en-US final, 7 words, average 0.67, lowest 0.36: used
+words: [0.36 0.74 0.75 0.75 0.96 0.57 0.57]
+outcome: used
+text: "Open the pull request for Kagu OS"
