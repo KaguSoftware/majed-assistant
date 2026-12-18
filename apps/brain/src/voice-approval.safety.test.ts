@@ -78,4 +78,11 @@ describe("no draft, no approval claim", () => {
     expect(claimsDraft("Ali sent you a message at 3 pm.")).toBe(false);
     expect(claimsDraft("You have two meetings today.")).toBe(false);
   });
+
+  it("claim check: 'ready to send' and 'say approved' with no draft are claims too (the WhatsApp send wording)", () => {
+    expect(claimsDraft('Ready to send to Mohammed: "I\'m outside". Say approved to send it.')).toBe(true);
+    expect(claimsDraft("Say approved and I'll send it.")).toBe(true);
+    expect(claimsDraft("Who should I send it to?")).toBe(false);
+    expect(claimsDraft("Parsa said the site is ready to launch.")).toBe(false);
+  });
 });
