@@ -27,6 +27,19 @@ describe("system prompt: WhatsApp", () => {
     expect(text).toMatch(/exact name/i);
     expect(text).toMatch(/not sure who he means, ask him/i);
   });
+
+  it("system prompt: tells the model to find the chat itself with whatsapp_chat instead of asking Majed for the exact name (17 Dec)", () => {
+    const text = whatsappLines.join("\n");
+    expect(text).toMatch(/find it yourself/i);
+    expect(text).toMatch(/whatsapp_chat/);
+  });
+
+  it("system prompt: tells the model to send in the same turn and never ask again for what Majed already said", () => {
+    const text = whatsappLines.join("\n");
+    expect(text).toMatch(/same turn/i);
+    expect(text).toMatch(/ask only what to write/i);
+    expect(text).toMatch(/never make up the text/i);
+  });
 });
 
 describe("system prompt: which model", () => {
