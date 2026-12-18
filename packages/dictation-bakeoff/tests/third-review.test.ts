@@ -204,7 +204,8 @@ describe("item 7: smaller fixes", () => {
   it("report: records the machine's load at the start", () => {
     expect(markdownReport({ rows: [], engines: [] }, { generatedAt: "t", clipCount: 0, load: "load average 1.0 / 1.0 / 1.0, 8.0 GB memory free" })).toContain("Machine at the start: load average 1.0");
   });
-  it("selftest: stopped by SIGTERM it removes its temporary folder", async () => {
+  // The selftest makes its clips with macOS `say`, so it can only run on a Mac.
+  it.skipIf(process.platform !== "darwin")("selftest: stopped by SIGTERM it removes its temporary folder", async () => {
     const before = new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("bakeoff-selftest-")));
     const child = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "..", "src", "selftest.ts"), "--engines", "whisper-turbo"], { stdio: "ignore" });
     let dir: string | undefined;
