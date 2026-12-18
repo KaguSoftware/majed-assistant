@@ -3,6 +3,47 @@
 The running notes between sessions: what changed last, what is waiting on me, and what was decided. Read this
 with the build order table in `docs/PLAN.md` at the start of a session. Newest entry first; keep each entry short.
 
+## 18 Dec 2026
+
+### WhatsApp sends: the assistant now acts on the first ask (branch `fix/whatsapp-send-intent`)
+
+Reported: "send a message to X" was hard for it to recognise, it asked again for what I had already said, and it
+kept saying it would "draft" even with sending on. The log showed every such turn on 17 and 18 Dec made no tool
+call. A live check on the 30B instruct model showed the worst part: after looking up the chat it stopped and said
+"Drafted, say approved" without ever calling the send tool, and sometimes picked `whatsapp_draft` (the link-only
+tool) instead of `whatsapp_draft_send`.
+
+- The brain now recognises a send ask in code (`apps/brain/src/tool-intent.ts`) and tells the model in the turn
+  note which tool to call: WhatsApp sends ("send a message to", "text", "message", "tell my ...", with or without
+  "WhatsApp", plus a few Turkish and Arabic forms) and Claude Code tasks ("send this task to Claude/Cloud").
+  When I have not said what to write, it asks only that, and never makes the text up. When I answer its question,
+  it sends on that answer. When a marker sets the words apart ("that ...", "saying ...", "tell him ..."), the
+  brain quotes them, so the model no longer sends my whole request as the message.
+- The prompt: find the chat with `whatsapp_chat` instead of asking me for the exact name, send in the same turn,
+  and say "ready to send" rather than "I'll draft".
+- "Ready to send ... Say approved" with no draft behind it now gets the spoken correction too.
+- Approval is unchanged: nothing goes out until I say "approved" or press the button.
+- Live check (not a test, run by hand on the Mac against qwen3:30b-a3b-instruct-2507, hand-written tool schemas,
+  4 runs per case): 32 of 32 correct, against the old prompt that never reached the send tool after a lookup.
+
+Waiting on me, on the Mac:
+
+1. Merge and restart the brain:
+
+```
+cd ~/Developer/repos/majed-assistant
+git merge --no-edit fix/whatsapp-send-intent
+launchctl kickstart -k gui/$(id -u)/com.majed.assistant.brain
+```
+
+2. Sending was on (`WHATSAPP_SEND_ENABLED=on`, doctor OK), but an approved send would still stop before sending:
+   WhatsApp desktop was closed, and `WhatsAppSendHelper` has lost its Accessibility permission. Open WhatsApp, then
+   in System Settings > Privacy & Security > Accessibility remove `WhatsAppSendHelper`, add
+   `helpers/whatsapp-send/.build/WhatsAppSendHelper.app` again and switch it on.
+3. "My girlfriend" cannot be resolved: the people directory table (`apps/brain/sql/0003_people.sql`) was never
+   applied to the Kagu OS project, so the brain does not know who she is. Applying it needs my OK; then add her in
+   the panel with her WhatsApp chat name.
+
 ## 16 Dec 2026
 
 ### Everything merged to main
