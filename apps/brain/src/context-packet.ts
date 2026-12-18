@@ -8,6 +8,7 @@
 import { wrapUntrusted } from "@assistant/mcp-server";
 import { describePerson, findPeople, type Person } from "./people.js";
 import { countQuestions } from "./router.js";
+import { toolNudge } from "./tool-intent.js";
 import { asksWhatsNew, localLabel, otherDateMentions, resolveTimeWords, splitDictation, TIME_ZONE, weekAhead, whatsNewWindow } from "./time-words.js";
 import { BrainTurnGuard, type GuardWindow } from "./turn-guard.js";
 
@@ -23,6 +24,10 @@ export interface TurnContextInput {
   accountLines: readonly string[];
   /** When Majed last asked a vague "what's new?", for the default window. */
   lastWhatsNewAt?: string | undefined;
+  /** The tools this caller is offered, so the note only ever names a tool the model has. */
+  tools?: ReadonlySet<string>;
+  /** The turn before this one, to act on Majed's answer to a question the model asked about a tool request. */
+  previous?: { request: string; answer: string } | undefined;
 }
 
 export interface TurnContext {
@@ -79,6 +84,8 @@ export function buildTurnContext(input: TurnContextInput): TurnContext {
         "(the last 24 hours, or since Majed last asked). Say that window in your answer.",
     );
   }
+  const nudge = input.tools ? toolNudge({ message, previous: input.previous, tools: input.tools }) : undefined;
+  if (nudge) lines.push(nudge);
   if (doubts.length > 0) {
     lines.push(`Unclear, so ask Majed which one he means before drafting anything about it: ${doubts.join(" ")}`);
   }

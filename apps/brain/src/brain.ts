@@ -297,7 +297,7 @@ export class Brain {
     const now = this.now();
     // The context packet goes on the user's turn, never in the system prompt: the system prompt and the
     // tool list must stay the same from one turn to the next, or Ollama re-reads all of it every time.
-    const context = await this.turnContext(caller, routed.text, now);
+    const context = await this.turnContext(caller, routed.text, now, earlier.at(-1));
     // The guard runs inside the gateway on every tool call this turn, from either model.
     state.guard = context.guard;
 
@@ -422,13 +422,23 @@ export class Brain {
    * cache refreshed in the background, so a slow Supabase or calendar helper never delays the answer;
    * only the very first turn waits, and at most a moment.
    */
-  private async turnContext(caller: Caller, text: string, now: Date) {
+  private async turnContext(caller: Caller, text: string, now: Date, previous?: { request: string; answer: string | null }) {
     const owner = caller.role === "owner";
     const [people, accountLines] = owner ? await Promise.all([this.peopleCache.get(), this.accountsCache.get()]) : [[], []];
     const lastWhatsNewAt = this.deps.store.recentRequests(caller.userId).find((r) => asksWhatsNew(r.request))?.createdAt;
     // Until the directory has loaded once, a draft that names someone waits for it rather than passing unchecked.
     const loadPeople = owner ? () => this.peopleCache.ready() : undefined;
-    return buildTurnContext({ message: text, now, people, accountLines, lastWhatsNewAt, ...(loadPeople ? { loadPeople } : {}) });
+    const tools = new Set(this.gateway.describeTools(caller).map((t) => t.name));
+    return buildTurnContext({
+      message: text,
+      now,
+      people,
+      accountLines,
+      lastWhatsNewAt,
+      tools,
+      ...(previous ? { previous: { request: previous.request, answer: previous.answer ?? "" } } : {}),
+      ...(loadPeople ? { loadPeople } : {}),
+    });
   }
 
   private readonly peopleCache = new BackgroundValue<Person[]>(async () => (await this.deps.people?.list()) ?? [], [], PEOPLE_CACHE_MS);
